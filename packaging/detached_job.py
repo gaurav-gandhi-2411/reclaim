@@ -21,6 +21,11 @@ The job keeps its own watchdog instead:
   having built nothing). Every job declares --expect-file (must exist afterwards with an mtime
   after the child started; its SHA-256 is recorded) and/or --expect-line (text a line of
   output.log must contain). rc 0 with every check met is `done`; rc 0 otherwise is `suspect`.
+- failure evidence: any end other than `done` copies the job's files, every --evidence path
+  (files or trees, links never followed, 256 MB cap) and a 200-line tail of each log into a fresh
+  FAILED_ROOT\\NAME\\ (never overwritten, never deleted by this script), then shows a toast. An
+  abort copies the evidence before its cleanup runs. Declare a build's own logs as --evidence:
+  build 15's Nuitka logs lived in a scratch clone that was deleted, so its cause was lost.
 
 Usage (venv python; see packaging/DETACHED_JOBS.md):
   detached_job.py launch --name NAME --expect-file PATH|--expect-line TEXT [options] -- COMMAND...
@@ -35,6 +40,7 @@ Each job writes to JOBS_ROOT\\NAME\\: spec.json, status.json (state + heartbeat)
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import csv
 import ctypes
@@ -54,6 +60,13 @@ from typing import Any
 
 JOBS_ROOT = Path(r"D:\reclaim-build\jobs")
 CLEANUP_ROOT = Path(r"D:\reclaim-build")
+# Every job that does not end `done` gets a copy of its logs and declared --evidence here, kept
+# until a person reviews it. Build 15 failed on 3 Nov 2026 with its Nuitka logs inside a scratch
+# clone that was deleted 11 minutes later, so the cause was lost; nothing here is ever deleted
+# by this script, and no cleanup dir may contain it (cleanup_dir_problems).
+FAILED_ROOT = Path(r"D:\reclaim-build\failed")
+TAIL_LINES = 200
+EVIDENCE_CAP_BYTES = 256 * 2**20  # per failed job: logs, not a whole build tree
 TASK_PREFIX = "ReclaimJob-"
 TERMINAL = ("done", "failed", "aborted", "gave_up", "error", "suspect", "orphaned")
 ABORT_RAM_MIN_GB = 0.5  # below this the abort would fire only after the machine is starved
@@ -75,6 +88,11 @@ _MANGLED = re.compile(r"[A-Za-z]:/(?!/)")  # anywhere (-IC:/x); `://` of a URL e
 _SYSTEM32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
 SCHTASKS = str(_SYSTEM32 / "schtasks.exe")
 TASKKILL = str(_SYSTEM32 / "taskkill.exe")
+# Windows PowerShell 5.1, not pwsh: only it loads the WinRT toast types. Its own AppUserModelID is
+# registered on every Windows install, so the toast needs no app identity of ours.
+POWERSHELL = str(_SYSTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+TOAST_AUMID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+TOAST_GROUP = "ReclaimJob"
 
 # Windows constants (ctypes; no psutil in the venv).
 _CREATE_NO_WINDOW = 0x08000000
@@ -368,13 +386,19 @@ def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str
         errs.append("disk_floors must map drives to finite numbers")
     if not isinstance(cleanup, list) or not all(isinstance(d, str) for d in cleanup):
         errs.append("cleanup must be a list of strings")
-    for key in ("expect_files", "expect_lines"):  # absent = none declared (finish says suspect)
+    for key in ("expect_files", "expect_lines", "evidence"):  # absent = none declared
         v = spec.get(key, [])
         if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
             errs.append(f"{key} must be a list of non-empty strings")
     if errs:
         return errs
-    paths = [*spec["command"], spec["cwd"], *spec["cleanup"], *spec.get("expect_files", [])]
+    paths = [
+        *spec["command"],
+        spec["cwd"],
+        *spec["cleanup"],
+        *spec.get("expect_files", []),
+        *spec.get("evidence", []),
+    ]
     errs.extend(
         f"argument {m!r} looks rewritten by Git Bash path conversion (a drive letter then '/');"
         " launch with MSYS_NO_PATHCONV=1 set, or from PowerShell, and write Windows paths"
@@ -383,6 +407,11 @@ def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str
     errs.extend(
         f"expected file {f} must be an absolute path"
         for f in spec.get("expect_files", [])
+        if not Path(f).is_absolute()
+    )
+    errs.extend(
+        f"evidence path {f} must be an absolute path"
+        for f in spec.get("evidence", [])
         if not Path(f).is_absolute()
     )
     kind = spec.get("kind", "build")
@@ -421,8 +450,9 @@ def cleanup_dir_problems(d: Path, jobs_root: Path, cleanup_root: Path) -> list[s
         return [f"cleanup dir {d} is reached through a junction/symlink ({real})"]
     if not is_under(d, cleanup_root) or real == _real(cleanup_root):
         return [f"cleanup dir {d} must be strictly inside {cleanup_root}"]
-    if _real(jobs_root).is_relative_to(real) or real.is_relative_to(_real(jobs_root)):
-        return [f"cleanup dir {d} may not contain or be inside {jobs_root}"]
+    for kept in (jobs_root, FAILED_ROOT):  # logs and failure evidence are never cleaned
+        if _real(kept).is_relative_to(real) or real.is_relative_to(_real(kept)):
+            return [f"cleanup dir {d} may not contain or be inside {kept}"]
     if d.exists() and d.lstat().st_file_attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
         return [f"cleanup dir {d} is a junction/symlink"]
     return []
@@ -438,6 +468,183 @@ def cleanup_dirs_already_there(dirs: list[str]) -> list[str]:
     ]
 
 
+# ---- failure evidence (kept for a person; never deleted here) -----------------------------------
+
+_JOB_FILES = ("spec.json", "status.json", "runner.log", "output.log")
+
+
+def tail_lines(path: Path, n: int = TAIL_LINES) -> list[str]:
+    """The last n lines of a text file, read from its end so a multi-GB log costs only the tail."""
+    with path.open("rb") as f:
+        pos = f.seek(0, os.SEEK_END)
+        data = b""
+        while pos > 0 and data.count(b"\n") <= n:
+            step = min(1 << 16, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+    return data.decode("utf-8", errors="replace").splitlines()[-n:]
+
+
+def new_failure_dir(root: Path, name: str) -> Path:
+    """A fresh dir for one failed job: root\\name, or name-2, name-3... when an earlier failure
+    under the same name still holds its slot (it is kept until reviewed, never overwritten)."""
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 1000):
+        d = root / (name if i == 1 else f"{name}-{i}")
+        try:
+            d.mkdir()
+        except FileExistsError:
+            continue
+        return d
+    raise OSError(f"no free failure dir for {name} under {root}")
+
+
+def _copy_entry(src: Path, target: Path, budget: int, notes: list[str]) -> int:
+    """Copy src (file or tree) to target without following links; returns the budget left."""
+    st = src.lstat()
+    if st.st_file_attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+        notes.append(f"SKIPPED {src}: a junction/symlink, not followed")
+        return budget
+    if src.is_dir():
+        target.mkdir(exist_ok=True)
+        for child in sorted(src.iterdir()):
+            try:
+                budget = _copy_entry(child, target / child.name, budget, notes)
+            except OSError as e:
+                notes.append(f"NOT COPIED {child}: {e}")
+        return budget
+    if st.st_size > budget:
+        notes.append(f"SKIPPED {src}: {st.st_size} bytes, over the {budget} bytes left of the cap")
+        return budget
+    shutil.copy2(src, target, follow_symlinks=False)
+    notes.append(f"kept {src} ({st.st_size} bytes)")
+    return budget - st.st_size
+
+
+def copy_evidence(paths: list[str], dest: Path, cap: int = EVIDENCE_CAP_BYTES) -> list[str]:
+    """Copy each declared evidence path into dest\\evidence\\<i>-<name>; notes say what was kept,
+    skipped (a link, over the cap) or missing. Never raises for one bad path."""
+    notes: list[str] = []
+    budget = cap
+    root = dest / "evidence"
+    root.mkdir(exist_ok=True)
+    for i, raw in enumerate(paths):
+        src = Path(raw)
+        try:
+            budget = _copy_entry(src, root / f"{i}-{src.name or 'root'}", budget, notes)
+        except OSError as e:
+            notes.append(f"NOT COPIED {src}: {e}")
+    return notes
+
+
+def _declared_evidence(spec: object) -> list[str]:
+    """The spec's evidence paths that are usable (absolute strings); a bad spec yields none."""
+    raw = spec.get("evidence", []) if isinstance(spec, dict) else []
+    if not isinstance(raw, list):
+        return []
+    return [p for p in raw if isinstance(p, str) and p and Path(p).is_absolute()]
+
+
+def _write_tails(job_dir: Path, evidence: list[str], dest: Path) -> list[str]:
+    """tail-200.txt: the last TAIL_LINES lines of output.log (the command's stdout and stderr,
+    interleaved) and of every evidence path declared as a file."""
+    notes: list[str] = []
+    parts: list[str] = []
+    for p in (job_dir / "output.log", *(Path(e) for e in evidence)):
+        try:
+            if not p.is_file():
+                continue
+            lines = tail_lines(p)
+        except OSError as e:
+            notes.append(f"no tail of {p}: {e}")
+            continue
+        parts.append(f"=== last {len(lines)} lines of {p} ===\n" + "\n".join(lines) + "\n")
+    (dest / f"tail-{TAIL_LINES}.txt").write_text("\n".join(parts), encoding="utf-8")
+    return notes
+
+
+def notify(title: str, body: str) -> str:
+    """Show a Windows toast for the signed-in user; returns "ok" or why it failed. Never raises:
+    a failed toast must not stop the failure from being recorded."""
+    xml = (
+        "<toast><visual><binding template='ToastGeneric'>"
+        f"<text>{_x(title)}</text><text>{_x(body)}</text>"
+        "</binding></visual></toast>"
+    )
+    b64 = base64.b64encode(xml.encode("utf-8")).decode("ascii")
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,"
+        "ContentType=WindowsRuntime];"
+        "[void][Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,"
+        "ContentType=WindowsRuntime];"
+        "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;"
+        f"$x.LoadXml([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')));"
+        "$t=[Windows.UI.Notifications.ToastNotification]::new($x);"
+        f"$t.Group='{TOAST_GROUP}';"
+        f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{TOAST_AUMID}')"
+        ".Show($t)"
+    )
+    cmd = [
+        POWERSHELL,
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+    ]
+    try:
+        r = subprocess.run(  # noqa: S603 -- fixed system binary, a script built here
+            cmd, capture_output=True, text=True, timeout=60, creationflags=_CREATE_NO_WINDOW
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"toast failed: {type(e).__name__}: {e}"
+    if r.returncode != 0:
+        return f"toast failed: rc={r.returncode} {(r.stderr or r.stdout).strip()[:300]}"
+    return "ok"
+
+
+def keep_failure(
+    job_dir: Path,
+    spec: object,
+    state: str,
+    reason: str,
+    dest: Path | None = None,
+    evidence_done: bool = False,
+) -> tuple[Path | None, list[str]]:
+    """Copy a non-done job's files, its declared evidence and the log tails into a fresh dir under
+    FAILED_ROOT, write MANIFEST.txt, then toast. Returns (that dir or None, notes). Never raises:
+    whatever cannot be kept is named in the notes and the toast still goes out."""
+    notes: list[str] = []
+    evidence = _declared_evidence(spec)
+    try:
+        if dest is None:
+            dest = new_failure_dir(FAILED_ROOT, job_dir.name)
+        if not evidence_done:
+            notes += copy_evidence(evidence, dest)
+        for name in _JOB_FILES:
+            src = job_dir / name
+            if src.is_file():
+                shutil.copy2(src, dest / name, follow_symlinks=False)
+                notes.append(f"kept {src}")
+        notes += _write_tails(job_dir, evidence, dest)
+    except Exception as e:  # keep going: the toast and the notes still say what happened
+        notes.append(f"KEEPING FAILED: {type(e).__name__}: {e}")
+    where = str(dest) if dest is not None else str(job_dir)
+    short = f" ({reason[:160]})" if reason else ""
+    body = f"{job_dir.name}: {state}{short}. Logs: {where}"
+    toast = notify("Reclaim background job failed", body)
+    notes.append(f"toast: {toast}")
+    if dest is not None:
+        with contextlib.suppress(OSError):
+            (dest / "MANIFEST.txt").write_text(
+                f"job {job_dir.name} ended {state}: {reason or '-'}\n"
+                f"kept {_now().isoformat()} from {job_dir}\n\n" + "\n".join(notes) + "\n",
+                encoding="utf-8",
+            )
+    return dest, notes
+
+
 # ---- runner (what the scheduled task executes) ---------------------------------------------------
 
 
@@ -447,6 +654,22 @@ class Runner:
         self.cleanup_root = cleanup_root
         self.spec: dict[str, Any] = {}
         self.status: dict[str, Any] = {"name": job_dir.name, "state": "starting"}
+        self.kept: Path | None = None  # the failure dir, once the evidence is copied there
+
+    def keep_evidence(self) -> None:
+        """Copy the declared evidence now, before an abort's cleanup can remove any of it."""
+        if self.kept is not None:
+            return
+        try:
+            self.kept = new_failure_dir(FAILED_ROOT, self.dir.name)
+            notes = copy_evidence(_declared_evidence(self.spec), self.kept)
+        except Exception as e:  # finish() retries the copy into a dir of its own
+            self.log(f"WARNING: evidence not kept before cleanup: {type(e).__name__}: {e}")
+            self.kept = None
+            return
+        self.log(f"evidence kept in {self.kept}: {len(notes)} entries")
+        with contextlib.suppress(OSError):
+            (self.kept / "evidence-notes.txt").write_text("\n".join(notes) + "\n", "utf-8")
 
     def log(self, msg: str) -> None:
         with (
@@ -550,6 +773,7 @@ class Runner:
         if not reason:
             state, why = self._judge(rc, started, artifacts_before)
             return self.finish(state, rc, why)
+        self.keep_evidence()  # before the cleanup below can delete partial output it points at
         if dead:
             try:
                 self.cleanup({k: set(v) for k, v in before.items()})
@@ -638,6 +862,13 @@ class Runner:
     def finish(self, state: str, rc: int | None, reason: str) -> int:
         self.save(state=state, rc=rc, reason=reason, ended=_now().isoformat())
         self.log(f"END state={state} rc={rc} reason={reason or '-'}")
+        if state != "done":
+            # After the END line, so the kept runner.log and status.json are the final ones.
+            dest, notes = keep_failure(
+                self.dir, self.spec, state, reason, self.kept, self.kept is not None
+            )
+            bad = [n for n in notes if not n.startswith(("kept ", "toast: ok"))]
+            self.log(f"failure kept in {dest}; {len(notes)} notes; problems: {bad or 'none'}")
         return 0 if state == "done" else 1
 
 
@@ -723,6 +954,7 @@ def launch(a: argparse.Namespace) -> int:
         "limit_hours": a.limit_hours,
         "expect_files": a.expect_file,
         "expect_lines": a.expect_line,
+        "evidence": a.evidence,
     }
     if git_bash_conversion_on(dict(os.environ)):
         _say(
@@ -941,6 +1173,11 @@ def record_orphan(name: str, st: dict[str, Any], facts: str) -> bool:
         (job_dir / "runner.log").open("a", encoding="utf-8") as f,
     ):
         f.write(f"{ended} END state=orphaned rc=- reason={facts}\n")
+    spec: object = {}
+    with contextlib.suppress(OSError, ValueError):
+        spec = json.loads((job_dir / "spec.json").read_text(encoding="utf-8"))
+    dest, notes = keep_failure(job_dir, spec, "orphaned", facts)
+    _say(f"failure kept in {dest} ({len(notes)} notes; {notes[-1]})")
     return True
 
 
@@ -988,6 +1225,12 @@ def main(argv: list[str] | None = None) -> int:
     la.add_argument("--limit-hours", type=int, default=12)
     la.add_argument("--expect-file", action="append", default=[], help="absolute path, repeatable")
     la.add_argument("--expect-line", action="append", default=[], help="output text, repeatable")
+    la.add_argument(
+        "--evidence",
+        action="append",
+        default=[],
+        help="absolute file or dir copied to FAILED_ROOT if the job does not end done; repeatable",
+    )
     la.add_argument("command", nargs=argparse.REMAINDER)
     for name in ("status", "forget"):
         sub.add_parser(name).add_argument("name")

@@ -28,6 +28,8 @@ def _load() -> ModuleType:
 
 
 dj = _load()
+_REAL_NOTIFY = dj.notify  # the autouse fixture swaps it for a recorder; one test checks the real
+TOASTS: list[tuple[str, str]] = []
 
 
 @pytest.fixture(autouse=True)
@@ -37,11 +39,15 @@ def _no_real_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     test register and run a real ReclaimJob-x from the real D:\\reclaim-build\\jobs."""
     monkeypatch.setattr(dj, "JOBS_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(dj, "CLEANUP_ROOT", tmp_path)
+    # Nor may it keep failure evidence in the real D:\reclaim-build\failed or show a real toast.
+    monkeypatch.setattr(dj, "FAILED_ROOT", tmp_path / "failed")
+    TOASTS.clear()
+    monkeypatch.setattr(dj, "notify", lambda title, body: TOASTS.append((title, body)) or "ok")
     real_run = dj.subprocess.run
 
     def guarded(cmd: list[str], *a: object, **k: object) -> object:
-        if cmd and cmd[0] == dj.SCHTASKS:
-            pytest.fail(f"a test reached the real schtasks: {cmd}")
+        if cmd and cmd[0] in (dj.SCHTASKS, dj.POWERSHELL):
+            pytest.fail(f"a test reached the real {cmd[0]}: {cmd}")
         return real_run(cmd, *a, **k)
 
     monkeypatch.setattr(dj.subprocess, "run", guarded)
@@ -1283,3 +1289,224 @@ def test_forget_refuses_when_status_becomes_unreadable_before_the_write(
     monkeypatch.setattr(dj, "task_running", corrupts)
     assert dj.main(["forget", "t"]) == 1 and facts.deleted == []
     assert (job / "status.json").read_text() == "{not json"
+
+
+# ---- failure evidence: a job that does not end `done` keeps its logs and toasts ----------------
+# Build 15 (3 Nov 2026) failed with its Nuitka logs inside a scratch clone deleted 11 minutes
+# later; nothing recorded why. These pin that every non-done end keeps a reviewable copy.
+
+
+def _kept(tmp_path: Path, name: str = "t") -> Path:
+    return tmp_path / "failed" / name
+
+
+def test_a_forced_failure_keeps_its_logs_evidence_tail_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    build_log = tmp_path / "clone" / "nuitka_build.log.stderr"
+    build_log.parent.mkdir()
+    build_log.write_text("".join(f"gcc line {i}\n" for i in range(500)), encoding="utf-8")
+    job = (
+        "import sys\n"
+        "print('stage 5 started', flush=True)\n"
+        "print('fatal: cc1.exe died', file=sys.stderr, flush=True)\n"
+        "raise SystemExit(1)\n"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], evidence=[str(build_log)])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    kept = _kept(tmp_path)
+    for name in ("spec.json", "status.json", "runner.log", "output.log", "MANIFEST.txt"):
+        assert (kept / name).is_file(), name
+    assert json.loads((kept / "status.json").read_text())["state"] == "failed"
+    assert "END state=failed rc=1" in (kept / "runner.log").read_text()
+    assert (kept / "evidence" / "0-nuitka_build.log.stderr").read_bytes() == build_log.read_bytes()
+    tail = (kept / "tail-200.txt").read_text(encoding="utf-8")
+    assert "fatal: cc1.exe died" in tail  # the command's stderr
+    assert "gcc line 499" in tail and "gcc line 300" in tail and "gcc line 299" not in tail
+    assert len(TOASTS) == 1
+    title, body = TOASTS[0]
+    assert "failed" in title and "t: failed" in body and str(kept) in body
+    assert "toast: ok" in (kept / "MANIFEST.txt").read_text()
+    # The job's own files stay where they were too: nothing is moved or deleted.
+    assert (tmp_path / "jobs" / "t" / "output.log").is_file()
+    assert "failure kept in" in _log(tmp_path)
+
+
+def test_a_done_job_keeps_nothing_and_does_not_toast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    r = _runner(
+        tmp_path,
+        command=[sys.executable, "-c", "print('ok')"],
+        expect_lines=["ok"],
+        evidence=[str(tmp_path / "jobs")],
+    )
+    assert r.run() == 0  # type: ignore[attr-defined]
+    assert not (tmp_path / "failed").exists() and TOASTS == []
+
+
+@pytest.mark.parametrize(
+    ("over", "state"),
+    [
+        ({"command": [sys.executable, "-c", "pass"]}, "suspect"),  # rc 0, no success check
+        ({"wait_max_min": 0.001}, "gave_up"),
+        ({"start_ram_gb": "x"}, "error"),
+    ],
+)
+def test_every_non_done_end_keeps_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: dict[str, object], state: str
+) -> None:
+    _readings(monkeypatch, [7.0] if state == "gave_up" else [9.0])
+    assert _runner(tmp_path, **over).run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == state
+    assert (_kept(tmp_path) / "runner.log").is_file()
+    assert len(TOASTS) == 1 and f"t: {state}" in TOASTS[0][1]
+
+
+def test_an_abort_keeps_the_evidence_before_its_cleanup_deletes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, new, gpid, cmd = _abort_case(tmp_path)
+    ram = [9.0, 9.0, 9.0]
+
+    def fake_ram() -> float:
+        if ram:
+            return ram.pop(0)
+        _wait_for(gpid)
+        return 1.0
+
+    monkeypatch.setattr(dj, "free_ram_gb", fake_ram)
+    monkeypatch.setattr(dj, "disk_free_gb", lambda _drive: 100.0)
+    r = _runner(tmp_path, command=cmd, cleanup=[str(out)], evidence=[str(new)])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "aborted"
+    assert not new.exists()  # the abort's cleanup still removed the partial output...
+    assert (_kept(tmp_path) / "evidence" / "0-partial").is_dir()  # ...after it was kept
+    assert len(TOASTS) == 1 and "aborted" in TOASTS[0][1]
+    assert not _alive(int(gpid.read_text()))
+
+
+def test_evidence_never_follows_a_junction_and_respects_the_cap(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("not evidence")
+    src = tmp_path / "logs"
+    src.mkdir()
+    (src / "small.log").write_text("x" * 10)
+    (src / "big.log").write_text("y" * 100)
+    link = src / "link"
+    r = subprocess.run(  # noqa: S603 -- fixed system binary
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],  # noqa: S607
+        capture_output=True,
+        check=False,
+    )
+    assert r.returncode == 0, r
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    notes = dj.copy_evidence([str(src), str(tmp_path / "missing.log")], dest, cap=50)
+    kept = dest / "evidence" / "0-logs"
+    assert (kept / "small.log").read_text() == "x" * 10
+    assert not (kept / "big.log").exists() and any("over the" in n for n in notes)
+    assert not (kept / "link").exists() and any("not followed" in n for n in notes)
+    assert any("NOT COPIED" in n and "missing.log" in n for n in notes)
+    assert (outside / "secret.txt").exists()
+
+
+def test_a_second_failure_under_the_same_name_never_overwrites_the_first(tmp_path: Path) -> None:
+    root = tmp_path / "failed"
+    first = dj.new_failure_dir(root, "b15")
+    (first / "MANIFEST.txt").write_text("first")
+    second = dj.new_failure_dir(root, "b15")
+    assert (first.name, second.name) == ("b15", "b15-2")
+    assert (first / "MANIFEST.txt").read_text() == "first"
+
+
+def test_a_toast_that_fails_still_keeps_the_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    monkeypatch.setattr(dj, "notify", lambda _t, _b: "toast failed: rc=1 boom")
+    r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(2)"])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_kept(tmp_path) / "output.log").is_file()
+    assert "toast failed: rc=1 boom" in (_kept(tmp_path) / "MANIFEST.txt").read_text()
+    assert "toast failed" in _log(tmp_path)
+
+
+def test_an_unwritable_failure_root_still_toasts_with_the_job_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    (tmp_path / "failed").write_text("a file where the dir should be")
+    r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(2)"])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "failed"
+    assert len(TOASTS) == 1 and str(tmp_path / "jobs" / "t") in TOASTS[0][1]
+    assert "KEEPING FAILED" in _log(tmp_path)
+
+
+def test_a_recorded_orphan_keeps_its_logs_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _orphan_job(tmp_path)
+    _Facts(job).install(monkeypatch, alive=False, running=False)
+    assert dj.main(["forget", "t"]) == 0
+    kept = _kept(tmp_path)
+    assert json.loads((kept / "status.json").read_text())["state"] == "orphaned"
+    assert "END state=orphaned" in (kept / "runner.log").read_text()
+    assert len(TOASTS) == 1 and "t: orphaned" in TOASTS[0][1]
+
+
+def test_no_cleanup_dir_may_hold_or_sit_inside_the_failure_root(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+    assert dj.cleanup_dir_problems(tmp_path / "failed", jobs, tmp_path)
+    assert dj.cleanup_dir_problems(tmp_path / "failed" / "x", jobs, tmp_path)
+    assert dj.cleanup_dir_problems(tmp_path / "build", jobs, tmp_path) == []
+
+
+def test_validate_spec_rejects_relative_or_mangled_evidence(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+
+    def errs(evidence: list[str]) -> list[str]:
+        return dj.validate_spec(_spec(tmp_path, evidence=evidence), jobs, tmp_path)  # type: ignore[no-any-return]
+
+    assert any("absolute" in e for e in errs(["x.log"]))
+    assert errs(["C:/x/y.log"])
+    assert errs([""])
+    assert errs([str(tmp_path / "a.log")]) == []
+
+
+def test_tail_lines_reads_only_the_end(tmp_path: Path) -> None:
+    p = tmp_path / "big.log"
+    p.write_bytes(b"".join(b"line %d\n" % i for i in range(100_000)))
+    lines = dj.tail_lines(p)
+    assert len(lines) == 200 and lines[0] == "line 99800" and lines[-1] == "line 99999"
+    short = tmp_path / "short.log"
+    short.write_text("a\nb")
+    assert dj.tail_lines(short) == ["a", "b"]
+
+
+def test_notify_sends_escaped_text_to_windows_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    seen: list[list[str]] = []
+
+    class R:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(dj.subprocess, "run", lambda cmd, **_k: seen.append(cmd) or R())
+    assert _REAL_NOTIFY("job <x> & y", "body") == "ok"
+    cmd = seen[0]
+    assert cmd[0] == dj.POWERSHELL and cmd[-2] == "-EncodedCommand"
+    script = base64.b64decode(cmd[-1]).decode("utf-16-le")
+    assert dj.TOAST_AUMID in script and "<x>" not in script
+    b64 = script.split("FromBase64String('")[1].split("'")[0]
+    assert "job &lt;x&gt; &amp; y" in base64.b64decode(b64).decode("utf-8")
+
+    class Bad:
+        returncode, stdout, stderr = 1, "", "type not found"
+
+    monkeypatch.setattr(dj.subprocess, "run", lambda cmd, **_k: Bad())
+    assert _REAL_NOTIFY("t", "b").startswith("toast failed: rc=1 type not found")

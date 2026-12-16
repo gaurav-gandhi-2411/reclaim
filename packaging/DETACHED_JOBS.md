@@ -95,6 +95,48 @@ the checks say. Why: build 12's first try ran `cmd.exe C:/ ...` (see below), and
 `/c` opened a prompt, read end-of-input and exited 0, so the job reported `done` having built
 nothing. Only reading `output.log` caught it.
 
+## Failure evidence: a job that does not end `done` keeps its logs and toasts
+
+Build 15 (3 Nov 2026) ended `failed` (rc 1) in the Nuitka stage. The job's own `output.log`
+stopped at `[5/6] Running Nuitka`, because the build writes Nuitka's output to
+`packaging\build\nuitka_build.log` and `.stderr` *inside its checkout*. That checkout was a
+scratch clone under `%TEMP%\claude`, deleted by the session 11 minutes later, so the cause was
+lost, and nobody was told the build had failed.
+
+Now every end other than `done` (`failed`, `aborted`, `gave_up`, `error`, `suspect`, and an
+`orphaned` job when `status`/`forget` records it) does this:
+
+1. It makes a fresh `D:\reclaim-build\failed\<name>\`, or `<name>-2`, ... if an earlier failure
+   under that name is still there. A kept failure is never overwritten.
+2. It copies every `--evidence PATH` (repeatable, absolute; a file or a tree) into
+   `evidence\<i>-<name>`. Junctions and symlinks are never followed. The copy stops at
+   256 MB per job, and anything skipped is named in the notes.
+3. It copies `spec.json`, `status.json`, `runner.log` and `output.log`. These are copies: the
+   job dir keeps its own files, so `status` still works.
+4. It writes `tail-200.txt`, the last 200 lines of `output.log` (the command's stdout and
+   stderr, interleaved) and of every evidence file.
+5. It shows a Windows toast: "Reclaim background job failed", with the job name, state, reason
+   and the folder.
+6. It writes `MANIFEST.txt` with every note, including the toast's result.
+
+An abort copies the evidence **before** its cleanup deletes partial output. No `--cleanup` dir
+may be, contain or sit inside `D:\reclaim-build\failed`. Nothing in this script deletes from
+`failed\`: a person removes a folder once they have reviewed it. A toast that cannot be shown,
+or a `failed\` that cannot be written, is logged; the job still ends with its state, and the
+toast then names the job dir instead.
+
+The toast is sent through Windows PowerShell 5.1, under its own registered app identity, because
+the runner is standard-library only. The job runs with the user's interactive token, so the
+toast appears on the signed-in desktop.
+
+**A build declares its own logs as evidence**, and clones onto D:, not into `%TEMP%\claude`:
+
+```powershell
+--evidence D:\reclaim-build\b16\packaging\build\nuitka_build.log `
+--evidence D:\reclaim-build\b16\packaging\build\nuitka_build.log.stderr `
+--evidence D:\reclaim-build\b16\packaging\build\nuitka_build_telemetry.csv
+```
+
 ## Launching from Git Bash
 
 Git Bash rewrites POSIX-looking arguments before Python sees them: `/c` becomes `C:/`,
@@ -104,7 +146,7 @@ cannot be told from a real Windows value, so `launch` decides from the environme
 argv: started from Git Bash (`MSYSTEM` set) it refuses unless `MSYS_NO_PATHCONV=1` or
 `MSYS2_ARG_CONV_EXCL='*'` is set (both were checked to keep `/c` intact), or you launch from
 PowerShell. As a backstop for a hand-edited spec, `launch` and the runner also refuse any
-command argument, `--cwd`, `--cleanup` or `--expect-file` holding a drive letter followed by a
+command argument, `--cwd`, `--cleanup`, `--expect-file` or `--evidence` holding a drive letter followed by a
 single `/` (a URL's `://` is fine). That refuses legitimate forward-slash paths too
 (`python C:/x/y.py`): write Windows paths with backslashes. `tests/test_detached_job.py` runs a
 real Git Bash both ways: with `MSYS_NO_PATHCONV=1` the stored command equals what was typed,
