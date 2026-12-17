@@ -523,12 +523,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--scheduled",
         action="store_true",
         help="What the 'Reclaim Growth Snapshot' scheduled task runs: the due-gated snapshot, then "
-        "the opt-in growth toast; never raises, always exits 0. Ignores the other snapshot flags.",
+        "the opt-in growth toast; a failed sample never raises. Exits 0 except for an unreadable "
+        "or invalid config.toml (exit 1, so Task Scheduler records a real failure). Ignores the "
+        "other snapshot flags.",
     )
     growth_subparsers.add_parser(
         "reconcile-task",
-        help="Installer hook: register this account's 'Reclaim Growth Snapshot' task when "
-        "config.toml's [growth] enabled is true, remove it when false. Idempotent.",
+        help="Installer hook: (re)register this account's 'Reclaim Growth Snapshot' task on every "
+        "install/upgrade, whatever config.toml's [growth] enabled says (it is honoured when the "
+        "task runs). Never deletes; leaves a task owned by another still-present install alone.",
     )
     growth_report_parser = growth_subparsers.add_parser(
         "report", help="Rank folders by growth over a window, with the volume remainder."
@@ -1340,11 +1343,12 @@ def _run_growth(args: argparse.Namespace) -> int:
 
     from reclaim import growth
 
+    if args.growth_action == "reconcile-task":
+        # Before the config load: it needs the elevation check first and logs a bad config itself.
+        return _run_growth_reconcile_task(args)
     config = _load_config_or_none("growth", args.config)
     if config is None:
         return 1
-    if args.growth_action == "reconcile-task":
-        return _run_growth_reconcile_task(config)
     db_path: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
     if args.growth_action == "snapshot" and args.scheduled:
         # Before the store is opened here: `scheduled_snapshot` opens it itself and is due-gated.
@@ -1411,15 +1415,29 @@ def _run_growth_scheduled(args: argparse.Namespace, config: Config, db_path: Pat
 
 
 def _run_growth_reconcile_task(
-    config: Config,
+    args: argparse.Namespace,
     *,
     exe_path: Path | None = None,
     runner: autoclean_schedule.SchtasksRunner | None = None,
     query_runner: autoclean_schedule.PowerShellRunner | None = None,
     diag_log_path: Path | None = None,
 ) -> int:
-    """`growth reconcile-task`: the installer's per-install/upgrade hook. Makes the snapshot task
-    match `[growth] enabled`. Seams are resolved at call time so tests can substitute them."""
+    """`growth reconcile-task`: the installer's per-install/upgrade hook. Registers (never
+    deletes) this install's snapshot task; `[growth] enabled` is honoured at run time. The
+    installer's [Run] step is hidden, so every failure is also appended to the diagnostic log."""
+    try:
+        assert_not_elevated()
+    except ElevatedProcessError as exc:
+        print(f"reclaim growth: {exc}", file=sys.stderr)  # noqa: T201
+        growth_schedule.record_failure(f"refused: {exc}", diag_log_path=diag_log_path)
+        return 1
+    config = _load_config_or_none("growth", args.config)
+    if config is None:
+        growth_schedule.record_failure(
+            f"config.toml is invalid or unreadable ({args.config}); task not changed.",
+            diag_log_path=diag_log_path,
+        )
+        return 1
     try:
         outcome = growth_schedule.reconcile_task(
             config,
@@ -1431,6 +1449,9 @@ def _run_growth_reconcile_task(
     except (autoclean_schedule.AutoCleanScheduleError, OSError) as exc:
         print(f"reclaim growth: could not update the snapshot task: {exc}", file=sys.stderr)  # noqa: T201
         return 1
+    if outcome.startswith("nothing to do"):
+        # Not an installed build: no schtasks call was made, so nothing else logged it.
+        growth_schedule.record_failure(outcome, diag_log_path=diag_log_path)
     print(f"reclaim growth: {outcome}")  # noqa: T201
     return 0
 

@@ -85,8 +85,9 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameter
 Filename: "{app}\{#MyAppExeName}"; Parameters: "auto-clean --reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
 ; The growth snapshot has its own scheduled task (it takes ~150 s; the 80 % disk check shares
 ; none of that and keeps a 2-minute limit). Same upgrade story and flags as the auto-clean
-; step above: registered when config.toml's [growth] enabled is true, removed when false, on
-; every install/upgrade, best-effort, failure detail in data\task_registration_diagnostic.log.
+; step above, except: it is registered on every install/upgrade whatever [growth] enabled says (the
+; scheduled command does no growth IO while growth is off), never deleted, and a task owned by
+; another still-present install is left alone. Failure detail: data\task_registration_diagnostic.log.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "growth reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Parameters: "dashboard"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent unchecked
 

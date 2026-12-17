@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from reclaim import cli, growth_schedule
+from reclaim import cli, growth, growth_schedule
 from reclaim.autoclean_schedule import SchtasksOutcome
 from reclaim.config import Config, GrowthConfig
+from reclaim.growth import Measurement, Root, Snapshot
+from reclaim.growth_alerts import recent_growth_line
 
 # The growth snapshot has its own scheduled task so the ~150 s snapshot can never shorten the
 # ~1 s 80 % alert check's life. No test here touches the real Task Scheduler or PowerShell:
@@ -23,13 +25,21 @@ _EXE = Path(r"C:\Users\someone\AppData\Local\Programs\Reclaim\reclaim.exe")
 class FakeSchtasks:
     """Records every schtasks argv and the XML bytes of each `/create`."""
 
-    def __init__(self, result: SchtasksOutcome | None = None) -> None:
+    def __init__(
+        self,
+        result: SchtasksOutcome | None = None,
+        query_result: SchtasksOutcome | None = None,
+    ) -> None:
         self.calls: list[list[str]] = []
         self.created_xml: list[bytes] = []
         self.result = result or SchtasksOutcome(0, "SUCCESS")
+        # `/query /tn <name> /xml`: by default "no such task" (schtasks exits non-zero).
+        self.query_result = query_result or SchtasksOutcome(1, "ERROR: The system cannot find")
 
     def __call__(self, argv: Sequence[str]) -> SchtasksOutcome:
         self.calls.append(list(argv))
+        if argv[0] == "/query":
+            return self.query_result
         if argv[0] == "/create":
             self.created_xml.append(Path(argv[argv.index("/xml") + 1]).read_bytes())
         return self.result
@@ -79,8 +89,8 @@ def test_xml_is_utf16le_with_bom_and_has_the_required_definition() -> None:
     trigger = "t:Triggers/t:TimeTrigger"
     assert _text(root, f"{trigger}/t:Repetition/t:Interval") == "PT4H"
     assert _text(root, f"{trigger}/t:Repetition/t:StopAtDurationEnd") == "false"
-    # 30 min after the disk check's 09:00 boundary, so the two tasks never start together.
-    assert _text(root, f"{trigger}/t:StartBoundary") == "2026-01-01T09:30:00"
+    # 30 min BEFORE the disk check's 09:00 boundary (see the offset test below).
+    assert _text(root, f"{trigger}/t:StartBoundary") == "2026-01-01T08:30:00"
     settings = "t:Settings"
     assert _text(root, f"{settings}/t:ExecutionTimeLimit") == "PT15M"
     assert _text(root, f"{settings}/t:MultipleInstancesPolicy") == "IgnoreNew"
@@ -183,47 +193,126 @@ def test_query_task_failure_raises_task_query_error(tmp_path: Path) -> None:
         )
 
 
+def _query_xml(command: str) -> SchtasksOutcome:
+    """What `schtasks /query /xml` prints for a task whose action runs `command`."""
+    xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>\r\n'
+        f'<Task version="1.2" xmlns="{_NS["t"]}"><Actions Context="Author"><Exec>'
+        f"<Command>{command}</Command></Exec></Actions></Task>"
+    )
+    return SchtasksOutcome(0, xml)
+
+
+def _reconcile(
+    tmp_path: Path, fake: FakeSchtasks, *, enabled: bool = True, query: FakeQuery | None = None
+) -> str:
+    return growth_schedule.reconcile_task(
+        _config(enabled=enabled),
+        exe_path=_EXE,
+        username="alice",
+        runner=fake,
+        query_runner=query or FakeQuery(_ABSENT),
+        diag_log_path=tmp_path / "diag.log",
+    )
+
+
 def test_reconcile_registers_when_growth_is_enabled(tmp_path: Path) -> None:
     fake = FakeSchtasks()
 
-    status = growth_schedule.reconcile_task(
-        _config(enabled=True),
-        exe_path=_EXE,
-        username="alice",
-        runner=fake,
-        query_runner=FakeQuery(_ABSENT),
-        diag_log_path=tmp_path / "diag.log",
-    )
+    status = _reconcile(tmp_path, fake)
 
     assert "up to date" in status
-    assert [c[0] for c in fake.calls] == ["/create"]
+    assert [c[0] for c in fake.calls] == ["/query", "/create"]
 
 
-def test_reconcile_unregisters_when_growth_is_disabled(tmp_path: Path) -> None:
+def test_reconcile_registers_even_when_growth_is_disabled_and_never_deletes(
+    tmp_path: Path,
+) -> None:
+    # Enabling growth later must work without a reinstall: the run-time `--scheduled` is the gate.
     fake = FakeSchtasks()
 
-    status = growth_schedule.reconcile_task(
-        _config(enabled=False),
-        exe_path=_EXE,
-        username="alice",
-        runner=fake,
-        query_runner=FakeQuery(_ABSENT),
-        diag_log_path=tmp_path / "diag.log",
-    )
+    status = _reconcile(tmp_path, fake, enabled=False)
 
-    assert "removed" in status
-    assert fake.calls == [["/delete", "/tn", "Reclaim Growth Snapshot (alice)", "/f"]]
+    assert "up to date" in status and "Growth is off" in status
+    assert "/create" in [c[0] for c in fake.calls]
+    assert "/delete" not in [c[0] for c in fake.calls]
 
 
-def test_reconcile_disabled_with_no_task_is_a_quiet_no_op(tmp_path: Path) -> None:
-    status = growth_schedule.reconcile_task(
-        _config(enabled=False),
-        username="alice",
-        runner=FakeSchtasks(SchtasksOutcome(1, "ERROR: cannot find")),
-        query_runner=FakeQuery(_ABSENT),
-        diag_log_path=tmp_path / "diag.log",
-    )
-    assert "no growth snapshot task to remove" in status
+def test_reconcile_refreshes_its_own_task(tmp_path: Path) -> None:
+    fake = FakeSchtasks(query_result=_query_xml(str(_EXE)))
+
+    status = _reconcile(tmp_path, fake)
+
+    assert "up to date" in status
+    assert [c[0] for c in fake.calls] == ["/query", "/create"]
+
+
+def test_reconcile_skips_a_task_owned_by_another_present_install(tmp_path: Path) -> None:
+    other = tmp_path / "Other Install" / "reclaim.exe"
+    other.parent.mkdir()
+    other.write_bytes(b"MZ")
+    fake = FakeSchtasks(query_result=_query_xml(str(other)))
+
+    status = _reconcile(tmp_path, fake)
+
+    assert "owned by another install" in status and str(other) in status
+    assert [c[0] for c in fake.calls] == ["/query"]  # no /create, no /delete
+    assert "owned by another install" in (tmp_path / "diag.log").read_text(encoding="utf-8")
+
+
+def test_reconcile_overwrites_a_task_whose_owner_path_no_longer_exists(tmp_path: Path) -> None:
+    gone = tmp_path / "Removed Install" / "reclaim.exe"  # never created: an orphan
+    fake = FakeSchtasks(query_result=_query_xml(str(gone)))
+
+    status = _reconcile(tmp_path, fake)
+
+    assert "up to date" in status
+    assert [c[0] for c in fake.calls] == ["/query", "/create"]
+
+
+def test_reconcile_with_an_unparsable_query_does_not_overwrite(tmp_path: Path) -> None:
+    fake = FakeSchtasks(query_result=SchtasksOutcome(0, "this is not xml <Command"))
+
+    status = _reconcile(tmp_path, fake)
+
+    assert "could not tell" in status and "not overwriting" in status
+    assert [c[0] for c in fake.calls] == ["/query"]
+    assert "could not tell" in (tmp_path / "diag.log").read_text(encoding="utf-8")
+
+
+def test_reconcile_with_a_failed_query_that_cannot_confirm_absence_does_not_overwrite(
+    tmp_path: Path,
+) -> None:
+    # schtasks failed AND the typed query says the task exists (or fails): unknown, fail closed.
+    for answer in (_PRESENT, SchtasksOutcome(1, "powershell blew up")):
+        fake = FakeSchtasks()
+        status = _reconcile(tmp_path, fake, query=FakeQuery(answer))
+        assert "could not tell" in status
+        assert [c[0] for c in fake.calls] == ["/query"]
+
+
+def test_reconcile_never_issues_a_delete(tmp_path: Path) -> None:
+    fakes = [
+        FakeSchtasks(),
+        FakeSchtasks(query_result=_query_xml(str(_EXE))),
+        FakeSchtasks(query_result=SchtasksOutcome(0, "garbage")),
+    ]
+    for fake in fakes:
+        for enabled in (True, False):
+            _reconcile(tmp_path, fake, enabled=enabled)
+        assert "/delete" not in [c[0] for c in fake.calls]
+
+
+def test_parse_registered_command_handles_utf16_noise_quotes_and_garbage() -> None:
+    assert growth_schedule.parse_registered_command(_query_xml(str(_EXE)).output) == str(_EXE)
+    quoted = _query_xml(f'"{_EXE}"').output
+    assert growth_schedule.parse_registered_command(quoted) == str(_EXE)
+    # UTF-16LE bytes decoded as an 8-bit console page: BOM junk and interleaved NULs.
+    mangled = "\xff\xfe" + "".join(f"{c}\x00" for c in _query_xml(str(_EXE)).output)
+    assert growth_schedule.parse_registered_command(mangled) == str(_EXE)
+    assert growth_schedule.parse_registered_command("") is None
+    assert growth_schedule.parse_registered_command("<Task><Actions/></Task>") is None
+    assert growth_schedule.parse_registered_command("<Task><unclosed>") is None
 
 
 def test_reconcile_on_a_source_run_reports_instead_of_raising(
@@ -240,14 +329,81 @@ def test_reconcile_on_a_source_run_reports_instead_of_raising(
     assert fake.calls == []
 
 
+# --- the offset between the two 4-hourly tasks ----------------------------------------------------
+
+
+def _iso_hms_seconds(boundary: str) -> int:
+    match = re.fullmatch(r"\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2}):(\d{2})", boundary)
+    assert match, boundary
+    h, m, s = (int(g) for g in match.groups())
+    return h * 3600 + m * 60 + s
+
+
+def _disk_task_start_boundary() -> str:
+    found = re.findall(r"<StartBoundary>([^<]+)</StartBoundary>", _ISS.read_text(encoding="utf-8"))
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _newest_sample_age_at_check_seconds() -> int:
+    """How old the newest stored snapshot is when the disk check starts, read from the real
+    definitions of both tasks (not mocked): both repeat every PT4H from their StartBoundary."""
+    root = _root(growth_schedule.build_task_xml(str(_EXE), str(_EXE.parent)))
+    growth_boundary = _text(root, "t:Triggers/t:TimeTrigger/t:StartBoundary")
+    period = 4 * 3600
+    return (
+        _iso_hms_seconds(_disk_task_start_boundary()) - _iso_hms_seconds(growth_boundary)
+    ) % period
+
+
+def test_growth_task_runs_just_before_the_disk_check_so_the_growth_line_is_fresh() -> None:
+    age = _newest_sample_age_at_check_seconds()
+    cfg = GrowthConfig()
+    # Never start together, and the snapshot (its budget plus 5 min for the index queries and
+    # scheduler slack) has finished and is still inside the growth line's freshness limit.
+    assert age > 0
+    assert age >= cfg.budget_seconds + 5 * 60
+    assert age <= cfg.max_end_age_h * 3600
+
+
+def test_recent_growth_line_appears_at_the_offset_the_tasks_really_have(tmp_path: Path) -> None:
+    check_time = 2_000_000_000.0
+    newest = check_time - _newest_sample_age_at_check_seconds()
+    store = tmp_path / "g.sqlite3"
+    volume = Root("C:\\", "volume", "C:\\")
+    scratch = Root("C:\\Users\\g\\AppData\\Local\\Temp\\claude\\proj\\sess", "scratch", "proj")
+    with growth.GrowthStore(store) as db:
+        for k in range(30, -1, -1):  # 4-hourly snapshots; the last one is `newest`
+            grew = 1 if k <= 12 else 0
+            db.write(
+                Snapshot(
+                    newest - 4 * 3600.0 * k,
+                    120.0,
+                    True,
+                    [
+                        Measurement(volume, 100 * growth.GIB + grew * 20 * growth.GIB),
+                        Measurement(scratch, grew * 18 * growth.GIB),
+                    ],
+                )
+            )
+
+    line = recent_growth_line(Config(), store, check_time, "C:\\")
+
+    assert line is not None and "+18.0 GiB" in line
+    # The old 09:30 boundary made the newest sample ~3.5 h old: no line, ever.
+    assert recent_growth_line(Config(), store, newest + 3.5 * 3600, "C:\\") is None
+
+
 # --- CLI: `reclaim growth reconcile-task` ---------------------------------------------------------
 
 
-def _wire_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeSchtasks) -> None:
+def _wire_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeSchtasks) -> Path:
+    diag = tmp_path / "d.log"
     monkeypatch.setattr(growth_schedule, "run_schtasks", fake)
     monkeypatch.setattr(growth_schedule, "run_powershell", FakeQuery(_ABSENT))
     monkeypatch.setattr(growth_schedule, "compiled_exe_dir", lambda: _EXE.parent)
-    monkeypatch.setattr(growth_schedule, "default_diagnostic_log_path", lambda: tmp_path / "d.log")
+    monkeypatch.setattr(growth_schedule, "default_diagnostic_log_path", lambda: diag)
+    return diag
 
 
 def test_cli_reconcile_task_registers_and_exits_zero(
@@ -260,11 +416,11 @@ def test_cli_reconcile_task_registers_and_exits_zero(
 
     assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 0
 
-    assert [c[0] for c in fake.calls] == ["/create"]
+    assert [c[0] for c in fake.calls] == ["/query", "/create"]
     assert "up to date" in capsys.readouterr().out
 
 
-def test_cli_reconcile_task_unregisters_when_growth_is_off(
+def test_cli_reconcile_task_registers_but_never_deletes_when_growth_is_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = FakeSchtasks()
@@ -274,7 +430,7 @@ def test_cli_reconcile_task_unregisters_when_growth_is_off(
 
     assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 0
 
-    assert [c[0] for c in fake.calls] == ["/delete"]
+    assert [c[0] for c in fake.calls] == ["/query", "/create"]
 
 
 def test_cli_reconcile_task_registration_error_exits_nonzero_with_message(
@@ -288,6 +444,61 @@ def test_cli_reconcile_task_registration_error_exits_nonzero_with_message(
 
     err = capsys.readouterr().err
     assert "could not update the snapshot task" in err and "Access is denied" in err
+
+
+def test_cli_reconcile_task_logs_an_invalid_config_to_the_diagnostic_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeSchtasks()
+    diag = _wire_cli(tmp_path, monkeypatch, fake)
+    config = tmp_path / "config.toml"
+    config.write_text("[growth\nenabled = ", encoding="utf-8")
+
+    assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 1
+
+    assert fake.calls == []
+    assert "invalid or unreadable" in diag.read_text(encoding="utf-8")
+
+
+def test_cli_reconcile_task_logs_a_source_run_to_the_diagnostic_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeSchtasks()
+    diag = _wire_cli(tmp_path, monkeypatch, fake)
+    monkeypatch.setattr(growth_schedule, "compiled_exe_dir", lambda: None)
+    config = tmp_path / "config.toml"
+    config.write_text("[growth]\nenabled = true\n", encoding="utf-8")
+
+    assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 0
+
+    assert fake.calls == []
+    assert "installed Reclaim" in diag.read_text(encoding="utf-8")
+
+
+def test_cli_reconcile_task_refuses_when_elevated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeSchtasks()
+    diag = _wire_cli(tmp_path, monkeypatch, fake)
+
+    def _elevated() -> None:
+        raise cli.ElevatedProcessError("running elevated")
+
+    monkeypatch.setattr(cli, "assert_not_elevated", _elevated)
+    config = tmp_path / "config.toml"
+    config.write_text("[growth]\nenabled = true\n", encoding="utf-8")
+
+    assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 1
+
+    assert fake.calls == []
+    assert "running elevated" in capsys.readouterr().err
+    assert "running elevated" in diag.read_text(encoding="utf-8")
+
+
+def test_scheduled_snapshot_exits_one_on_an_invalid_config(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("[growth\nenabled = ", encoding="utf-8")
+    assert cli.main(["growth", "--config", str(config), "snapshot", "--scheduled"]) == 1
 
 
 # --- installer text ------------------------------------------------------------------------------
@@ -330,6 +541,8 @@ def test_uninstaller_removes_the_growth_task_with_the_name_the_app_registers() -
     assert name_expr.group(1) + "{user}" + name_expr.group(2) == growth_schedule.task_name("{user}")
     assert "GetRegisteredTaskCommandPath(TaskName)" in body
     assert "CurrentOwnerPath = ThisExePath" in body
+    # Compared against the XmlEscape'd exe path (schtasks stores the escaped form).
+    assert "ThisExePath := XmlEscape(ExpandConstant('{app}\\{#MyAppExeName}'));" in body
     assert "'/delete /tn \"' + TaskName + '\" /f'" in body
     assert "ResultCode <>" not in body
     uninstall_step = re.search(

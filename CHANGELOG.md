@@ -99,8 +99,11 @@ nothing is tagged or published yet.
   version took this snapshot. The cause is fixed, not hidden behind a longer limit: the
   low-disk check and its toast now run alone (measured 0.83-1.01 s, 2-minute limit), and the
   growth snapshot runs as its own "Reclaim Growth Snapshot" task (`reclaim growth snapshot
-  --scheduled`, every 4 h, 30 min after the check, 15-minute limit), registered or removed by
-  the installer according to `[growth] enabled`. Tests pin both limits.
+  --scheduled`, every 4 h, starting 30 min before the check so the toast's growth line sees a
+  fresh sample, 15-minute limit). The installer registers it on every install and upgrade
+  whatever `[growth] enabled` says (the task does nothing while growth is off), never deletes
+  it except on uninstall, and leaves a task owned by another install alone. Tests pin both
+  limits and the offset.
 - Apply skips a file whose size or mtime changed since the scan and re-stats before every
   regenerable unlink (#122, ADR-0036); identity re-verification at mutation time (#45); a
   pre-flight check for live processes and hardlink-shared active installs (#36); an ownership

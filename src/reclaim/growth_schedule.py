@@ -10,12 +10,19 @@ from __future__ import annotations
 #
 # Everything schtasks-related is reused from `autoclean_schedule` (same XML encoding rules, same
 # injectable runners that refuse to run for real under pytest, same typed status query); only the
-# task definition, the name and the config gate differ. Registered/unregistered at runtime by
-# `reclaim growth reconcile-task`, which the installer runs on every install/upgrade.
+# task definition and the name differ. Registered (never deleted) by `reclaim growth
+# reconcile-task`, which the installer runs on every install/upgrade, whatever `[growth] enabled`
+# says: `growth snapshot --scheduled` itself does no growth IO while growth is off, so turning it
+# on later takes effect without a reinstall. Removal is the uninstaller's job
+# (`UnregisterGrowthTask` in packaging/reclaim.iss, which has the ownership guard). A task of the
+# same name owned by another still-present install is left alone (the installer's BM3 rule).
 import contextlib
 import getpass
 import os
+import re
 import tempfile
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -53,9 +60,14 @@ TASK_DESCRIPTION = (
     "plus the opt-in growth toast). Deletes nothing; see PRIVACY.md."
 )
 
-# 30 min after the disk check's 09:00 boundary (packaging/reclaim.iss) so the two 4-hourly tasks
-# never start together and the alert check never queues behind the snapshot's disk IO.
-_START_BOUNDARY = "2026-01-01T09:30:00"
+# 30 min BEFORE the disk check's 09:00 boundary (packaging/reclaim.iss): the snapshot (~150 s) is
+# finished and stored when the check runs, so the newest sample is ~0.5 h old and inside the
+# growth line's `[growth] max_end_age_h` (1 h). A later start (e.g. 09:30) would make it ~3.5 h old
+# at every check and the toast's growth line could never appear. In steady state the two do not
+# start together; after sleep/boot/logon StartWhenAvailable can fire both missed runs at once,
+# which is harmless: the check never waits on the snapshot (it opens the store read-only with a
+# bounded sqlite busy timeout of ~5 s, and any exception just means no growth line).
+_START_BOUNDARY = "2026-01-01T08:30:00"
 _REPEAT_INTERVAL = "PT4H"
 # Measured: 120 s budgeted walk + ~27 s of index queries = ~150 s. 15 min is only the backstop
 # against a hung walk, with ~6x margin.
@@ -236,26 +248,102 @@ def reconcile_task(
     query_runner: PowerShellRunner | None = None,
     diag_log_path: Path | None = None,
 ) -> str:
-    """Makes the task match `[growth] enabled`: registered when true, absent when false.
+    """Registers (or refreshes, `/f`) this install's task. It NEVER deletes.
 
-    Returns a one-line human status. A source/dev run (no exe to schedule) is reported, not
-    raised. Real schtasks failures raise `TaskRegistrationError`/`TaskQueryError`. The runners
+    `[growth] enabled` is deliberately not a gate: the scheduled command itself does no growth IO
+    while growth is off, and a task registered up front means turning growth on later needs no
+    reinstall. Exception (the installer's BM3 rule): when a task of this name already exists whose
+    <Command> is a different exe that still exists on disk, it belongs to another install and is
+    left alone; if the owner cannot be determined the task is not overwritten either (fail
+    closed). An owner path that no longer exists is orphaned and does not block.
+
+    Returns a one-line human status. A source/dev run (no exe to schedule) and the skip cases are
+    reported, not raised. Real schtasks failures raise `TaskRegistrationError`. The runners
     default to None and are resolved here at call time (not as default arguments) so a test
     can substitute the module-level seams."""
     runner = runner if runner is not None else run_schtasks
     query_runner = query_runner if query_runner is not None else run_powershell
-    if config.growth.enabled:
-        try:
-            name = register_task(
-                exe_path=exe_path, username=username, runner=runner, diag_log_path=diag_log_path
-            )
-        except NotAnInstalledBuildError as exc:
-            return f"nothing to do -- {exc}"
-        return f"growth snapshot task '{name}' is up to date."
-    removed = unregister_task(
-        username=username, runner=runner, query_runner=query_runner, diag_log_path=diag_log_path
-    )
+    diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
+    try:
+        exe = _resolve_exe(exe_path)
+    except NotAnInstalledBuildError as exc:
+        return f"nothing to do -- {exc}"
     name = task_name(username)
-    if removed:
-        return f"growth is off in config.toml; removed the growth snapshot task '{name}'."
-    return "growth is off in config.toml; no growth snapshot task to remove."
+    owner = _registered_command(name, runner, query_runner)
+    if owner.state == "unknown":
+        message = (
+            f"could not tell whether the task '{name}' belongs to another install "
+            f"({owner.detail}); not overwriting it."
+        )
+        record_failure(message, diag_log_path=diag)
+        return message
+    if owner.state == "registered":
+        other = Path(owner.path)
+        if os.path.normcase(owner.path) != os.path.normcase(str(exe)) and other.is_file():
+            message = f"task '{name}' is owned by another install at {other}; not overwritten."
+            record_failure(message, diag_log_path=diag)
+            return message
+    registered = register_task(exe_path=exe, username=username, runner=runner, diag_log_path=diag)
+    note = "" if config.growth.enabled else " Growth is off in config.toml: it does nothing yet."
+    return f"growth snapshot task '{registered}' is up to date.{note}"
+
+
+@dataclass(frozen=True, slots=True)
+class _Owner:
+    """`state`: "absent" (no such task), "registered" (`path` is its <Command>) or "unknown"."""
+
+    state: str
+    path: str = ""
+    detail: str = ""
+
+
+_XML_DECLARATION = re.compile(r"<\?xml[^>]*\?>")
+
+
+def parse_registered_command(text: str) -> str | None:
+    """The <Command> of `schtasks /query /xml` output, or None when it cannot be read.
+
+    schtasks may print the XML as UTF-16 (decoded here as console text, so NULs interleave) or in
+    the console code page, with or without a BOM; both are normalised, then a real XML parser
+    reads it. The declaration is dropped because the text is already decoded."""
+    cleaned = text.replace("\x00", "").lstrip("\ufeff\xff\xfe \t\r\n")
+    start = cleaned.find("<")
+    if start < 0:
+        return None
+    cleaned = _XML_DECLARATION.sub("", cleaned[start:], count=1)
+    try:
+        root = ET.fromstring(cleaned)  # noqa: S314 -- schtasks' own output about our own task
+    except ET.ParseError:
+        return None
+    node = root.find(".//{*}Exec/{*}Command")
+    if node is None or not node.text or not node.text.strip():
+        return None
+    return node.text.strip().strip('"')
+
+
+def _registered_command(
+    name: str, runner: SchtasksRunner, query_runner: PowerShellRunner
+) -> _Owner:
+    outcome = runner(["/query", "/tn", name, "/xml"])
+    if outcome.returncode == 0:
+        path = parse_registered_command(outcome.output)
+        if path is None:
+            return _Owner("unknown", detail="its definition could not be parsed")
+        return _Owner("registered", path)
+    # A non-zero exit also happens for "no such task"; only the typed query can tell the two
+    # apart, and anything it cannot answer is treated as unknown (fail closed).
+    try:
+        status = parse_query_json(name, query_runner(_QUERY_SCRIPT, name).output)
+    except TaskQueryError as exc:
+        return _Owner("unknown", detail=f"schtasks exit {outcome.returncode}; {exc}")
+    if status.registered:
+        return _Owner("unknown", detail=f"schtasks /query exit {outcome.returncode}")
+    return _Owner("absent")
+
+
+def record_failure(message: str, *, diag_log_path: Path | None = None) -> None:
+    """Appends a reconcile problem that happened outside any schtasks call (invalid config,
+    elevated, not an installed build, an owner we must not overwrite) to the shared diagnostic
+    log: the installer's [Run] step is hidden, so stderr is never seen."""
+    diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
+    _append_diag("reconcile", message, SchtasksOutcome(1, message), diag)
