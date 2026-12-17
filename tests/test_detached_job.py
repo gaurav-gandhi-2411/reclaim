@@ -324,9 +324,10 @@ def _spec(tmp_path: Path, **over: object) -> dict[str, object]:
     spec.update(over)
     cleanup = spec["cleanup"]
     if "evidence" not in over and isinstance(cleanup, list) and cleanup:
-        # A job with --cleanup must declare its logs; these jobs never write this one, so a
-        # missing declared path keeps the copy "complete" and the cleanup runs as before.
-        spec["evidence"] = [str(Path(str(cleanup[0])) / "never_written.log")]
+        # A job with --cleanup must declare its logs; these jobs never write this one. It sits
+        # OUTSIDE the cleanup dir, so its absence keeps the copy "complete" and the cleanup runs
+        # as before (a missing declared path inside a cleanup dir would block it).
+        spec["evidence"] = [str(tmp_path / "never_written.log")]
     return spec
 
 
@@ -1803,6 +1804,38 @@ def test_a_destination_side_file_not_found_is_a_loss_not_a_missing_source(
     assert not complete
     assert not any("it does not exist" in n for n in notes)
     assert f.read_text() == "x"
+
+
+def test_a_declared_log_missing_inside_a_cleanup_dir_blocks_the_cleanup(tmp_path: Path) -> None:
+    # The job wrote nuitka.log but declared build.log: deleting the cleanup dir would lose the
+    # real log, so the copy is incomplete and the caller skips the cleanup.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "nuitka.log").write_text("real log")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    notes, complete = dj.copy_evidence([str(out / "build.log")], dest, cleanup_dirs=[str(out)])
+    assert not complete
+    assert any("inside a cleanup dir" in n for n in notes)
+    # Outside every cleanup dir a missing path is still "nothing to keep".
+    notes, complete = dj.copy_evidence([str(tmp_path / "gone.log")], dest, cleanup_dirs=[str(out)])
+    assert complete
+    # Lexical, case-insensitive containment; a sibling with a common prefix is not inside.
+    assert dj._inside_any(Path(str(out).upper()) / "x.log", [str(out)])
+    assert not dj._inside_any(tmp_path / "out2" / "x.log", [str(out)])
+
+
+def test_an_abort_with_a_misnamed_declared_log_keeps_the_real_log(tmp_path: Path) -> None:
+    # Through the Runner's own abort step: the job wrote nuitka.log but declared build.log, so
+    # keep_evidence reports incomplete and the abort must not delete the cleanup dir.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "nuitka.log").write_text("gcc line 1\n")
+    r = dj.Runner(tmp_path / "jobs" / "t", cleanup_root=tmp_path)
+    r.spec = _spec(tmp_path, cleanup=[str(out)], evidence=[str(out / "build.log")])
+    assert r.keep_evidence() is False
+    assert r.evidence_complete is False
+    assert (out / "nuitka.log").read_text() == "gcc line 1\n"
 
 
 def test_a_job_with_cleanup_must_declare_evidence(tmp_path: Path) -> None:

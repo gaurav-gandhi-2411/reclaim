@@ -132,10 +132,13 @@ finish, or a later `status`/`forget` on a recorded job, makes no second dir and 
 **An abort copies the evidence before its cleanup deletes partial output, and runs the cleanup
 only if every declared evidence path was kept in full.** A job with `--cleanup` must declare
 its logs with `--evidence` (launch refuses it otherwise): everything new in a cleanup dir is
-deleted on abort, and only declared evidence is kept first. A declared path whose own `lstat`
-says it does not exist has nothing to keep; any other copy error (including a destination path
-too long, or a source that vanished mid-copy), a file skipped (a link, over the cap), a copy error, or a walk stopped by the budget
-makes the copy incomplete. Then the cleanup is skipped: `runner.log` says `cleanup SKIPPED: the
+deleted on abort, and only declared evidence is kept first. Declare a log in a cleanup dir by its
+real name: a declared path INSIDE a cleanup dir that does not exist makes the copy incomplete
+(the real log there may have another name). A declared path outside every cleanup dir whose own
+`lstat` says it does not exist has nothing to keep. Any copy error (including a destination
+path too long, or a source that vanished mid-copy), a file skipped (a link, over the cap), or a
+walk stopped by the budget makes the copy incomplete. A log the job writes in a cleanup dir
+under a name nobody declared is still deleted on abort. Then the cleanup is skipped: `runner.log` says `cleanup SKIPPED: the
 declared evidence was not kept in full`, the `status.json` reason (and so the MANIFEST and
 toast) ends with `cleanup skipped: evidence not kept in full, partial output left in place`,
 and the partial output stays where it is (the safe direction; a person removes it). If the

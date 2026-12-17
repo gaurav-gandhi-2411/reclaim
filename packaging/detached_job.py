@@ -59,6 +59,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -602,13 +603,18 @@ def _copy_entry(src: Path, target: Path, c: _EvidenceCopy) -> None:
 
 
 def copy_evidence(
-    paths: list[str], dest: Path, cap: int = EVIDENCE_CAP_BYTES
+    paths: list[str],
+    dest: Path,
+    cap: int = EVIDENCE_CAP_BYTES,
+    cleanup_dirs: Sequence[str] = (),
 ) -> tuple[list[str], bool]:
     """Copy each declared evidence path into dest\\evidence\\<i>-<name>. Returns (notes, complete):
     complete is True only when EVERY declared path was kept in full, so a caller that is about to
-    delete the originals can tell. A path that does not exist has nothing to keep and does not
-    make it incomplete; anything skipped (a link, over the cap, a copy error, a walk stopped by
-    the byte budget or the entry cap) does. Never raises for one bad path."""
+    delete the originals can tell. A path that does not exist outside every cleanup dir has
+    nothing to keep; a declared path INSIDE a cleanup dir that does not exist makes it incomplete
+    (the job's real log there has another name, and the cleanup would delete it). Anything
+    skipped (a link, over the cap, a copy error, a walk stopped by the byte budget or the entry
+    cap) makes it incomplete too. Never raises for one bad path."""
     c = _EvidenceCopy(cap)
     try:
         root = dest / "evidence"
@@ -623,7 +629,14 @@ def copy_evidence(
             try:
                 src.lstat()
             except FileNotFoundError:
-                c.note(f"NOT COPIED {src}: it does not exist")
+                if _inside_any(src, cleanup_dirs):
+                    c.note(
+                        f"NOT COPIED {src}: declared inside a cleanup dir but it does not exist;"
+                        " the job's real logs there may have another name",
+                        incomplete=True,
+                    )
+                else:
+                    c.note(f"NOT COPIED {src}: it does not exist")
                 continue
             except Exception as e:
                 c.note(f"NOT COPIED {src}: {type(e).__name__}: {e}", incomplete=True)
@@ -639,6 +652,16 @@ def copy_evidence(
     if not c.complete:
         c.notes.append("INCOMPLETE: not every evidence path was kept in full")
     return c.notes, c.complete
+
+
+def _inside_any(path: Path, dirs: Sequence[str]) -> bool:
+    """Whether path is (lexically, case-insensitively) a cleanup dir or inside one."""
+    p = os.path.normcase(os.path.normpath(str(path)))
+    for d in dirs:
+        root = os.path.normcase(os.path.normpath(d))
+        if p == root or p.startswith(root.rstrip("\\") + "\\"):
+            return True
+    return False
 
 
 def _declared_evidence(spec: object) -> list[str]:
@@ -795,7 +818,14 @@ class Runner:
         try:
             if self.kept is None:
                 self.kept = new_failure_dir(FAILED_ROOT, self.dir.name)
-            notes, complete = copy_evidence(_declared_evidence(self.spec), self.kept)
+            cleanup = self.spec.get("cleanup", [])
+            notes, complete = copy_evidence(
+                _declared_evidence(self.spec),
+                self.kept,
+                cleanup_dirs=[d for d in cleanup if isinstance(d, str)]
+                if isinstance(cleanup, list)
+                else [],
+            )
         except Exception as e:  # finish() retries the copy into the same dir, if there is one
             self.log(f"WARNING: evidence not kept before cleanup: {type(e).__name__}: {e}")
             return False
