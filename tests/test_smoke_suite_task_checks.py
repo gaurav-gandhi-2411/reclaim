@@ -70,10 +70,19 @@ def test_branch_order_is_disabled_then_running_then_never_run_then_result_then_a
         "$task.State -eq 'Running'",
         "LastRunTime.Year -lt 2000",
         "[uint32]$info.LastTaskResult -ne 0",
+        "$age -lt [TimeSpan]::FromMinutes(-$TaskSlackMinutes)",
         "$age -gt $limit",
     ]
     positions = [body.index(mark) for mark in marks]
     assert positions == sorted(positions), dict(zip(marks, positions, strict=True))
+
+
+def test_a_last_run_in_the_future_fails() -> None:
+    body = _function_body()
+    block = body[body.index("$age -lt [TimeSpan]::FromMinutes(-$TaskSlackMinutes)") :].split(
+        "return"
+    )[0]
+    assert "-Result 'FAIL'" in block and "in the future" in block
 
 
 def test_a_disabled_task_fails() -> None:

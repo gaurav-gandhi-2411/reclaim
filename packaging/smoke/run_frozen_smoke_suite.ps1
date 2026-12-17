@@ -467,6 +467,11 @@ function Test-BackgroundTaskRan {
         }
         $limit = [TimeSpan]::FromHours($TaskIntervalHours) + [TimeSpan]::FromMinutes($TaskSlackMinutes)
         $age = (Get-Date) - $info.LastRunTime
+        if ($age -lt [TimeSpan]::FromMinutes(-$TaskSlackMinutes)) {
+            Add-Result -Id $Id -Name $name -Result 'FAIL' `
+                -Detail "LastRunTime is in the future ($($info.LastRunTime)): clock change?"
+            return
+        }
         if ($age -gt $limit) {
             Add-Result -Id $Id -Name $name -Result 'FAIL' `
                 -Detail ("Last run was $([math]::Round($age.TotalHours, 1)) h ago ($($info.LastRunTime)), older than " +

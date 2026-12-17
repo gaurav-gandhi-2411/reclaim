@@ -44,6 +44,9 @@ _LABELS: dict[TaskKey, str] = {
 _cache: dict[str, tuple[float, WindowsView | None]] = {}
 _cache_lock = threading.RLock()  # re-entrant: a done-callback can run inside the lock
 _inflight: dict[str, Future[WindowsView | None]] = {}
+# A hung PowerShell query keeps its worker thread until the runner's own 60 s timeout, and the
+# executor's threads are joined at interpreter exit, so a hung query can delay app exit by up to
+# that long. Accepted: the query is read-only, and a detached pool would leak a PowerShell child.
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reclaim-task-health")
 
 
@@ -152,6 +155,7 @@ def _warning(
     verdict: task_health.Verdict,
     windows: WindowsView | None,
     failed_result: str | None = None,
+    directory: Path | None = None,
 ) -> str:
     label = _LABELS[key]
     since = (
@@ -168,6 +172,11 @@ def _warning(
     if reason == "windows_result" and windows is not None and windows.last_result is not None:
         code = task_health.describe_windows_result(windows.last_result)
         return f"The {label} {since}. Windows reports result {code}.{fix}"
+    if reason == "record_not_written":
+        return (
+            f"The {label} runs, but cannot save its result to {directory}; check that folder's "
+            f"permissions. Its last saved result is a failure.{fix}"
+        )
     if reason == "last_run_failed":
         outcome = task_health.result_label(failed_result) if failed_result else "it failed"
         return f"The {label}'s last run did not succeed: {outcome}. {since.capitalize()}.{fix}"
@@ -212,7 +221,7 @@ def _task_out(
         stale=verdict.stale,
         stale_reason=verdict.reason,
         warning=(
-            _warning(key, task_name, verdict, windows, record.result if record else None)
+            _warning(key, task_name, verdict, windows, record.result if record else None, directory)
             if verdict.stale
             else None
         ),
@@ -258,8 +267,22 @@ def build_health(*, now: datetime | None = None) -> ScheduledTasksHealthOut:
     (stale), never an exception."""
     current = now if now is not None else datetime.now(UTC)
     directory = health_directory()
-    names = task_names()
-    views = _windows_views(names, query_runner())
+    try:
+        names = task_names()
+        views = _windows_views(names, query_runner())
+    except Exception:  # e.g. getpass.getuser() failing: keep the always-200 contract, visibly
+        logger.warning("task_health.setup_failed", exc_info=True)
+        fallback: dict[TaskKey, str] = {
+            "disk_check": task_health.DISK_CHECK_TASK_PREFIX,
+            "growth_snapshot": growth_schedule.TASK_NAME_PREFIX,
+        }
+        disk, growth = (
+            _unreadable("disk_check", fallback["disk_check"]),
+            _unreadable("growth_snapshot", fallback["growth_snapshot"]),
+        )
+        return ScheduledTasksHealthOut(
+            checked_at=current.isoformat(), any_stale=True, disk_check=disk, growth_snapshot=growth
+        )
     try:
         seen = task_health.first_seen(directory, now=current)
     except Exception:  # first_seen is meant never to raise; belt and braces for the endpoint

@@ -190,8 +190,10 @@ def test_a_late_result_refreshes_the_cache(
     tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     release = threading.Event()
+    calls: list[str] = []
 
     def slow(script: str, name: str) -> SchtasksOutcome:
+        calls.append(name)
         release.wait(timeout=10)
         return SchtasksOutcome(0, _query_json())
 
@@ -208,11 +210,34 @@ def test_a_late_result_refreshes_the_cache(
     deadline = time.monotonic() + 5
     while task_health_api._inflight and time.monotonic() < deadline:
         time.sleep(0.01)
-    monkeypatch.setattr(task_health_api, "CACHE_TTL_FAILED_S", 0.0)
-    # The late success replaced the failure entry, so the next request sees real Windows data.
-    assert (
-        client.get("/api/health/scheduled-tasks").json()["disk_check"]["windows"]["status"] == "ok"
-    )
+    # The late success replaced the failure entry in the cache itself: the next request makes NO
+    # new runner call (TTL untouched) and already sees real Windows data.
+    calls_before = len(calls)
+    body = client.get("/api/health/scheduled-tasks").json()
+    assert len(calls) == calls_before
+    assert body["disk_check"]["windows"]["status"] == "ok"
+
+
+def test_a_second_request_during_a_hung_query_answers_unknown_without_waiting(
+    tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    def hang(script: str, name: str) -> SchtasksOutcome:
+        release.wait(timeout=10)
+        return SchtasksOutcome(0, _query_json())
+
+    monkeypatch.setattr(task_health_api, "QUERY_TIMEOUT_S", 1.0)
+    _use(monkeypatch, hang)
+    client = _client(tmp_path)
+    try:
+        client.get("/api/health/scheduled-tasks")  # waits out the whole time-box
+        started = time.monotonic()
+        body = client.get("/api/health/scheduled-tasks").json()
+        assert time.monotonic() - started < 0.5, "must not wait the time-box again"
+        assert body["disk_check"]["windows"]["status"] == "unknown"
+    finally:
+        release.set()
 
 
 # --- 5 ------------------------------------------------------------------------------------------

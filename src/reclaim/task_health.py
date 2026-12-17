@@ -33,7 +33,8 @@ DISK_CHECK_TASK_PREFIX = "Reclaim Disk Space Check"  # packaging/reclaim.iss Dis
 
 # Both tasks repeat every 4 h (iss trigger / growth_schedule._REPEAT_INTERVAL). The disk check's
 # limit is the owner's: warn when no successful run for more than 12 h = three missed intervals,
-# so one skipped run or a short sleep never alarms. The snapshot uses the same 12 h: its own
+# alarms at once (that is exactly the failure that hid the alert). The snapshot uses the same
+# 12 h: its own
 # interval + limit is only 4 h + 15 min, but a laptop asleep overnight misses runs on both tasks
 # alike and StartWhenAvailable catches up on wake, so a tighter threshold would only add noise.
 STALE_AFTER_HOURS = 12.0
@@ -55,6 +56,9 @@ FUTURE_SKEW = timedelta(minutes=10)
 # so it normally lags the process exit by < 1 s; 5 min leaves ample room for ordering/clock slop
 # while still meaning "a run happened that the record does not account for".
 WINDOWS_RUN_NEWER_TOLERANCE = timedelta(minutes=5)
+# A FAILED record that Windows exit-0 runs have outlived by more than one interval + slack was
+# evidently not written by those runs: the check runs but cannot save its result (permissions).
+RECORD_LAG_LIMIT = timedelta(hours=4.5)
 # Bounded retry for the Windows sharing violations a dashboard read can cause on the replace (and
 # a replace can cause on a read): 5 x 0.1 s = at most ~0.4 s, so the check itself stays fast.
 _IO_RETRIES = 5
@@ -122,6 +126,7 @@ class WindowsView:
 class Verdict:
     stale: bool
     # Machine code: not_registered | disabled | windows_result | last_run_failed |
+    # record_not_written |
     # no_recent_success | never_ran | health_unreadable (the API, when evaluation itself broke)
     reason: str | None
     last_success_utc: str | None
@@ -311,7 +316,7 @@ def evaluate(
             and rec_time is not None
             and win_time - rec_time > WINDOWS_RUN_NEWER_TOLERANCE
         )
-        if record is None or newer_than_record:
+        if not trusted or newer_than_record:  # an untrusted record is as good as none
             successes.append(win_time)
     last_success = max(successes) if successes else None
     last_success_utc = last_success.isoformat() if last_success else None
@@ -332,7 +337,13 @@ def evaluate(
     ):
         return verdict("windows_result")
     if trusted and record is not None and not record.ok:
-        return verdict("last_run_failed")
+        unwritten = (
+            windows_ran_ok
+            and win_time is not None
+            and rec_time is not None
+            and win_time - rec_time > RECORD_LAG_LIMIT
+        )
+        return verdict("record_not_written" if unwritten else "last_run_failed")
     limit_s = STALE_AFTER_HOURS * 3600.0
     if last_success is not None:
         return verdict(
