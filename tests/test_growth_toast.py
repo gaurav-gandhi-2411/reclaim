@@ -248,7 +248,7 @@ def test_80_percent_toast_body_gains_one_line_only_when_given() -> None:
     assert disk_space_toast_body(_result(line)) == plain + "\n" + line
 
 
-def test_check_disk_space_cli_adds_the_line_and_sends_the_separate_growth_toast(
+def test_check_disk_space_adds_the_line_and_the_scheduled_snapshot_sends_the_growth_toast(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from reclaim.cli import main
@@ -272,28 +272,37 @@ def test_check_disk_space_cli_adds_the_line_and_sends_the_separate_growth_toast(
     monkeypatch.setattr(
         "reclaim.notifications.send_growth_toast", lambda t: growth_texts.append(t) or True
     )
-    argv = [
+    state = tmp_path / "notification_state.json"
+    # `growth snapshot --scheduled` uses the default notification state file.
+    monkeypatch.setattr("reclaim.notifications.DEFAULT_STATE_PATH", state)
+    check_argv = [
         "check-disk-space",
         "--config",
         str(config_path),
         "--state",
-        str(tmp_path / "notification_state.json"),
+        str(state),
         "--growth-db",
         str(store),
     ]
-    assert main(argv) == 0
+    scheduled_argv = ["growth", "--config", str(config_path), "--db", str(store)]
+    scheduled_argv += ["snapshot", "--scheduled"]
+    # The 80 % check carries the stored growth line but never sends the growth toast itself.
+    assert main(check_argv) == 0
     out = capsys.readouterr().out
     assert eighty[0].growth_line == "Last 3 days: +18.0 GiB from proj\\sess"
+    assert growth_texts == [] and "growth_toast" not in out
+    # The snapshot task sends it, with its own debounce.
+    assert main(scheduled_argv) == 0
+    out = capsys.readouterr().out
     assert growth_texts == [EXPECTED_ANOMALY]
     assert "growth_toast=sent" in out
     assert "secretproj" not in out.lower() + (eighty[0].growth_line or "").lower()
-    # Second run: the 80% toast is debounced by its own state, the growth toast by its own.
-    assert main(argv) == 0
+    assert main(scheduled_argv) == 0
     assert "growth_toast=debounced" in capsys.readouterr().out
     assert len(growth_texts) == 1
 
 
-def test_check_disk_space_cli_reports_growth_toast_disabled_by_default(
+def test_scheduled_growth_snapshot_reports_growth_toast_disabled_by_default(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from reclaim.cli import main
@@ -311,15 +320,10 @@ def test_check_disk_space_cli_reports_growth_toast_disabled_by_default(
     monkeypatch.setattr(
         "reclaim.notifications.send_growth_toast", lambda t: growth_texts.append(t) or True
     )
-    argv = [
-        "check-disk-space",
-        "--config",
-        str(config_path),
-        "--state",
-        str(tmp_path / "notification_state.json"),
-        "--growth-db",
-        str(store),
-    ]
+    monkeypatch.setattr(
+        "reclaim.notifications.DEFAULT_STATE_PATH", tmp_path / "notification_state.json"
+    )
+    argv = ["growth", "--config", str(config_path), "--db", str(store), "snapshot", "--scheduled"]
     assert main(argv) == 0
     out = capsys.readouterr().out
     assert "growth_snapshot=not_due" in out  # collection is unchanged

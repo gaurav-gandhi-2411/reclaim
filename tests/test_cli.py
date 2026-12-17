@@ -32,9 +32,9 @@ def _isolate_log_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _fake_growth_snapshot(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-    """`check-disk-space` takes a growth snapshot by default (`[growth] enabled`); the real
-    sampler walks this machine's drives, so every test in this file gets a recorder instead.
-    Returns the store paths it was asked for."""
+    """`growth snapshot --scheduled` takes a growth snapshot by default (`[growth] enabled`); the
+    real sampler walks this machine's drives, so every test in this file gets a recorder instead.
+    Returns the store paths it was asked for (`check-disk-space` must never add to it)."""
     stores: list[Path] = []
 
     def fake(config: object, store_path: Path, **_kw: object) -> str:
@@ -909,10 +909,20 @@ def test_check_disk_space_does_not_debounce_a_toast_windows_refused(
     assert not state_path.exists()
 
 
-def test_check_disk_space_takes_a_growth_snapshot_into_the_given_store(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], _fake_growth_snapshot: list[Path]
+def test_check_disk_space_never_snapshots_or_sends_the_growth_toast(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    _fake_growth_snapshot: list[Path],
 ) -> None:
-    store = tmp_path / "g.sqlite3"
+    """The snapshot (~150 s) has its own task; the alert check (~1 s) must never run it."""
+
+    def must_not_run(*_a: object, **_k: object) -> str:
+        raise AssertionError("check-disk-space touched the growth snapshot path")
+
+    monkeypatch.setattr("reclaim.growth_alerts.scheduled_snapshot", must_not_run)
+    monkeypatch.setattr("reclaim.growth_alerts.maybe_send_growth_toast", must_not_run)
+    monkeypatch.setattr("reclaim.cli._scheduled_growth_snapshot", must_not_run)
     exit_code = main(
         [
             "check-disk-space",
@@ -921,43 +931,73 @@ def test_check_disk_space_takes_a_growth_snapshot_into_the_given_store(
             "--state",
             str(tmp_path / "state.json"),
             "--growth-db",
-            str(store),
+            str(tmp_path / "g.sqlite3"),
         ]
     )
-    assert exit_code == 0
-    assert _fake_growth_snapshot == [store]
-    assert "growth_snapshot=taken" in capsys.readouterr().out
-
-
-def test_check_disk_space_growth_disabled_makes_no_growth_call(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], _fake_growth_snapshot: list[Path]
-) -> None:
-    config_path = tmp_path / "config.toml"
-    config_path.write_text("[growth]\nenabled = false\n", encoding="utf-8")
-    exit_code = main(
-        ["check-disk-space", "--config", str(config_path), "--state", str(tmp_path / "s.json")]
-    )
+    out = capsys.readouterr().out
     assert exit_code == 0
     assert _fake_growth_snapshot == []
-    assert "growth_snapshot" not in capsys.readouterr().out
+    assert "percent_used=" in out
+    assert "growth_snapshot" not in out and "growth_toast" not in out
 
 
-def test_check_disk_space_still_toasts_when_the_snapshot_failed(
+def test_check_disk_space_toast_carries_the_stored_growth_line_when_due(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         "[notifications]\nenabled = true\ndisk_threshold_percent = 10.0\n", encoding="utf-8"
     )
-    monkeypatch.setattr("reclaim.growth_alerts.scheduled_snapshot", lambda *a, **k: "failed")
+    store = tmp_path / "g.sqlite3"
+    line_calls: list[Path] = []
+    sent: list[object] = []
+
+    def fake_line(_config: object, store_path: Path, *_a: object) -> str:
+        line_calls.append(store_path)
+        return "C: grew 6 GB this week"
+
+    monkeypatch.setattr("reclaim.growth_alerts.recent_growth_line", fake_line)
+    monkeypatch.setattr(
+        "reclaim.notifications.send_disk_space_toast",
+        lambda result: sent.append(result) or True,  # type: ignore[func-returns-value]
+    )
+    exit_code = main(
+        [
+            "check-disk-space",
+            "--config",
+            str(config_path),
+            "--state",
+            str(tmp_path / "s.json"),
+            "--growth-db",
+            str(store),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert exit_code == 0 and "toast=sent" in out
+    assert line_calls == [store]
+    assert [r.growth_line for r in sent] == ["C: grew 6 GB this week"]  # type: ignore[attr-defined]
+
+
+def test_check_disk_space_growth_disabled_reads_no_growth_history(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        "[notifications]\nenabled = true\ndisk_threshold_percent = 10.0\n"
+        "[growth]\nenabled = false\n",
+        encoding="utf-8",
+    )
+
+    def must_not_run(*_a: object, **_k: object) -> str:
+        raise AssertionError("growth IO with [growth] enabled = false")
+
+    monkeypatch.setattr("reclaim.growth_alerts.recent_growth_line", must_not_run)
     monkeypatch.setattr("reclaim.notifications.send_disk_space_toast", lambda result: True)
     exit_code = main(
         ["check-disk-space", "--config", str(config_path), "--state", str(tmp_path / "s.json")]
     )
-    out = capsys.readouterr().out
     assert exit_code == 0
-    assert "toast=sent" in out
-    assert "growth_snapshot=failed" in out
+    assert "toast=sent" in capsys.readouterr().out
 
 
 def test_check_disk_space_apply_snooze_writes_state_without_checking(
@@ -1092,63 +1132,81 @@ def test_scheduled_growth_snapshot_contains_any_failure_resolving_the_index(
     assert status == "taken" and seen == [None]  # the snapshot still runs, minus the opaque keys
 
 
-def test_check_disk_space_carries_on_when_the_growth_path_raises(
+def test_growth_snapshot_scheduled_runs_the_snapshot_then_the_growth_toast(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    _fake_growth_snapshot: list[Path],
+) -> None:
+    from reclaim.notifications import DEFAULT_STATE_PATH
+
+    toast_calls: list[tuple[Path, Path]] = []
+
+    def fake_toast(_config: object, store_path: Path, state_path: Path, **_kw: object) -> str:
+        toast_calls.append((store_path, state_path))
+        return "none"
+
+    monkeypatch.setattr("reclaim.growth_alerts.maybe_send_growth_toast", fake_toast)
+    store = tmp_path / "g.sqlite3"
+    exit_code = main(
+        [
+            "growth",
+            "--config",
+            str(tmp_path / "config.toml"),
+            "--db",
+            str(store),
+            "snapshot",
+            "--scheduled",
+        ]
+    )
+    assert exit_code == 0
+    assert _fake_growth_snapshot == [store]
+    assert toast_calls == [(store, DEFAULT_STATE_PATH)]
+    assert (
+        "reclaim growth snapshot: growth_snapshot=taken growth_toast=none"
+        in capsys.readouterr().out
+    )
+
+
+def test_growth_snapshot_scheduled_never_raises_when_the_growth_path_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(*_a: object, **_k: object) -> str:
         raise RuntimeError("simulated growth bug")
 
     monkeypatch.setattr("reclaim.growth_alerts.scheduled_snapshot", boom)
+    monkeypatch.setattr("reclaim.growth_alerts.maybe_send_growth_toast", boom)
     exit_code = main(
         [
-            "check-disk-space",
+            "growth",
             "--config",
             str(tmp_path / "config.toml"),
-            "--state",
-            str(tmp_path / "s.json"),
+            "--db",
+            str(tmp_path / "g.sqlite3"),
+            "snapshot",
+            "--scheduled",
         ]
     )
-    out = capsys.readouterr().out
     assert exit_code == 0
-    assert "growth_snapshot=failed" in out and "percent_used=" in out
+    assert "growth_snapshot=failed growth_toast=failed" in capsys.readouterr().out
 
 
-def test_check_disk_space_toasts_before_the_growth_snapshot_starts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_growth_snapshot_scheduled_with_growth_disabled_does_no_growth_io(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], _fake_growth_snapshot: list[Path]
 ) -> None:
-    """The scheduler's time limit once killed the task mid-snapshot, so the 80 % alert never ran.
-    The toast must already be out when the snapshot starts, and a kill during it (simulated with
-    KeyboardInterrupt, which `except Exception` does not contain) must not undo it."""
     config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        "[notifications]\nenabled = true\ndisk_threshold_percent = 10.0\n", encoding="utf-8"
+    config_path.write_text("[growth]\nenabled = false\n", encoding="utf-8")
+    exit_code = main(
+        [
+            "growth",
+            "--config",
+            str(config_path),
+            "--db",
+            str(tmp_path / "g.sqlite3"),
+            "snapshot",
+            "--scheduled",
+        ]
     )
-    state_path = tmp_path / "state.json"
-    calls: list[str] = []
-
-    def toast(result: object) -> bool:
-        calls.append("toast")
-        return True
-
-    def killed_snapshot(*_a: object, **_k: object) -> str:
-        calls.append("snapshot")
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr("reclaim.notifications.send_disk_space_toast", toast)
-    monkeypatch.setattr("reclaim.growth_alerts.scheduled_snapshot", killed_snapshot)
-
-    with pytest.raises(KeyboardInterrupt):
-        main(
-            [
-                "check-disk-space",
-                "--config",
-                str(config_path),
-                "--state",
-                str(state_path),
-                "--growth-db",
-                str(tmp_path / "g.sqlite3"),
-            ]
-        )
-
-    assert calls == ["toast", "snapshot"]
-    assert state_path.exists()  # record_notified ran before the kill
+    assert exit_code == 0
+    assert _fake_growth_snapshot == []
+    assert "growth_snapshot=disabled growth_toast=disabled" in capsys.readouterr().out

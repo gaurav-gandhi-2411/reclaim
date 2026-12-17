@@ -83,6 +83,11 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameter
 ; the critical path, `skipifdoesntexist` skips it if the exe is somehow absent, and the command's
 ; own failure detail goes to data\task_registration_diagnostic.log.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "auto-clean --reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
+; The growth snapshot has its own scheduled task (it takes ~150 s; the 80 % disk check shares
+; none of that and keeps a 2-minute limit). Same upgrade story and flags as the auto-clean
+; step above: registered when config.toml's [growth] enabled is true, removed when false, on
+; every install/upgrade, best-effort, failure detail in data\task_registration_diagnostic.log.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "growth reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Parameters: "dashboard"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent unchecked
 
 [Registry]
@@ -372,7 +377,11 @@ begin
     '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>' + #13#10 +
     '    <StartWhenAvailable>true</StartWhenAvailable>' + #13#10 +
     '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>' + #13#10 +
-    '    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>' + #13#10 +
+    // The check runs alone and measured 0.83-1.01 s (installed build 14, snapshot not due,
+    // 3 runs, 17 Dec 2026), so 2 minutes is >100x margin. The growth snapshot that used to
+    // share this task (~150 s) now has its own 'Reclaim Growth Snapshot' task and limit
+    // (growth_schedule.py); build 14's 2-minute limit killed it here and took the alert down.
+    '    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>' + #13#10 +
     '  </Settings>' + #13#10 +
     '  <Actions Context="Author">' + #13#10 +
     '    <Exec>' + #13#10 +
@@ -484,6 +493,24 @@ begin
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
+// The growth snapshot task is registered by reclaim.exe itself (`growth reconcile-task`, the [Run]
+// step above), so nothing removed it on uninstall. Same BM3 ownership guard as
+// UnregisterAutoCleanTask. The name must equal growth_schedule.task_name()
+// (tests/test_growth_schedule.py).
+procedure UnregisterGrowthTask();
+var
+  ResultCode: Integer;
+  TaskName, ThisExePath, CurrentOwnerPath: String;
+begin
+  TaskName := 'Reclaim Growth Snapshot (' + ExpandConstant('{username}') + ')';
+  ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
+  CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
+  if (CurrentOwnerPath = '') or (CurrentOwnerPath = ThisExePath) then
+    // Best-effort: an absent task or a failed delete never fails the uninstall.
+    Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   // ssPostInstall fires after [Files] has finished copying, so {app}\{#MyAppExeName} already
@@ -572,6 +599,7 @@ begin
     // removes it automatically.
     UnregisterDiskSpaceTask();
     UnregisterAutoCleanTask();
+    UnregisterGrowthTask();
   end;
 
   if CurUninstallStep = usPostUninstall then

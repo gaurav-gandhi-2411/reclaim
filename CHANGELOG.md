@@ -96,9 +96,11 @@ nothing is tagged or published yet.
   snapshot. A due snapshot is never stored, so every run after that was stopped before the 80 %
   low-disk check (on a real machine the command took 157 s with that machine's config, and the
   observed task run ended 0x41306, terminated). Found on a pre-release build; no released
-  version took this snapshot. The check and
-  its toast now run first, and the task's time limit is 10 minutes. A test fails if the limit
-  ever drops below the snapshot budget plus 5 minutes.
+  version took this snapshot. The cause is fixed, not hidden behind a longer limit: the
+  low-disk check and its toast now run alone (measured 0.83-1.01 s, 2-minute limit), and the
+  growth snapshot runs as its own "Reclaim Growth Snapshot" task (`reclaim growth snapshot
+  --scheduled`, every 4 h, 30 min after the check, 15-minute limit), registered or removed by
+  the installer according to `[growth] enabled`. Tests pin both limits.
 - Apply skips a file whose size or mtime changed since the scan and re-stats before every
   regenerable unlink (#122, ADR-0036); identity re-verification at mutation time (#45); a
   pre-flight check for live processes and hardlink-shared active installs (#36); an ownership
