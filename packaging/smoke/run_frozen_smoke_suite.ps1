@@ -42,6 +42,15 @@
     the app's own default (8420) to avoid colliding with a real Reclaim instance that might
     already be running on this machine.
 
+.PARAMETER AllowFreshInstall
+    For a run straight after installing, before either scheduled task has fired once: a task that
+    has never run (LastTaskResult 0x41303) is then reported BLOCKED instead of FAIL in checks
+    5a/5b. Default strict. Every other failure (missing task, non-zero result, stale last run)
+    still FAILS.
+
+.PARAMETER TaskSlackMinutes
+    Slack added to the 4-hour repeat interval before checks 5a/5b call a last run too old.
+
 .EXAMPLE
     pwsh -File packaging/smoke/run_frozen_smoke_suite.ps1 `
         -InstallPath 'C:\Users\me\AppData\Local\Programs\Reclaim' `
@@ -52,7 +61,9 @@
 param(
     [string]$InstallPath = (Join-Path $env:LOCALAPPDATA 'Programs\Reclaim'),
     [string]$OutDir = (Join-Path $env:TEMP 'reclaim-frozen-smoke-suite'),
-    [int]$Port = 18420
+    [int]$Port = 18420,
+    [switch]$AllowFreshInstall,
+    [int]$TaskSlackMinutes = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -394,6 +405,78 @@ if (-not (Test-Path $regPath)) {
         }
     }
 }
+
+# --- Checks 5a / 5b: the two background tasks are really RUNNING ---------------------------------
+#
+# Build 14's 4-hourly disk check was killed by its time limit (LastTaskResult 0x41306) on every
+# run for six weeks and nothing noticed, because this suite only ever checked that the task
+# EXISTS. These two checks are read-only (Get-ScheduledTask / Get-ScheduledTaskInfo only; no
+# /run, nothing is started or changed) and run BEFORE check 5, which starts the disk task by
+# hand and would otherwise overwrite the natural LastRunTime/LastTaskResult they judge.
+#
+# Each FAILS when the task is missing, its LastTaskResult is not 0, or its LastRunTime is older
+# than its repeat interval (4 h, packaging/reclaim.iss and growth_schedule._REPEAT_INTERVAL) plus
+# a slack (-TaskSlackMinutes, default 30: StartWhenAvailable catches a missed run up within
+# minutes of a wake, and the snapshot itself runs ~150 s). Exact, case-sensitive name match, the
+# way the app's own query does it (autoclean_schedule.QUERY_SCRIPT): `-TaskName` would treat
+# `[`/`*`/`?` in a username as wildcards. A task that is Running right now is BLOCKED (re-run the
+# suite), never a pass. A task that has never run (LastTaskResult 0x41303) FAILS by default; pass
+# -AllowFreshInstall for a run straight after installing, where it is reported BLOCKED (visible,
+# not a pass, does not fail the suite).
+$TaskIntervalHours = 4
+
+function Test-BackgroundTaskRan {
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$TaskName
+    )
+    $name = "Scheduled task '$TaskName' ran on schedule"
+    try {
+        $task = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop |
+            Where-Object { $_.TaskName -ceq $TaskName } | Select-Object -First 1
+        if (-not $task) {
+            Add-Result -Id $Id -Name $name -Result 'FAIL' `
+                -Detail "Task '$TaskName' is not registered (the installer should have created it)."
+            return
+        }
+        $info = Get-ScheduledTaskInfo -InputObject $task -ErrorAction Stop
+        $code = '0x{0:X}' -f [uint32]$info.LastTaskResult
+        if ($task.State -eq 'Running') {
+            Add-Result -Id $Id -Name $name -Result 'BLOCKED' `
+                -Detail "Task is running right now (LastTaskResult $code); re-run the suite when it has finished."
+            return
+        }
+        if ($info.LastRunTime.Year -lt 2000) {
+            $detail = "Task has never run (LastTaskResult $code, LastRunTime $($info.LastRunTime))."
+            if ($AllowFreshInstall) {
+                Add-Result -Id $Id -Name $name -Result 'BLOCKED' -Detail "$detail Allowed by -AllowFreshInstall."
+            } else {
+                Add-Result -Id $Id -Name $name -Result 'FAIL' -Detail "$detail Use -AllowFreshInstall only straight after an install."
+            }
+            return
+        }
+        if ([uint32]$info.LastTaskResult -ne 0) {
+            Add-Result -Id $Id -Name $name -Result 'FAIL' `
+                -Detail "LastTaskResult is $code, not 0 (0x41306 = stopped at its time limit). LastRunTime $($info.LastRunTime)."
+            return
+        }
+        $limit = [TimeSpan]::FromHours($TaskIntervalHours) + [TimeSpan]::FromMinutes($TaskSlackMinutes)
+        $age = (Get-Date) - $info.LastRunTime
+        if ($age -gt $limit) {
+            Add-Result -Id $Id -Name $name -Result 'FAIL' `
+                -Detail ("Last run was $([math]::Round($age.TotalHours, 1)) h ago ($($info.LastRunTime)), older than " +
+                    "the $TaskIntervalHours h interval + $TaskSlackMinutes min slack.")
+        } else {
+            Add-Result -Id $Id -Name $name -Result 'PASS' `
+                -Detail "LastTaskResult 0, last run $([math]::Round($age.TotalHours, 1)) h ago ($($info.LastRunTime))."
+        }
+    } catch {
+        Add-Result -Id $Id -Name $name -Result 'FAIL' -Detail "could not query Task Scheduler: $($_.Exception.Message)"
+    }
+}
+
+Test-BackgroundTaskRan -Id '5a-disk-check-ran' -TaskName "Reclaim Disk Space Check ($env:USERNAME)"
+Test-BackgroundTaskRan -Id '5b-growth-snapshot-ran' -TaskName "Reclaim Growth Snapshot ($env:USERNAME)"
 
 # --- Check 5: Task Scheduler entry -----------------------------------------------------------
 
