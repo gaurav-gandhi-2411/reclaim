@@ -5,6 +5,7 @@ behaviour are proven on the real machine (packaging/DETACHED_JOBS.md, "Proof")."
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import importlib.util
 import json
 import os
@@ -28,6 +29,8 @@ def _load() -> ModuleType:
 
 
 dj = _load()
+_REAL_NOTIFY = dj.notify  # the autouse fixture swaps it for a recorder; one test checks the real
+TOASTS: list[tuple[str, str]] = []
 
 
 @pytest.fixture(autouse=True)
@@ -37,11 +40,15 @@ def _no_real_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     test register and run a real ReclaimJob-x from the real D:\\reclaim-build\\jobs."""
     monkeypatch.setattr(dj, "JOBS_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(dj, "CLEANUP_ROOT", tmp_path)
+    # Nor may it keep failure evidence in the real D:\reclaim-build\failed or show a real toast.
+    monkeypatch.setattr(dj, "FAILED_ROOT", tmp_path / "failed")
+    TOASTS.clear()
+    monkeypatch.setattr(dj, "notify", lambda title, body: TOASTS.append((title, body)) or "ok")
     real_run = dj.subprocess.run
 
     def guarded(cmd: list[str], *a: object, **k: object) -> object:
-        if cmd and cmd[0] == dj.SCHTASKS:
-            pytest.fail(f"a test reached the real schtasks: {cmd}")
+        if cmd and cmd[0] in (dj.SCHTASKS, dj.POWERSHELL):
+            pytest.fail(f"a test reached the real {cmd[0]}: {cmd}")
         return real_run(cmd, *a, **k)
 
     monkeypatch.setattr(dj.subprocess, "run", guarded)
@@ -315,6 +322,12 @@ def _spec(tmp_path: Path, **over: object) -> dict[str, object]:
         "limit_hours": 1,
     }
     spec.update(over)
+    cleanup = spec["cleanup"]
+    if "evidence" not in over and isinstance(cleanup, list) and cleanup:
+        # A job with --cleanup must declare its logs; these jobs never write this one. It sits
+        # OUTSIDE the cleanup dir, so its absence keeps the copy "complete" and the cleanup runs
+        # as before (a missing declared path inside a cleanup dir would block it).
+        spec["evidence"] = [str(tmp_path / "never_written.log")]
     return spec
 
 
@@ -1037,7 +1050,8 @@ def test_orphaned_job_status_says_orphaned_with_proof(
     assert dj.main(["status", "t"]) == 4
     out = json.loads(capsys.readouterr().out)
     assert out["state"] == "orphaned" and "pid 4242 is not alive" in out["orphan_proof"]
-    assert json.loads((job / "status.json").read_text())["state"] == "running"
+    # status PROVED it, so it recorded it (state first); see the orphan-recording tests below
+    assert json.loads((job / "status.json").read_text())["state"] == "orphaned"
 
 
 def test_forget_records_the_orphan_before_deleting_the_task(
@@ -1283,3 +1297,585 @@ def test_forget_refuses_when_status_becomes_unreadable_before_the_write(
     monkeypatch.setattr(dj, "task_running", corrupts)
     assert dj.main(["forget", "t"]) == 1 and facts.deleted == []
     assert (job / "status.json").read_text() == "{not json"
+
+
+# ---- failure evidence: a job that does not end `done` keeps its logs and toasts ----------------
+# Build 15 (3 Nov 2026) failed with its Nuitka logs inside a scratch clone deleted 11 minutes
+# later; nothing recorded why. These pin that every non-done end keeps a reviewable copy.
+
+
+def _kept(tmp_path: Path, name: str = "t") -> Path:
+    return tmp_path / "failed" / name
+
+
+def test_a_forced_failure_keeps_its_logs_evidence_tail_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    build_log = tmp_path / "clone" / "nuitka_build.log.stderr"
+    build_log.parent.mkdir()
+    build_log.write_text("".join(f"gcc line {i}\n" for i in range(500)), encoding="utf-8")
+    job = (
+        "import sys\n"
+        "print('stage 5 started', flush=True)\n"
+        "print('fatal: cc1.exe died', file=sys.stderr, flush=True)\n"
+        "raise SystemExit(1)\n"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], evidence=[str(build_log)])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    kept = _kept(tmp_path)
+    for name in ("spec.json", "status.json", "runner.log", "output.log", "MANIFEST.txt"):
+        assert (kept / name).is_file(), name
+    assert json.loads((kept / "status.json").read_text())["state"] == "failed"
+    assert "END state=failed rc=1" in (kept / "runner.log").read_text()
+    assert (kept / "evidence" / "0-nuitka_build.log.stderr").read_bytes() == build_log.read_bytes()
+    tail = (kept / "tail-200.txt").read_text(encoding="utf-8")
+    assert "fatal: cc1.exe died" in tail  # the command's stderr
+    assert "gcc line 499" in tail and "gcc line 300" in tail and "gcc line 299" not in tail
+    assert len(TOASTS) == 1
+    title, body = TOASTS[0]
+    assert "failed" in title and "t: failed" in body and str(kept) in body
+    assert "toast: ok" in (kept / "MANIFEST.txt").read_text()
+    # The job's own files stay where they were too: nothing is moved or deleted.
+    assert (tmp_path / "jobs" / "t" / "output.log").is_file()
+    assert "failure kept in" in _log(tmp_path)
+
+
+def test_a_done_job_keeps_nothing_and_does_not_toast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    r = _runner(
+        tmp_path,
+        command=[sys.executable, "-c", "print('ok')"],
+        expect_lines=["ok"],
+        evidence=[str(tmp_path / "somewhere" / "build.log")],
+    )
+    assert r.run() == 0  # type: ignore[attr-defined]
+    assert not (tmp_path / "failed").exists() and TOASTS == []
+
+
+@pytest.mark.parametrize(
+    ("over", "state"),
+    [
+        ({"command": [sys.executable, "-c", "pass"]}, "suspect"),  # rc 0, no success check
+        ({"wait_max_min": 0.001}, "gave_up"),
+        ({"start_ram_gb": "x"}, "error"),
+    ],
+)
+def test_every_non_done_end_keeps_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: dict[str, object], state: str
+) -> None:
+    _readings(monkeypatch, [7.0] if state == "gave_up" else [9.0])
+    assert _runner(tmp_path, **over).run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == state
+    assert (_kept(tmp_path) / "runner.log").is_file()
+    assert len(TOASTS) == 1 and f"t: {state}" in TOASTS[0][1]
+
+
+# Like _SLOW_JOB, but the partial output holds files with content (an empty dir would let an
+# implementation that only mkdirs the copy pass).
+_CONTENT_JOB = (
+    "import pathlib, subprocess, sys, time\n"
+    "p = pathlib.Path(sys.argv[1]); p.mkdir(parents=True)\n"
+    "(p / 'build.log').write_bytes(b''.join(b'gcc line %d\\n' % i for i in range(300)))\n"
+    "(p / 'sub').mkdir(); (p / 'sub' / 'deep.txt').write_bytes(b'\\x00\\xffdeep')\n"
+    "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+    "pathlib.Path(sys.argv[2]).write_text(str(g.pid))\n"
+    "time.sleep(60)\n"
+)
+
+
+def _abort_with_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **over: object
+) -> tuple[object, Path, Path, Path]:
+    """A runner whose job writes partial files into its cleanup dir, then is aborted on low
+    RAM. Returns (runner, cleanup dir, the partial dir, the grandchild pid file); not yet run."""
+    out = tmp_path / "build"
+    new = out / "partial"
+    gpid = tmp_path / "grandchild.pid"
+    ram = [9.0, 9.0, 9.0]
+
+    def fake_ram() -> float:
+        if ram:
+            return ram.pop(0)
+        _wait_for(gpid)
+        return 1.0
+
+    monkeypatch.setattr(dj, "free_ram_gb", fake_ram)
+    monkeypatch.setattr(dj, "disk_free_gb", lambda _drive: 100.0)
+    cmd = [sys.executable, "-c", _CONTENT_JOB, str(new), str(gpid)]
+    spec: dict[str, object] = {"command": cmd, "cleanup": [str(out)], "evidence": [str(new)]}
+    spec.update(over)
+    return _runner(tmp_path, **spec), out, new, gpid
+
+
+def test_an_abort_keeps_the_evidence_before_its_cleanup_deletes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_file = tmp_path / "build" / "partial" / "build.log"  # also declared on its own: a tail
+    r, _out, new, gpid = _abort_with_content(
+        tmp_path, monkeypatch, evidence=[str(tmp_path / "build" / "partial"), str(log_file)]
+    )
+    want = (b"".join(b"gcc line %d\n" % i for i in range(300)), b"\x00\xffdeep")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "aborted"
+    assert not new.exists()  # the abort's cleanup still removed the partial output...
+    kept = _kept(tmp_path) / "evidence" / "0-partial"  # ...after it was kept, bytes and all
+    assert (kept / "build.log").read_bytes() == want[0]
+    assert (kept / "sub" / "deep.txt").read_bytes() == want[1]
+    assert len(TOASTS) == 1 and "aborted" in TOASTS[0][1]
+    assert not _alive(int(gpid.read_text()))
+    assert "cleanup SKIPPED" not in _log(tmp_path)
+    # Item 5: the tail was taken from the kept copy, the original being gone by then.
+    assert "gcc line 299" in (_kept(tmp_path) / "tail-200.txt").read_text()
+    # Item 7: the MANIFEST holds the evidence-copy notes too, not only evidence-notes.txt.
+    assert "kept " in (_kept(tmp_path) / "MANIFEST.txt").read_text()
+    assert str(new / "build.log") in (_kept(tmp_path) / "MANIFEST.txt").read_text()
+
+
+def test_an_abort_whose_evidence_copy_fails_leaves_the_partial_output_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "failed").write_text(
+        "a file where the failure dir should be"
+    )  # FAILED_ROOT blocked
+    r, _out, new, gpid = _abort_with_content(tmp_path, monkeypatch)
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (new / "build.log").is_file() and (new / "sub" / "deep.txt").is_file()  # not deleted
+    assert not any("removed" in line for line in _log(tmp_path).splitlines())
+    assert "cleanup SKIPPED: the declared evidence was not kept in full" in _log(tmp_path)
+    st = _status(tmp_path)
+    assert st["state"] == "aborted" and "cleanup skipped" in str(st["reason"])
+    assert len(TOASTS) == 1 and str(tmp_path / "jobs" / "t") in TOASTS[0][1]
+    assert not _alive(int(gpid.read_text()))
+
+
+def test_an_abort_whose_evidence_hit_the_cap_leaves_the_partial_output_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # build.log (~3.3 KB) cannot fit; the cap is a default argument, bound at def time, so the
+    # patch passes it explicitly.
+    monkeypatch.setattr(dj, "copy_evidence", functools.partial(dj.copy_evidence, cap=100))
+    r, _out, new, _gpid = _abort_with_content(tmp_path, monkeypatch)
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (new / "build.log").is_file()  # the original that was NOT fully copied survives
+    kept = _kept(tmp_path)
+    assert not (kept / "evidence" / "0-partial" / "build.log").exists()
+    manifest = (kept / "MANIFEST.txt").read_text()
+    assert "SKIPPED" in manifest and "INCOMPLETE" in manifest and "cleanup skipped" in manifest
+    assert "cleanup skipped" in str(_status(tmp_path)["reason"])
+    assert len(list((tmp_path / "failed").iterdir())) == 1  # one dir: finish reused the same one
+
+
+def test_evidence_never_follows_a_junction_and_respects_the_cap(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("not evidence")
+    src = tmp_path / "logs"
+    src.mkdir()
+    (src / "small.log").write_text("x" * 10)
+    (src / "big.log").write_text("y" * 100)
+    link = src / "link"
+    r = subprocess.run(  # noqa: S603 -- fixed system binary
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],  # noqa: S607
+        capture_output=True,
+        check=False,
+    )
+    assert r.returncode == 0, r
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    notes, complete = dj.copy_evidence([str(src), str(tmp_path / "missing.log")], dest, cap=50)
+    assert not complete  # big.log and the link were not kept
+    kept = dest / "evidence" / "0-logs"
+    assert (kept / "small.log").read_text() == "x" * 10
+    assert not (kept / "big.log").exists() and any("over the" in n for n in notes)
+    assert not (kept / "link").exists() and any("not followed" in n for n in notes)
+    assert any("NOT COPIED" in n and "missing.log" in n for n in notes)
+    assert (outside / "secret.txt").exists()
+
+
+def test_a_second_failure_under_the_same_name_never_overwrites_the_first(tmp_path: Path) -> None:
+    root = tmp_path / "failed"
+    first = dj.new_failure_dir(root, "b15")
+    (first / "MANIFEST.txt").write_text("first")
+    second = dj.new_failure_dir(root, "b15")
+    assert (first.name, second.name) == ("b15", "b15-2")
+    assert (first / "MANIFEST.txt").read_text() == "first"
+
+
+def test_a_toast_that_fails_still_keeps_the_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    monkeypatch.setattr(dj, "notify", lambda _t, _b: "toast failed: rc=1 boom")
+    r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(2)"])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_kept(tmp_path) / "output.log").is_file()
+    assert "toast failed: rc=1 boom" in (_kept(tmp_path) / "MANIFEST.txt").read_text()
+    assert "toast failed" in _log(tmp_path)
+
+
+def test_an_unwritable_failure_root_still_toasts_with_the_job_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    (tmp_path / "failed").write_text("a file where the dir should be")
+    r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(2)"])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "failed"
+    assert len(TOASTS) == 1 and str(tmp_path / "jobs" / "t") in TOASTS[0][1]
+    assert "KEEPING FAILED" in _log(tmp_path)
+
+
+def test_a_recorded_orphan_keeps_its_logs_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _orphan_job(tmp_path)
+    _Facts(job).install(monkeypatch, alive=False, running=False)
+    assert dj.main(["forget", "t"]) == 0
+    kept = _kept(tmp_path)
+    assert json.loads((kept / "status.json").read_text())["state"] == "orphaned"
+    assert "END state=orphaned" in (kept / "runner.log").read_text()
+    assert len(TOASTS) == 1 and "t: orphaned" in TOASTS[0][1]
+
+
+def test_no_cleanup_dir_may_hold_or_sit_inside_the_failure_root(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+    assert dj.cleanup_dir_problems(tmp_path / "failed", jobs, tmp_path)
+    assert dj.cleanup_dir_problems(tmp_path / "failed" / "x", jobs, tmp_path)
+    assert dj.cleanup_dir_problems(tmp_path / "build", jobs, tmp_path) == []
+
+
+def test_validate_spec_rejects_relative_or_mangled_evidence(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+
+    def errs(evidence: list[str]) -> list[str]:
+        return dj.validate_spec(_spec(tmp_path, evidence=evidence), jobs, tmp_path)  # type: ignore[no-any-return]
+
+    assert any("absolute" in e for e in errs(["x.log"]))
+    assert errs(["C:/x/y.log"])
+    assert errs([""])
+    assert errs([str(tmp_path / "a.log")]) == []
+
+
+def test_tail_lines_reads_only_the_end(tmp_path: Path) -> None:
+    p = tmp_path / "big.log"
+    p.write_bytes(b"".join(b"line %d\n" % i for i in range(100_000)))
+    lines = dj.tail_lines(p)
+    assert len(lines) == 200 and lines[0] == "line 99800" and lines[-1] == "line 99999"
+    short = tmp_path / "short.log"
+    short.write_text("a\nb")
+    assert dj.tail_lines(short) == ["a", "b"]
+
+
+def test_notify_sends_escaped_text_to_windows_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    seen: list[list[str]] = []
+
+    class R:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(dj.subprocess, "run", lambda cmd, **_k: seen.append(cmd) or R())
+    assert _REAL_NOTIFY("job <x> & y", "body") == "ok"
+    cmd = seen[0]
+    assert cmd[0] == dj.POWERSHELL and cmd[-2] == "-EncodedCommand"
+    script = base64.b64decode(cmd[-1]).decode("utf-16-le")
+    assert dj.TOAST_AUMID in script and "<x>" not in script
+    b64 = script.split("FromBase64String('")[1].split("'")[0]
+    assert "job &lt;x&gt; &amp; y" in base64.b64decode(b64).decode("utf-8")
+
+    class Bad:
+        returncode, stdout, stderr = 1, "", "type not found"
+
+    monkeypatch.setattr(dj.subprocess, "run", lambda cmd, **_k: Bad())
+    assert _REAL_NOTIFY("t", "b").startswith("toast failed: rc=1 type not found")
+
+
+def test_toast_text_drops_characters_xml_cannot_carry(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import xml.etree.ElementTree as ET  # parsing our own generated toast XML
+
+    seen: list[list[str]] = []
+
+    class R:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(dj.subprocess, "run", lambda cmd, **_k: seen.append(cmd) or R())
+    assert _REAL_NOTIFY("a\x01b\x0bc", "lone \ud800 surrogate & <ok>\tline\n") == "ok"
+    script = base64.b64decode(seen[0][-1]).decode("utf-16-le")
+    b64 = script.split("FromBase64String('")[1].split("'")[0]
+    root = ET.fromstring(base64.b64decode(b64).decode("utf-8"))  # noqa: S314 -- our own XML
+    texts = [t.text for t in root.iter("text")]
+    assert texts == ["a?b?c", "lone ? surrogate & <ok>\tline\n"]
+
+
+# ---- review findings on the failure evidence (PR #252) ---------------------------------------
+
+
+def _stale_orphan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    job = _orphan_job(tmp_path)
+    _Facts(job).install(monkeypatch, alive=False, running=False)
+    return job
+
+
+def test_status_that_proves_an_orphan_records_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _stale_orphan(tmp_path, monkeypatch)
+    assert dj.main(["status", "t"]) == 4  # nobody ran `forget`: status alone records it
+    out = json.loads(capsys.readouterr().out)  # stdout stays pure JSON
+    assert out["state"] == "orphaned"
+    st = json.loads((job / "status.json").read_text())
+    assert st["state"] == "orphaned" and st["orphaned_from"] == "running" and st["ended"]
+    assert "END state=orphaned" in (job / "runner.log").read_text()
+    kept = _kept(tmp_path)
+    assert json.loads((kept / "status.json").read_text())["state"] == "orphaned"
+    assert len(TOASTS) == 1 and "t: orphaned" in TOASTS[0][1]
+    # Idempotent: a second status and a forget add no failure dir and no toast.
+    assert dj.main(["status", "t"]) == 1
+    assert dj.main(["forget", "t"]) == 0
+    assert [p.name for p in (tmp_path / "failed").iterdir()] == ["t"] and len(TOASTS) == 1
+
+
+def test_status_on_a_stale_job_it_cannot_prove_dead_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _orphan_job(tmp_path)
+    _Facts(job).install(monkeypatch, alive=None, running=False)  # cannot tell
+    before = (job / "status.json").read_text()
+    assert dj.main(["status", "t"]) == 3
+    assert (job / "status.json").read_text() == before
+    assert not (tmp_path / "failed").exists() and TOASTS == []
+
+
+def test_status_does_not_report_orphaned_when_the_record_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stale_orphan(tmp_path, monkeypatch)
+    monkeypatch.setattr(dj, "record_orphan", lambda *_a: False)
+    assert dj.main(["status", "t"]) == 3
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "stale" and "could not be recorded" in out["orphan_unproven"]
+
+
+def test_launch_records_a_proved_orphan_and_leaves_live_jobs_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orphan = _orphan_job(tmp_path)
+    live = tmp_path / "jobs" / "live"
+    live.mkdir()
+    (live / "spec.json").write_text(json.dumps(_spec(tmp_path)), encoding="utf-8")
+    fresh = json.dumps({"state": "running", "heartbeat": dj._now().isoformat(), "runner_pid": 1})
+    (live / "status.json").write_text(fresh, encoding="utf-8")
+    (tmp_path / "jobs" / "never").mkdir()  # no status.json: skipped without a word
+    checked: list[int] = []
+    monkeypatch.setattr(dj, "pid_alive", lambda pid: checked.append(pid) or False)
+    monkeypatch.setattr(dj, "task_running", lambda _task: False)
+    _fake_schtasks(monkeypatch)
+    assert dj.main(["launch", "--name", "next", "--cwd", str(tmp_path), *_OK, "--", "x"]) == 0
+    assert json.loads((orphan / "status.json").read_text())["state"] == "orphaned"
+    assert (live / "status.json").read_text() == fresh and checked == [4242]  # fresh: no probe
+    assert len(TOASTS) == 1 and "t: orphaned" in TOASTS[0][1]
+
+
+def test_finish_is_idempotent_and_never_overwrites_the_recorded_end_state(
+    tmp_path: Path,
+) -> None:
+    r = _runner(tmp_path)
+    assert r.finish("failed", 3, "first") == 1  # type: ignore[attr-defined]
+    assert r.finish("error", None, "second") == 1  # type: ignore[attr-defined]
+    st = _status(tmp_path)
+    assert st["state"] == "failed" and st["rc"] == 3 and st["reason"] == "first"
+    assert _log(tmp_path).count("END state=") == 1
+    assert [p.name for p in (tmp_path / "failed").iterdir()] == ["t"] and len(TOASTS) == 1
+    assert r.finish("done", 0, "") == 1  # type: ignore[attr-defined]  # a done never replaces a failure
+
+
+def test_a_lone_surrogate_in_a_note_neither_raises_nor_doubles_the_failure(
+    tmp_path: Path,
+) -> None:
+    bad = "C:\\logs\\\udc80.log"  # not encodable as UTF-8: it reaches notes, MANIFEST and toast
+    r = _runner(tmp_path, evidence=[bad])
+    assert r.finish("failed", 1, f"stage died on {bad}") == 1  # type: ignore[attr-defined]
+    assert r.finish("error", None, "run() re-finishing after an escape") == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "failed"  # not overwritten by `error`
+    assert [p.name for p in (tmp_path / "failed").iterdir()] == ["t"]  # one dir, not t-2
+    assert len(TOASTS) == 1
+    manifest = (_kept(tmp_path) / "MANIFEST.txt").read_text(encoding="utf-8")
+    assert "\\udc80" in manifest and "job t ended failed" in manifest
+    assert "END state=failed" in _log(tmp_path)
+
+
+def test_keep_failure_keeps_the_job_files_even_when_the_evidence_walk_blows_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _orphan_job(tmp_path)
+    (job / "output.log").write_text("hello\n")
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("evidence walk exploded")
+
+    monkeypatch.setattr(dj, "copy_evidence", boom)
+    spec = {"evidence": [str(tmp_path / "x.log")]}
+    dest, notes = dj.keep_failure(job, spec, "failed", "r")
+    assert dest is not None
+    for name in ("spec.json", "status.json", "runner.log", "output.log", "MANIFEST.txt"):
+        assert (dest / name).is_file(), name
+    assert any("KEEPING FAILED (evidence)" in n for n in notes) and len(TOASTS) == 1
+
+
+@pytest.mark.parametrize(
+    "rel", ["failed", "failed/t/evidence", "jobs", "jobs/t/output.log", "."], ids=str
+)
+def test_evidence_that_is_or_holds_the_failure_or_jobs_dir_is_refused(
+    tmp_path: Path, rel: str
+) -> None:
+    jobs = tmp_path / "jobs"
+    problems = dj.validate_spec(_spec(tmp_path, evidence=[str(tmp_path / rel)]), jobs, tmp_path)
+    assert any("evidence path" in e and "contain or be inside" in e for e in problems), problems
+    # And through launch, so no job dir or task is created for it.
+    argv = ["launch", "--name", "e", "--cwd", str(tmp_path), *_OK]
+    assert dj.main([*argv, "--evidence", str(tmp_path / rel), "--", "x"]) == 2
+    assert not (jobs / "e").exists()
+
+
+def test_the_byte_budget_spent_writes_one_summary_note_and_stops_walking(tmp_path: Path) -> None:
+    src = tmp_path / "logs"
+    src.mkdir()
+    for i in range(50):
+        (src / f"f{i:02}.log").write_bytes(b"x" * 10)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    notes, complete = dj.copy_evidence([str(src), str(tmp_path / "later.log")], dest, cap=10)
+    assert not complete
+    assert [n for n in notes if n.startswith("kept ")] == [f"kept {src / 'f00.log'} (10 bytes)"]
+    assert sum(n.startswith("STOPPED") and "byte budget spent" in n for n in notes) == 1
+    assert len(notes) == 3 and notes[-1].startswith("INCOMPLETE")  # kept, STOPPED, INCOMPLETE
+    assert len(list((dest / "evidence" / "0-logs").iterdir())) == 1  # nothing past the budget
+
+
+def test_the_entry_cap_stops_a_huge_tree_with_one_summary_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dj, "MAX_EVIDENCE_ENTRIES", 5)
+    src = tmp_path / "logs"
+    src.mkdir()
+    for i in range(40):
+        (src / f"f{i:02}.log").write_bytes(b"")  # empty: the byte budget never runs out
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    notes, complete = dj.copy_evidence([str(src)], dest)
+    assert not complete
+    assert sum(n.startswith("STOPPED") and "5 entries visited" in n for n in notes) == 1
+    assert len(list((dest / "evidence" / "0-logs").iterdir())) == 4  # the dir + 4 files = 5
+    assert len(notes) <= 4 + 2
+
+
+def test_a_complete_copy_reports_complete_and_a_missing_path_is_not_a_loss(
+    tmp_path: Path,
+) -> None:
+    f = tmp_path / "a.log"
+    f.write_text("x")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    notes, complete = dj.copy_evidence([str(f), str(tmp_path / "never_made.log")], dest)
+    assert complete and any("never_made.log: it does not exist" in n for n in notes)
+    assert (dest / "evidence" / "0-a.log").read_text() == "x"
+
+
+def test_a_destination_side_file_not_found_is_a_loss_not_a_missing_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # copy2 raises FileNotFoundError for a target over MAX_PATH (LongPathsEnabled=0) or a source
+    # that vanished mid-copy; the source DOES exist, so this must make the copy incomplete, or an
+    # abort deletes the only copy (second review of #252, proven end to end).
+    f = tmp_path / "a.log"
+    f.write_text("x")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    def fail_copy(src: object, dst: object, **kw: object) -> None:
+        raise FileNotFoundError(2, "The system cannot find the path specified", str(dst))
+
+    monkeypatch.setattr(dj.shutil, "copy2", fail_copy)
+    notes, complete = dj.copy_evidence([str(f)], dest)
+    assert not complete
+    assert not any("it does not exist" in n for n in notes)
+    assert f.read_text() == "x"
+
+
+def test_a_declared_log_missing_inside_a_cleanup_dir_blocks_the_cleanup(tmp_path: Path) -> None:
+    # The job wrote nuitka.log but declared build.log: deleting the cleanup dir would lose the
+    # real log, so the copy is incomplete and the caller skips the cleanup.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "nuitka.log").write_text("real log")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    notes, complete = dj.copy_evidence([str(out / "build.log")], dest, cleanup_dirs=[str(out)])
+    assert not complete
+    assert any("inside a cleanup dir" in n for n in notes)
+    # Outside every cleanup dir a missing path is still "nothing to keep".
+    notes, complete = dj.copy_evidence([str(tmp_path / "gone.log")], dest, cleanup_dirs=[str(out)])
+    assert complete
+    # Lexical, case-insensitive containment; a sibling with a common prefix is not inside.
+    assert dj._inside_any(Path(str(out).upper()) / "x.log", [str(out)])
+    assert not dj._inside_any(tmp_path / "out2" / "x.log", [str(out)])
+
+
+def test_an_abort_with_a_misnamed_declared_log_keeps_the_real_log(tmp_path: Path) -> None:
+    # Through the Runner's own abort step: the job wrote nuitka.log but declared build.log, so
+    # keep_evidence reports incomplete and the abort must not delete the cleanup dir.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "nuitka.log").write_text("gcc line 1\n")
+    r = dj.Runner(tmp_path / "jobs" / "t", cleanup_root=tmp_path)
+    r.spec = _spec(tmp_path, cleanup=[str(out)], evidence=[str(out / "build.log")])
+    assert r.keep_evidence() is False
+    assert r.evidence_complete is False
+    assert (out / "nuitka.log").read_text() == "gcc line 1\n"
+
+
+def test_a_job_with_cleanup_must_declare_evidence(tmp_path: Path) -> None:
+    out = dj.CLEANUP_ROOT / "fresh_out_never_made"
+    spec = _spec(tmp_path, cleanup=[str(out)], evidence=[])
+    assert any("--evidence" in e for e in dj.validate_spec(spec, dj.JOBS_ROOT, dj.CLEANUP_ROOT))
+    spec["evidence"] = [str(out / "build.log")]
+    assert not any("--evidence" in e for e in dj.validate_spec(spec, dj.JOBS_ROOT, dj.CLEANUP_ROOT))
+
+
+def test_a_non_ascii_job_name_is_refused_and_say_never_raises(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not dj.valid_name("日本")
+    assert dj.valid_name("build15-abc_1")
+
+    class Cp1252Out:
+        encoding = "cp1252"
+
+        def __init__(self) -> None:
+            self.written: list[str] = []
+
+        def write(self, s: str) -> int:
+            s.encode(self.encoding)  # raises like a redirected cp1252 console
+            self.written.append(s)
+            return len(s)
+
+        def flush(self) -> None:
+            pass
+
+    out = Cp1252Out()
+    monkeypatch.setattr(dj.sys, "stdout", out)
+    dj._say("job 日本 recorded")
+    assert "\\u65e5" in "".join(out.written)
+
+
+def test_launch_survives_a_corrupt_job_dir_in_the_orphan_sweep() -> None:
+    bad = dj.JOBS_ROOT / "corrupt"
+    bad.mkdir(parents=True)
+    (bad / "status.json").write_bytes(b"\xff\xfe not json")
+    (bad / "spec.json").write_text("{", encoding="utf-8")
+    dj.sweep_orphans()  # must not raise
+    assert (bad / "status.json").read_bytes() == b"\xff\xfe not json"
