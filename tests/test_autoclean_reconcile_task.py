@@ -208,7 +208,7 @@ def test_uninstaller_removes_weekly_task_with_matching_name_and_ownership_guard(
     assert name_expr.group(1).startswith(sched.TASK_NAME_PREFIX)
     # BM3 guard (same as the disk-space task) + delete + failure ignored (ResultCode unchecked).
     assert "GetRegisteredTaskCommandPath(TaskName)" in body
-    assert "CurrentOwnerPath = ThisExePath" in body
+    assert "CompareText(CurrentOwnerPath, ThisExePath) = 0" in body  # case-insensitive owner match
     assert "'/delete /tn \"' + TaskName + '\" /f'" in body
     assert "ResultCode <>" not in body
     uninstall_step = re.search(

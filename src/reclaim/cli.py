@@ -1286,7 +1286,8 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
         return 0
 
     growth_db: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
-    # This task does ONLY the low-disk check and its toast (measured 0.83-1.01 s). The growth
+    # This task does ONLY the low-disk check and its toast (0.83-1.01 s measured with no toast
+    # due; the stored-history growth line adds a few seconds at most). The growth
     # snapshot (~150 s: a 120 s walk plus ~27 s of index queries) has its own scheduled task,
     # `growth snapshot --scheduled`: sharing one task let the snapshot's duration kill the 80 %
     # alert (build 14's 2-minute limit stopped every due run before the check ran, six weeks).

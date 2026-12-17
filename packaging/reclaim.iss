@@ -149,6 +149,19 @@ begin
   Result := Escaped;
 end;
 
+// Inverse of XmlEscape for the same three entities (&amp; last, so `&amp;lt;` stays `&lt;`): the
+// <Command> text schtasks hands back is escaped, but FileExists needs the real path.
+function XmlUnescape(const S: String): String;
+var
+  Plain: String;
+begin
+  Plain := S;
+  StringChangeEx(Plain, '&lt;', '<', True);
+  StringChangeEx(Plain, '&gt;', '>', True);
+  StringChangeEx(Plain, '&amp;', '&', True);
+  Result := Plain;
+end;
+
 // AY1 (2026-08-24 audit): `SaveStringToFile`'s second parameter is `AnsiString` -- Inno's Pascal
 // Script implicitly narrows the Unicode `String` XmlContent to the system ANSI/UTF-8 codepage
 // when it's passed there, so the file actually written was always single-byte-per-character
@@ -378,8 +391,9 @@ begin
     '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>' + #13#10 +
     '    <StartWhenAvailable>true</StartWhenAvailable>' + #13#10 +
     '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>' + #13#10 +
-    // The check runs alone and measured 0.83-1.01 s (installed build 14, snapshot not due,
-    // 3 runs, 17 Dec 2026), so 2 minutes is >100x margin. The growth snapshot that used to
+    // The check runs alone and measured 0.83-1.01 s with no toast due (installed build 14,
+    // snapshot not due, 3 runs, 17 Dec 2026; a due toast adds a few seconds), so 2 minutes is
+    // >100x margin. The growth snapshot that used to
     // share this task (~150 s) now has its own 'Reclaim Growth Snapshot' task and limit
     // (growth_schedule.py); build 14's 2-minute limit killed it here and took the alert down.
     '    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>' + #13#10 +
@@ -488,7 +502,7 @@ begin
   TaskName := 'Reclaim Weekly Auto-Clean (' + ExpandConstant('{username}') + ')';
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
-  if (CurrentOwnerPath = '') or (CurrentOwnerPath = ThisExePath) then
+  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then
     // Best-effort: an absent task or a failed delete never fails the uninstall.
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -506,10 +520,19 @@ begin
   TaskName := 'Reclaim Growth Snapshot (' + ExpandConstant('{username}') + ')';
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
-  if (CurrentOwnerPath = '') or (CurrentOwnerPath = ThisExePath) then
-    // Best-effort: an absent task or a failed delete never fails the uninstall.
+  // CompareText, not `=`: the app registers the path via Path.resolve() (canonical case, 8.3
+  // names expanded), which may differ in case from {app}. An owner path that no longer exists is
+  // an orphan, safe to delete (the unescape is only for FileExists; the compare stays escaped).
+  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) or
+     (not FileExists(XmlUnescape(CurrentOwnerPath))) then
+  begin
+    // Best-effort throughout. `/end` first: a snapshot that started after InitializeUninstall
+    // killed the running processes would otherwise hold reclaim.exe open while files are removed.
+    Exec('schtasks.exe', '/end /tn "' + TaskName + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

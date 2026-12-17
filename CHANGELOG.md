@@ -97,7 +97,9 @@ nothing is tagged or published yet.
   low-disk check (on a real machine the command took 157 s with that machine's config, and the
   observed task run ended 0x41306, terminated). Found on a pre-release build; no released
   version took this snapshot. The cause is fixed, not hidden behind a longer limit: the
-  low-disk check and its toast now run alone (measured 0.83-1.01 s, 2-minute limit), and the
+  low-disk check and its toast now run alone (0.83-1.01 s when no toast is due; with a toast the
+  read-only growth line adds a few seconds on a large store, 4.84 s on a synthetic 2,001-key x
+  181-sample store; 2-minute limit), and the
   growth snapshot runs as its own "Reclaim Growth Snapshot" task (`reclaim growth snapshot
   --scheduled`, every 4 h, starting 30 min before the check so the toast's growth line sees a
   fresh sample, 15-minute limit). The installer registers it on every install and upgrade

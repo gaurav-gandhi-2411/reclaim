@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import ctypes
+import json
 import re
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -25,21 +28,13 @@ _EXE = Path(r"C:\Users\someone\AppData\Local\Programs\Reclaim\reclaim.exe")
 class FakeSchtasks:
     """Records every schtasks argv and the XML bytes of each `/create`."""
 
-    def __init__(
-        self,
-        result: SchtasksOutcome | None = None,
-        query_result: SchtasksOutcome | None = None,
-    ) -> None:
+    def __init__(self, result: SchtasksOutcome | None = None) -> None:
         self.calls: list[list[str]] = []
         self.created_xml: list[bytes] = []
         self.result = result or SchtasksOutcome(0, "SUCCESS")
-        # `/query /tn <name> /xml`: by default "no such task" (schtasks exits non-zero).
-        self.query_result = query_result or SchtasksOutcome(1, "ERROR: The system cannot find")
 
     def __call__(self, argv: Sequence[str]) -> SchtasksOutcome:
         self.calls.append(list(argv))
-        if argv[0] == "/query":
-            return self.query_result
         if argv[0] == "/create":
             self.created_xml.append(Path(argv[argv.index("/xml") + 1]).read_bytes())
         return self.result
@@ -193,14 +188,12 @@ def test_query_task_failure_raises_task_query_error(tmp_path: Path) -> None:
         )
 
 
-def _query_xml(command: str) -> SchtasksOutcome:
-    """What `schtasks /query /xml` prints for a task whose action runs `command`."""
-    xml = (
-        '<?xml version="1.0" encoding="UTF-16"?>\r\n'
-        f'<Task version="1.2" xmlns="{_NS["t"]}"><Actions Context="Author"><Exec>'
-        f"<Command>{command}</Command></Exec></Actions></Task>"
-    )
-    return SchtasksOutcome(0, xml)
+def _owner(command: str | None, *, actions: int = 1, registered: bool = True) -> FakeQuery:
+    """The typed owner query's UTF-8 JSON answer for a task whose action runs `command`."""
+    if not registered:
+        return FakeQuery(_ABSENT)
+    body = json.dumps({"registered": True, "actions": actions, "command": command})
+    return FakeQuery(SchtasksOutcome(0, body))
 
 
 def _reconcile(
@@ -216,13 +209,20 @@ def _reconcile(
     )
 
 
+def _present_exe(tmp_path: Path, folder: str = "Other Install") -> Path:
+    exe = tmp_path / folder / "reclaim.exe"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"MZ")
+    return exe
+
+
 def test_reconcile_registers_when_growth_is_enabled(tmp_path: Path) -> None:
     fake = FakeSchtasks()
 
     status = _reconcile(tmp_path, fake)
 
     assert "up to date" in status
-    assert [c[0] for c in fake.calls] == ["/query", "/create"]
+    assert [c[0] for c in fake.calls] == ["/create"]
 
 
 def test_reconcile_registers_even_when_growth_is_disabled_and_never_deletes(
@@ -234,85 +234,158 @@ def test_reconcile_registers_even_when_growth_is_disabled_and_never_deletes(
     status = _reconcile(tmp_path, fake, enabled=False)
 
     assert "up to date" in status and "Growth is off" in status
-    assert "/create" in [c[0] for c in fake.calls]
-    assert "/delete" not in [c[0] for c in fake.calls]
+    assert [c[0] for c in fake.calls] == ["/create"]
 
 
 def test_reconcile_refreshes_its_own_task(tmp_path: Path) -> None:
-    fake = FakeSchtasks(query_result=_query_xml(str(_EXE)))
+    fake = FakeSchtasks()
 
-    status = _reconcile(tmp_path, fake)
+    status = _reconcile(tmp_path, fake, query=_owner(str(_EXE)))
 
     assert "up to date" in status
-    assert [c[0] for c in fake.calls] == ["/query", "/create"]
+    assert [c[0] for c in fake.calls] == ["/create"]
+
+
+def test_reconcile_refreshes_when_the_owner_path_differs_only_by_case(tmp_path: Path) -> None:
+    exe = _present_exe(tmp_path, "Mine")
+    fake = FakeSchtasks()
+
+    status = growth_schedule.reconcile_task(
+        _config(enabled=True),
+        exe_path=exe,
+        username="alice",
+        runner=fake,
+        query_runner=_owner(str(exe).swapcase()),
+        diag_log_path=tmp_path / "diag.log",
+    )
+
+    assert "up to date" in status
+    assert [c[0] for c in fake.calls] == ["/create"]
+
+
+def test_reconcile_refreshes_when_the_owner_uses_the_extended_length_prefix(
+    tmp_path: Path,
+) -> None:
+    exe = _present_exe(tmp_path, "Mine")
+    fake = FakeSchtasks()
+
+    status = growth_schedule.reconcile_task(
+        _config(enabled=True),
+        exe_path=exe,
+        username="alice",
+        runner=fake,
+        query_runner=_owner("\\\\?\\" + str(exe)),
+        diag_log_path=tmp_path / "diag.log",
+    )
+
+    assert "up to date" in status
+    assert [c[0] for c in fake.calls] == ["/create"]
+
+
+def test_reconcile_refreshes_when_the_owner_uses_the_8_3_short_name(tmp_path: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("8.3 names are a Windows feature")
+    exe = _present_exe(tmp_path, "A Long Install Directory Name")
+    buffer = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(exe), buffer, 1024)  # type: ignore[attr-defined]
+    short = buffer.value
+    if not short or short.lower() == str(exe).lower():
+        pytest.skip("8.3 name generation is disabled on this volume")
+    fake = FakeSchtasks()
+
+    status = growth_schedule.reconcile_task(
+        _config(enabled=True),
+        exe_path=exe,
+        username="alice",
+        runner=fake,
+        query_runner=_owner(short),
+        diag_log_path=tmp_path / "diag.log",
+    )
+
+    assert "up to date" in status
+    assert [c[0] for c in fake.calls] == ["/create"]
 
 
 def test_reconcile_skips_a_task_owned_by_another_present_install(tmp_path: Path) -> None:
-    other = tmp_path / "Other Install" / "reclaim.exe"
-    other.parent.mkdir()
-    other.write_bytes(b"MZ")
-    fake = FakeSchtasks(query_result=_query_xml(str(other)))
+    other = _present_exe(tmp_path)
+    fake = FakeSchtasks()
 
-    status = _reconcile(tmp_path, fake)
+    status = _reconcile(tmp_path, fake, query=_owner(str(other)))
 
     assert "owned by another install" in status and str(other) in status
-    assert [c[0] for c in fake.calls] == ["/query"]  # no /create, no /delete
+    assert fake.calls == []  # no /create, no /delete
     assert "owned by another install" in (tmp_path / "diag.log").read_text(encoding="utf-8")
+
+
+def test_reconcile_skips_another_present_install_with_non_ascii_path(tmp_path: Path) -> None:
+    # The owner is read as UTF-8 JSON, so `José` is intact and the file is found (the old schtasks
+    # text path decoded it as `JosΘ`, found nothing and overwrote a live install's task).
+    other = _present_exe(tmp_path, "Jos\u00e9 Install")
+    fake = FakeSchtasks()
+
+    status = _reconcile(tmp_path, fake, query=_owner(str(other)))
+
+    assert "owned by another install" in status
+    assert fake.calls == []
 
 
 def test_reconcile_overwrites_a_task_whose_owner_path_no_longer_exists(tmp_path: Path) -> None:
     gone = tmp_path / "Removed Install" / "reclaim.exe"  # never created: an orphan
-    fake = FakeSchtasks(query_result=_query_xml(str(gone)))
+    fake = FakeSchtasks()
 
-    status = _reconcile(tmp_path, fake)
+    status = _reconcile(tmp_path, fake, query=_owner(str(gone)))
 
     assert "up to date" in status
-    assert [c[0] for c in fake.calls] == ["/query", "/create"]
+    assert [c[0] for c in fake.calls] == ["/create"]
 
 
-def test_reconcile_with_an_unparsable_query_does_not_overwrite(tmp_path: Path) -> None:
-    fake = FakeSchtasks(query_result=SchtasksOutcome(0, "this is not xml <Command"))
+@pytest.mark.parametrize(
+    "answer",
+    [
+        SchtasksOutcome(0, "this is not json"),
+        SchtasksOutcome(0, "[]"),
+        SchtasksOutcome(0, '{"registered": "yes"}'),
+        SchtasksOutcome(1, '{"registered": false}'),  # non-zero exit wins over any text
+        _owner("C:\\x\\reclaim.exe", actions=2).outcome,
+        _owner("C:\\x\\reclaim.exe", actions=0).outcome,
+        _owner(None).outcome,
+        _owner("").outcome,
+        _owner("C:\\Jos?\\reclaim.exe").outcome,
+        _owner("C:\\Jos\ufffd\\reclaim.exe").outcome,
+        SchtasksOutcome(0, json.dumps({"registered": True, "actions": True, "command": "x"})),
+    ],
+)
+def test_reconcile_fails_closed_when_the_owner_cannot_be_read(
+    tmp_path: Path, answer: SchtasksOutcome
+) -> None:
+    fake = FakeSchtasks()
 
-    status = _reconcile(tmp_path, fake)
+    status = _reconcile(tmp_path, fake, query=FakeQuery(answer))
 
     assert "could not tell" in status and "not overwriting" in status
-    assert [c[0] for c in fake.calls] == ["/query"]
+    assert fake.calls == []
     assert "could not tell" in (tmp_path / "diag.log").read_text(encoding="utf-8")
 
 
-def test_reconcile_with_a_failed_query_that_cannot_confirm_absence_does_not_overwrite(
-    tmp_path: Path,
-) -> None:
-    # schtasks failed AND the typed query says the task exists (or fails): unknown, fail closed.
-    for answer in (_PRESENT, SchtasksOutcome(1, "powershell blew up")):
-        fake = FakeSchtasks()
-        status = _reconcile(tmp_path, fake, query=FakeQuery(answer))
-        assert "could not tell" in status
-        assert [c[0] for c in fake.calls] == ["/query"]
+def test_owner_query_passes_the_task_name_out_of_band_and_forces_utf8() -> None:
+    script = growth_schedule._OWNER_SCRIPT
+    assert "$env:RECLAIM_TASK_NAME" in script and "-ceq" in script
+    assert "UTF8Encoding" in script and "Alice" not in script
 
 
 def test_reconcile_never_issues_a_delete(tmp_path: Path) -> None:
-    fakes = [
-        FakeSchtasks(),
-        FakeSchtasks(query_result=_query_xml(str(_EXE))),
-        FakeSchtasks(query_result=SchtasksOutcome(0, "garbage")),
+    present = _present_exe(tmp_path)
+    queries = [
+        FakeQuery(_ABSENT),
+        _owner(str(_EXE)),
+        _owner(str(present)),
+        FakeQuery(SchtasksOutcome(0, "garbage")),
     ]
-    for fake in fakes:
+    for query in queries:
+        fake = FakeSchtasks()
         for enabled in (True, False):
-            _reconcile(tmp_path, fake, enabled=enabled)
+            _reconcile(tmp_path, fake, enabled=enabled, query=query)
         assert "/delete" not in [c[0] for c in fake.calls]
-
-
-def test_parse_registered_command_handles_utf16_noise_quotes_and_garbage() -> None:
-    assert growth_schedule.parse_registered_command(_query_xml(str(_EXE)).output) == str(_EXE)
-    quoted = _query_xml(f'"{_EXE}"').output
-    assert growth_schedule.parse_registered_command(quoted) == str(_EXE)
-    # UTF-16LE bytes decoded as an 8-bit console page: BOM junk and interleaved NULs.
-    mangled = "\xff\xfe" + "".join(f"{c}\x00" for c in _query_xml(str(_EXE)).output)
-    assert growth_schedule.parse_registered_command(mangled) == str(_EXE)
-    assert growth_schedule.parse_registered_command("") is None
-    assert growth_schedule.parse_registered_command("<Task><Actions/></Task>") is None
-    assert growth_schedule.parse_registered_command("<Task><unclosed>") is None
 
 
 def test_reconcile_on_a_source_run_reports_instead_of_raising(
@@ -416,7 +489,7 @@ def test_cli_reconcile_task_registers_and_exits_zero(
 
     assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 0
 
-    assert [c[0] for c in fake.calls] == ["/query", "/create"]
+    assert [c[0] for c in fake.calls] == ["/create"]
     assert "up to date" in capsys.readouterr().out
 
 
@@ -430,7 +503,7 @@ def test_cli_reconcile_task_registers_but_never_deletes_when_growth_is_off(
 
     assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 0
 
-    assert [c[0] for c in fake.calls] == ["/query", "/create"]
+    assert [c[0] for c in fake.calls] == ["/create"]
 
 
 def test_cli_reconcile_task_registration_error_exits_nonzero_with_message(
@@ -540,7 +613,12 @@ def test_uninstaller_removes_the_growth_task_with_the_name_the_app_registers() -
     assert name_expr is not None
     assert name_expr.group(1) + "{user}" + name_expr.group(2) == growth_schedule.task_name("{user}")
     assert "GetRegisteredTaskCommandPath(TaskName)" in body
-    assert "CurrentOwnerPath = ThisExePath" in body
+    assert "CompareText(CurrentOwnerPath, ThisExePath) = 0" in body
+    # An owner path that no longer exists is an orphan; the unescape is only for FileExists.
+    assert "not FileExists(XmlUnescape(CurrentOwnerPath))" in body
+    # A snapshot that started after the uninstaller's kill is stopped before the delete.
+    end_at = body.index("'/end /tn \"' + TaskName + '\"'")
+    assert end_at < body.index("'/delete /tn \"' + TaskName + '\" /f'")
     # Compared against the XmlEscape'd exe path (schtasks stores the escaped form).
     assert "ThisExePath := XmlEscape(ExpandConstant('{app}\\{#MyAppExeName}'));" in body
     assert "'/delete /tn \"' + TaskName + '\" /f'" in body

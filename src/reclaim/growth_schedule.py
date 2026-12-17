@@ -4,7 +4,8 @@ from __future__ import annotations
 #
 # Why its own task: the growth snapshot measured ~147-157 s (a 120 s budgeted directory walk plus
 # ~27 s of index aggregate queries outside that budget) while the 80 % low-disk check measures
-# 0.83-1.01 s. Sharing one task made the alert inherit the snapshot's duration: build 14's 2-minute
+# 0.83-1.01 s with no toast due (a due toast adds a few seconds of read-only growth-line
+# lookup). Sharing one task made the alert inherit the snapshot's duration: build 14's 2-minute
 # limit killed every due run before the check ran, and the alert was dead for six weeks. Now the
 # alert task stays tiny (PT2M) and this one carries the long limit.
 #
@@ -18,10 +19,9 @@ from __future__ import annotations
 # same name owned by another still-present install is left alone (the installer's BM3 rule).
 import contextlib
 import getpass
+import json
 import os
-import re
 import tempfile
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -269,7 +269,7 @@ def reconcile_task(
     except NotAnInstalledBuildError as exc:
         return f"nothing to do -- {exc}"
     name = task_name(username)
-    owner = _registered_command(name, runner, query_runner)
+    owner = _registered_command(name, query_runner)
     if owner.state == "unknown":
         message = (
             f"could not tell whether the task '{name}' belongs to another install "
@@ -277,9 +277,9 @@ def reconcile_task(
         )
         record_failure(message, diag_log_path=diag)
         return message
-    if owner.state == "registered":
+    if owner.state == "registered" and not _same_exe(owner.path, exe):
         other = Path(owner.path)
-        if os.path.normcase(owner.path) != os.path.normcase(str(exe)) and other.is_file():
+        if other.is_file():
             message = f"task '{name}' is owned by another install at {other}; not overwritten."
             record_failure(message, diag_log_path=diag)
             return message
@@ -290,55 +290,74 @@ def reconcile_task(
 
 @dataclass(frozen=True, slots=True)
 class _Owner:
-    """`state`: "absent" (no such task), "registered" (`path` is its <Command>) or "unknown"."""
+    """`state`: "absent" (no such task), "registered" (`path` is its one action's command) or
+    "unknown" (cannot tell: never overwrite)."""
 
     state: str
     path: str = ""
     detail: str = ""
 
 
-_XML_DECLARATION = re.compile(r"<\?xml[^>]*\?>")
+# Typed owner lookup, same pattern as autoclean's QUERY_SCRIPT: UTF-8 stdout (schtasks text is
+# decoded with the OEM code page, which turns `José` into `JosΘ` and made a present install look
+# orphaned), the task name via the RECLAIM_TASK_NAME environment variable (never interpolated),
+# `-ceq` instead of -TaskName (wildcards). `actions` lets the caller refuse anything but exactly
+# one action.
+_OWNER_SCRIPT = (
+    "$ErrorActionPreference = 'Stop'; "
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+    "$n = $env:RECLAIM_TASK_NAME; "
+    "$t = Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -ceq $n } "
+    "| Select-Object -First 1; "
+    "if (-not $t) { '{\"registered\":false}'; exit 0 }; "
+    "$a = @($t.Actions); "
+    "$c = $null; if ($a.Count -ge 1) { $c = [string]$a[0].Execute }; "
+    "[ordered]@{ registered = $true; actions = $a.Count; command = $c } "
+    "| ConvertTo-Json -Compress"
+)
+_UNREADABLE_CHARS = ("?", "\ufffd")  # a code-page-mangled path: its existence check proves nothing
 
 
-def parse_registered_command(text: str) -> str | None:
-    """The <Command> of `schtasks /query /xml` output, or None when it cannot be read.
-
-    schtasks may print the XML as UTF-16 (decoded here as console text, so NULs interleave) or in
-    the console code page, with or without a BOM; both are normalised, then a real XML parser
-    reads it. The declaration is dropped because the text is already decoded."""
-    cleaned = text.replace("\x00", "").lstrip("\ufeff\xff\xfe \t\r\n")
-    start = cleaned.find("<")
-    if start < 0:
-        return None
-    cleaned = _XML_DECLARATION.sub("", cleaned[start:], count=1)
+def _parse_owner(text: str) -> _Owner:
     try:
-        root = ET.fromstring(cleaned)  # noqa: S314 -- schtasks' own output about our own task
-    except ET.ParseError:
-        return None
-    node = root.find(".//{*}Exec/{*}Command")
-    if node is None or not node.text or not node.text.strip():
-        return None
-    return node.text.strip().strip('"')
+        data = json.loads(text.strip().lstrip("\ufeff"))
+    except ValueError:
+        return _Owner("unknown", detail="the owner query output was not JSON")
+    if not isinstance(data, dict) or not isinstance(data.get("registered"), bool):
+        return _Owner("unknown", detail="the owner query output had the wrong shape")
+    if not data["registered"]:
+        return _Owner("absent")
+    actions = data.get("actions")
+    command = data.get("command")
+    if isinstance(actions, bool) or actions != 1:
+        return _Owner("unknown", detail=f"the task has {actions!r} actions, expected exactly 1")
+    if not isinstance(command, str) or not command.strip():
+        return _Owner("unknown", detail="the task's command is missing")
+    # The extended-length prefix is a legitimate spelling of our own exe, and its `?` is not the
+    # code-page damage the check below looks for; strip it first (`\\?\UNC\...` stays and fails).
+    path = command.strip().strip('"').removeprefix("\\\\?\\")
+    if any(ch in path for ch in _UNREADABLE_CHARS):
+        return _Owner("unknown", detail="the task's command path is not readable text")
+    return _Owner("registered", path)
 
 
-def _registered_command(
-    name: str, runner: SchtasksRunner, query_runner: PowerShellRunner
-) -> _Owner:
-    outcome = runner(["/query", "/tn", name, "/xml"])
-    if outcome.returncode == 0:
-        path = parse_registered_command(outcome.output)
-        if path is None:
-            return _Owner("unknown", detail="its definition could not be parsed")
-        return _Owner("registered", path)
-    # A non-zero exit also happens for "no such task"; only the typed query can tell the two
-    # apart, and anything it cannot answer is treated as unknown (fail closed).
+def _registered_command(name: str, query_runner: PowerShellRunner) -> _Owner:
+    outcome = query_runner(_OWNER_SCRIPT, name)
+    if outcome.returncode != 0:
+        return _Owner("unknown", detail=f"powershell exit {outcome.returncode}")
+    return _parse_owner(outcome.output)
+
+
+def _same_exe(owner: str, exe: Path) -> bool:
+    """True when `owner` is this install's exe under any spelling: case, 8.3 short names, a
+    `\\\\?\\` prefix or a junction. `samefile` needs both to exist; otherwise compare normalised
+    text (an owner that does not exist is then an orphan, handled by the caller)."""
     try:
-        status = parse_query_json(name, query_runner(_QUERY_SCRIPT, name).output)
-    except TaskQueryError as exc:
-        return _Owner("unknown", detail=f"schtasks exit {outcome.returncode}; {exc}")
-    if status.registered:
-        return _Owner("unknown", detail=f"schtasks /query exit {outcome.returncode}")
-    return _Owner("absent")
+        return Path(owner).samefile(exe)
+    except OSError:
+        return os.path.normcase(os.path.normpath(owner)) == os.path.normcase(
+            os.path.normpath(str(exe))
+        )
 
 
 def record_failure(message: str, *, diag_log_path: Path | None = None) -> None:
