@@ -101,3 +101,47 @@ test("a stale task without a server sentence still gets a fallback warning", () 
     "The 4-hourly disk check is not running.",
   );
 });
+
+test("an unchanged warning is not re-rendered, so a screen reader does not re-announce it", () => {
+  const stale = task({ stale: true, warning: "same sentence" });
+  const data = () => ({ disk_check: stale, growth_snapshot: task() });
+  renderTaskHealth(data(), els());
+  const first = document.querySelector("#task-health-warnings p");
+  renderTaskHealth(data(), els());
+  assert.equal(document.querySelector("#task-health-warnings p"), first, "same DOM node kept");
+  renderTaskHealth(
+    { disk_check: task({ stale: true, warning: "changed" }), growth_snapshot: task() },
+    els(),
+  );
+  assert.equal(document.querySelector("#task-health-warnings p").textContent, "changed");
+});
+
+test("a running task's neutral note is shown on its line and never raises the banner", () => {
+  renderTaskHealth(
+    { disk_check: task({ note: "Running now: it is catching up." }), growth_snapshot: task() },
+    els(),
+  );
+  assert.ok(document.getElementById("task-health-disk").textContent.endsWith(
+    "(Running now: it is catching up.)",
+  ));
+  assert.equal(document.getElementById("task-health-banner").hidden, true);
+});
+
+test("a failed first fetch shows a neutral unavailable line and keeps an existing warning", async () => {
+  const { loadTaskHealth } = await import("../../src/reclaim/api/static/app.js");
+  renderTaskHealth(
+    { disk_check: task({ stale: true, warning: "dead" }), growth_snapshot: task() },
+    els(),
+  );
+  globalThis.CSRF_TOKEN = "x";
+  globalThis.fetch = async () => {
+    throw new Error("connection refused");
+  };
+  await loadTaskHealth();
+  assert.equal(
+    document.getElementById("task-health-disk").textContent,
+    "Background task status unavailable: connection refused",
+  );
+  assert.equal(document.getElementById("task-health-banner").hidden, false, "warning kept");
+  assert.equal(document.querySelector("#task-health-warnings p").textContent, "dead");
+});

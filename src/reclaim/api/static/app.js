@@ -3287,29 +3287,49 @@ async function initRecoveryBanner() {
 // status line: it never hides a warning that is already showing.
 
 const TASK_HEALTH_POLL_MS = 10 * 60 * 1000;
+// After a long sleep the banner can show before Windows' StartWhenAvailable has caught the task
+// up (it runs within minutes of the wake): look again soon after the page loads, and whenever the
+// tab becomes visible again, but never more often than the debounce.
+const TASK_HEALTH_RECHECK_MS = 2 * 60 * 1000;
+const TASK_HEALTH_VISIBLE_DEBOUNCE_MS = 30 * 1000;
+let taskHealthLastLoadAt = 0;
+let taskHealthNeedsRecheck = false;
+// What each warnings container currently shows (a WeakMap, not a data-attribute: server text must
+// never be serialised into markup).
+const taskHealthRendered = new WeakMap();
 
 function taskHealthLineText(prefix, task) {
   const rec = task.recorded;
-  if (!rec) return `${prefix}: not recorded yet`;
+  const note = task.note ? ` (${task.note})` : "";
+  if (!rec) return `${prefix}: not recorded yet${note}`;
   const when = formatTaskTime(rec.time_utc);
   const used = rec.percent_used === null || rec.percent_used === undefined
     ? ""
     : `, ${Math.round(rec.percent_used)}% used`;
-  return `${prefix}: ${when}, ${rec.result_label}${used}`;
+  return `${prefix}: ${when}, ${rec.result_label}${used}${note}`;
 }
 
 function renderTaskHealth(data, els) {
   els.disk.textContent = taskHealthLineText("Last disk check", data.disk_check);
   els.growth.textContent = taskHealthLineText("Last growth snapshot", data.growth_snapshot);
   const stale = [data.disk_check, data.growth_snapshot].filter((t) => t.stale);
-  els.warnings.replaceChildren(
-    ...stale.map((task) => {
-      const p = document.createElement("p");
-      p.textContent = task.warning || `The ${task.label} is not running.`;
-      return p;
-    }),
-  );
-  els.banner.hidden = stale.length === 0;
+  const sentences = stale.map((task) => task.warning || `The ${task.label} is not running.`);
+  // Touch the alert's DOM only when its text changed: replacing children on every poll makes a
+  // screen reader announce the same role="alert" again.
+  const key = JSON.stringify(sentences);
+  if (taskHealthRendered.get(els.warnings) !== key) {
+    taskHealthRendered.set(els.warnings, key);
+    els.warnings.replaceChildren(
+      ...sentences.map((sentence) => {
+        const p = document.createElement("p");
+        p.textContent = sentence;
+        return p;
+      }),
+    );
+  }
+  const shouldHide = stale.length === 0;
+  if (els.banner.hidden !== shouldHide) els.banner.hidden = shouldHide;
+  return stale.length > 0;
 }
 
 async function loadTaskHealth() {
@@ -3319,17 +3339,31 @@ async function loadTaskHealth() {
     warnings: document.getElementById("task-health-warnings"),
     banner: document.getElementById("task-health-banner"),
   };
+  taskHealthLastLoadAt = Date.now();
   try {
-    renderTaskHealth(await api("/api/health/scheduled-tasks"), els);
+    taskHealthNeedsRecheck = renderTaskHealth(await api("/api/health/scheduled-tasks"), els);
   } catch (err) {
-    els.disk.textContent = `Last disk check: status unavailable (${err.message})`;
+    // Neutral, not red: an unreachable status check is not itself evidence of a dead task. A
+    // warning that is already showing stays (nothing here touches the banner); the next poll
+    // (and the 2-minute recheck) tries again.
+    els.disk.textContent = `Background task status unavailable: ${err.message}`;
     els.growth.textContent = "";
+    taskHealthNeedsRecheck = true;
   }
 }
 
 function initTaskHealth() {
   loadTaskHealth();
   setInterval(loadTaskHealth, TASK_HEALTH_POLL_MS);
+  setTimeout(() => {
+    if (taskHealthNeedsRecheck) loadTaskHealth();
+  }, TASK_HEALTH_RECHECK_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible"
+        && Date.now() - taskHealthLastLoadAt > TASK_HEALTH_VISIBLE_DEBOUNCE_MS) {
+      loadTaskHealth();
+    }
+  });
 }
 
 // --- Assistant (MCP) delete requests ------------------------------------------------------------
