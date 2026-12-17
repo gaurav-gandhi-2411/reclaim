@@ -62,9 +62,17 @@ opt-in, so the toast no longer also requires `[notifications] enabled` (the sepa
 space alert); the snooze and the toast's own debounce still apply. The Settings text states the
 known limits of the rule as shipped: steady growth of about 1.7 GB a day or more, or one big
 copy, triggers it and can keep it alerting; growth slower than that never triggers it (the 80%
-alert is the backstop); and a very noisy drive can alert on noise. If the volume-baseline change
-(#244) lands, it changes these limits (bursts every few days still alert, and a sustained leak
-goes quiet after about 10 days), and must update this text in the same PR.
+alert is the backstop); and a very noisy drive can alert on noise.
+
+Update (#244, the volume baseline): the volume rule now alerts only on growth in excess of the
+volume's usual daily rate (the median of its day-to-day rates over the previous 14 days, times
+the window length), so the Settings text states these limits instead (measured in
+`reports/growth_eval.md`): growth at the usual pace does not trigger it; one big copy or bursts
+every 3 to 7 days still do; a sustained leak alerts for about 10 days (10.3 days for a
+10 GiB/day leak) and then goes quiet; for about a week after a busy period a surge of up to the
+usual rate plus 5 GiB is hidden; with fewer than 6 daily intervals of history the floor alone
+applies, so a fresh install still alerts on steady growth of about 1.7 GB a day or more; and a
+very noisy drive can still alert on noise. The 80% notification remains the backstop.
 
 Revisit trigger: around early December 2026, with about 4 weeks of real snapshot history,
 measure precision, recall and the false-alarm rate against the logged events. Only then

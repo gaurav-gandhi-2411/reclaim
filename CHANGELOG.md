@@ -63,7 +63,10 @@ nothing is tagged or published yet.
   and an anomaly toast that is opt-in and off by default (a "Disk growth alert" toggle in
   Settings, `[growth] alert_enabled`; history collection stays on either way). Excluded
   projects appear only as one "Excluded projects" total. `[growth] enabled = false` stops
-  all growth IO.
+  all growth IO. The drive-level rule compares growth with the drive's own usual daily rate over
+  the last 14 days, so steady growth at the usual pace does not alert; a sustained leak goes
+  quiet after about 10 days, and the 80%-full alert is the backstop (#244, limits in Settings
+  and the ADR-0046 addendum).
 - A generated ADR index checked by a test (#210), ADR-0045 (#208).
 - Release prep: this changelog, a security policy, issue and PR templates, a release checklist.
 
