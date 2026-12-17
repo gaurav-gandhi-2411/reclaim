@@ -352,6 +352,11 @@ def test_reconcile_overwrites_a_task_whose_owner_path_no_longer_exists(tmp_path:
         _owner("").outcome,
         _owner("C:\\Jos?\\reclaim.exe").outcome,
         _owner("C:\\Jos\ufffd\\reclaim.exe").outcome,
+        # Not written by this code (always absolute and resolved): an env var or a relative path
+        # would "not exist" and make a present install look orphaned.
+        _owner("%LOCALAPPDATA%\\Programs\\Reclaim\\reclaim.exe").outcome,
+        _owner("reclaim.exe").outcome,
+        _owner("Reclaim\\reclaim.exe").outcome,
         SchtasksOutcome(0, json.dumps({"registered": True, "actions": True, "command": "x"})),
     ],
 )
@@ -369,8 +374,15 @@ def test_reconcile_fails_closed_when_the_owner_cannot_be_read(
 
 def test_owner_query_passes_the_task_name_out_of_band_and_forces_utf8() -> None:
     script = growth_schedule._OWNER_SCRIPT
-    assert "$env:RECLAIM_TASK_NAME" in script and "-ceq" in script
-    assert "UTF8Encoding" in script and "Alice" not in script
+    assert "$env:RECLAIM_TASK_NAME" in script and "Alice" not in script
+    assert "UTF8Encoding" in script
+    # Case-insensitive like Task Scheduler itself (`/create /f` replaces a case-variant name), and
+    # never -like/-match (wildcards/regex from a user name).
+    assert "$_.TaskName -eq $n" in script
+    assert not any(op in script for op in ("-ceq", "-like", "-match"))
+    # No progress record on stderr to corrupt the JSON; an empty root folder is not an error.
+    assert "$ProgressPreference = 'SilentlyContinue'" in script
+    assert "Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue" in script
 
 
 def test_reconcile_never_issues_a_delete(tmp_path: Path) -> None:
@@ -628,8 +640,24 @@ def test_uninstaller_removes_the_growth_task_with_the_name_the_app_registers() -
         re.MULTILINE | re.DOTALL,
     )
     assert helper is not None
-    assert "(Ord(S[I]) > 126)" in helper.group(0)
-    assert "(S[I] = '?')" in helper.group(0)
+    for clause in (
+        "Result := S <> '';",
+        "(Ord(S[I]) < 32)",
+        "(Ord(S[I]) > 126)",
+        "(S[I] = '?')",
+        "(S[I] = '\"')",
+        "(S[I] = '%')",
+        "Result := False;",
+    ):
+        assert clause in helper.group(0), clause
+    # XmlUnescape: &amp; LAST, or `&amp;lt;` (a literal "&lt;" in the path) would become "<".
+    unescape = re.search(
+        r"function XmlUnescape\(const S: String\): String;.*?^end;", text, re.MULTILINE | re.DOTALL
+    )
+    assert unescape is not None
+    u = unescape.group(0)
+    assert u.index("'&lt;', '<'") < u.index("'&amp;', '&'")
+    assert u.index("'&gt;', '>'") < u.index("'&amp;', '&'")
     # A snapshot that started after the uninstaller's kill is stopped before the delete.
     end_at = body.index("'/end /tn \"' + TaskName + '\"'")
     assert end_at < body.index("'/delete /tn \"' + TaskName + '\" /f'")

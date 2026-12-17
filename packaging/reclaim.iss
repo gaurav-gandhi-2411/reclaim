@@ -165,14 +165,16 @@ end;
 // True only for printable ASCII with no '?'. GetRegisteredTaskCommandPath reads schtasks text
 // through the console code page, so a non-ASCII owner path can come back garbled; a garbled path
 // then "does not exist" and would look like an orphan. The orphan-delete clause uses this to fail
-// closed: an owner path it cannot read faithfully is never treated as gone.
+// closed: an owner path it cannot read faithfully is never treated as gone. A quoted path or one
+// with an environment variable (%VAR%) is also refused: FileExists would not see the real file.
 function IsFaithfulAsciiPath(const S: String): Boolean;
 var
   I: Integer;
 begin
   Result := S <> '';
   for I := 1 to Length(S) do
-    if (Ord(S[I]) < 32) or (Ord(S[I]) > 126) or (S[I] = '?') then
+    if (Ord(S[I]) < 32) or (Ord(S[I]) > 126) or (S[I] = '?') or (S[I] = '"') or
+       (S[I] = '%') then
     begin
       Result := False;
       Exit;

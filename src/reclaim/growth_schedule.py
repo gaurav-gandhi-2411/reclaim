@@ -24,7 +24,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
@@ -301,13 +301,19 @@ class _Owner:
 # Typed owner lookup, same pattern as autoclean's QUERY_SCRIPT: UTF-8 stdout (schtasks text is
 # decoded with the OEM code page, which turns `José` into `JosΘ` and made a present install look
 # orphaned), the task name via the RECLAIM_TASK_NAME environment variable (never interpolated),
-# `-ceq` instead of -TaskName (wildcards). `actions` lets the caller refuse anything but exactly
-# one action.
+# `-eq` instead of -TaskName (wildcards); `-eq` because Task Scheduler names are case-insensitive
+# and `schtasks /create /f` would replace a task differing only in case, so a case-sensitive match
+# would call it "absent" and skip the owner check. `actions` lets the caller refuse anything but
+# exactly one action. Progress records are silenced (Windows PowerShell 5.1 can write a CLIXML
+# progress record to redirected stderr on the module's first import, which the runner appends to
+# the JSON), and an empty root folder is "absent", not an error.
 _OWNER_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
+    "$ProgressPreference = 'SilentlyContinue'; "
     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
     "$n = $env:RECLAIM_TASK_NAME; "
-    "$t = Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -ceq $n } "
+    "$t = Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue "
+    "| Where-Object { $_.TaskName -eq $n } "
     "| Select-Object -First 1; "
     "if (-not $t) { '{\"registered\":false}'; exit 0 }; "
     "$a = @($t.Actions); "
@@ -338,6 +344,11 @@ def _parse_owner(text: str) -> _Owner:
     path = command.strip().strip('"').removeprefix("\\\\?\\")
     if any(ch in path for ch in _UNREADABLE_CHARS):
         return _Owner("unknown", detail="the task's command path is not readable text")
+    # This code always registers an absolute, resolved path. Anything else (an environment
+    # variable like %LOCALAPPDATA%, a relative path) was written by something else, and its
+    # existence check would wrongly report a present install as gone: fail closed.
+    if "%" in path or not PureWindowsPath(path).is_absolute():
+        return _Owner("unknown", detail="the task's command is not a plain absolute path")
     return _Owner("registered", path)
 
 
