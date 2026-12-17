@@ -60,8 +60,10 @@ nothing is tagged or published yet.
 - **What changed on disk** (#233, ADR-0046): a read-only growth history (a bounded walk
   every 4 h into `data/growth.sqlite3`), a "What changed" panel in Advanced mode, a
   one-line weekly summary in Simple mode ("C: grew 6.2 GB this week, mostly Docker"),
-  and an anomaly toast. Excluded projects appear only as one "Excluded projects" total.
-  `[growth] enabled = false` stops all growth IO.
+  and an anomaly toast that is opt-in and off by default (a "Disk growth alert" toggle in
+  Settings, `[growth] alert_enabled`; history collection stays on either way). Excluded
+  projects appear only as one "Excluded projects" total. `[growth] enabled = false` stops
+  all growth IO.
 - A generated ADR index checked by a test (#210), ADR-0045 (#208).
 - Release prep: this changelog, a security policy, issue and PR templates, a release checklist.
 
@@ -90,6 +92,13 @@ nothing is tagged or published yet.
 
 ### Fixed
 
+- The 4-hourly disk-space task could be stopped by its 2-minute limit while taking the growth
+  snapshot. A due snapshot is never stored, so every run after that was stopped before the 80 %
+  low-disk check (on a real machine the command took 157 s with that machine's config, and the
+  observed task run ended 0x41306, terminated). Found on a pre-release build; no released
+  version took this snapshot. The check and
+  its toast now run first, and the task's time limit is 10 minutes. A test fails if the limit
+  ever drops below the snapshot budget plus 5 minutes.
 - Apply skips a file whose size or mtime changed since the scan and re-stats before every
   regenerable unlink (#122, ADR-0036); identity re-verification at mutation time (#45); a
   pre-flight check for live processes and hardlink-shared active installs (#36); an ownership
