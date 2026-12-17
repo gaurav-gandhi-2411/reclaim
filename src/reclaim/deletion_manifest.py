@@ -75,9 +75,6 @@ class DeletionManifest:
         max_total_bytes: int | None = None,
     ) -> None:
         # None = the module constant, read at call time (so a test can patch a small cap).
-        # Refuse (under pytest) a real-profile directory BEFORE anything is created: a test
-        # mistake must be loud, not an "incomplete manifest".
-        assert_not_real_profile_under_pytest(directory, operation="write the deletion manifest")
         self.directory = directory
         self.run_id = run_id
         self.max_entries = MAX_ENTRIES_PER_RUN if max_entries is None else max_entries
@@ -117,6 +114,11 @@ class DeletionManifest:
         self.incomplete = True
 
     def _open(self, started_at: float, trigger: str) -> None:
+        # Refuse (under pytest) a real-profile directory BEFORE anything is created: a test
+        # mistake must be loud, not an "incomplete manifest".
+        assert_not_real_profile_under_pytest(
+            self.directory, operation="write the deletion manifest"
+        )
         if self.name is None:
             self._fail(f"run id {self.run_id!r} is not a 12-hex id")
             return
