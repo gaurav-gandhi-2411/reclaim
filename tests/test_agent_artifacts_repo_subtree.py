@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -451,3 +452,98 @@ def test_an_unreadable_git_pointer_file_counts_as_excluded(
 
     assert aa._nested_git_excluded(world.env, repo / ".git") is True
     assert aa.repo_guard(world.safety)(repo) is True
+
+
+# --- review of #247: cache key, restored worktree path ----------------------------------------
+
+
+def _two_repos_clean_first(
+    root: Path, clean_name: str, holder_name: str, tmp_path: Path
+) -> tuple[_Counting, World, tuple[Path, Path], tuple[Path, Path]]:
+    clean = make_repo(root, clean_name)
+    holder = make_repo(root, holder_name)
+    assert not clean.samefile(holder)  # two different directories, one casefolded name
+    (holder / "vendor" / f"{_NAME}-copy").mkdir(parents=True)
+    wt_clean = add_worktree(clean, "a-wt", "fa")
+    wt_holder = add_worktree(holder, "b-wt", "fb")
+    run = _Counting()
+    world = make_world(tmp_path, exclusions=(_NAME,), run=run)
+    return run, world, (clean, wt_clean), (holder, wt_holder)
+
+
+def _assert_holder_not_served_the_clean_verdict(
+    run: _Counting, world: World, clean: tuple[Path, Path], holder: tuple[Path, Path]
+) -> None:
+    assert not aa.evaluate_worktree(world.env, clean[1], clean[0]).excluded
+    before = len(run.calls)
+    verdict = aa.evaluate_worktree(world.env, holder[1], holder[0])
+    assert verdict.excluded and not verdict.offered
+    assert run.calls[before:] == []  # no git at all, in the holder or anywhere
+
+
+def test_two_repos_with_one_casefolded_name_do_not_share_a_walk_verdict(tmp_path: Path) -> None:
+    """`straße` and `strasse` are different NTFS directories that casefold to one string."""
+    run, world, clean, holder = _two_repos_clean_first(tmp_path, "stra\u00dfe", "strasse", tmp_path)
+    _assert_holder_not_served_the_clean_verdict(run, world, clean, holder)
+
+
+def test_two_repos_differing_only_in_case_in_a_case_sensitive_dir_do_not_share_a_verdict(
+    tmp_path: Path,
+) -> None:
+    cs = tmp_path / "cs"
+    cs.mkdir()
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, a scratch dir inside tmp_path
+            ["fsutil", "file", "setCaseSensitiveInfo", str(cs), "enable"],  # noqa: S607
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        pytest.skip("fsutil is not available")
+    if done.returncode != 0:
+        pytest.skip("cannot make a case-sensitive directory here")
+    run, world, clean, holder = _two_repos_clean_first(cs, "Repo", "repo", tmp_path)
+    _assert_holder_not_served_the_clean_verdict(run, world, clean, holder)
+
+
+def _restored_with_backup(tmp_path: Path, wt_name: str) -> tuple[Path, Path]:
+    """A worktree vaulted by `after_vault_move` (no exclusions) and moved back by hand."""
+    repo = make_repo(tmp_path, "proj")
+    wt = add_worktree(repo, wt_name, "feat")
+    (wt / "inner").mkdir()
+    (wt / "work.txt").write_text("mine\n", encoding="utf-8")
+    vaulted = tmp_path / "vault" / "item"
+    vaulted.parent.mkdir()
+    wt.rename(vaulted)
+    plain = make_world(tmp_path, exclusions=())
+    assert aa.after_vault_move(wt, vaulted, repo_excluded=aa.repo_guard(plain.safety)) is None
+    vaulted.rename(wt)
+    return repo, wt
+
+
+@pytest.mark.parametrize("where", ["own-path", "inside"])
+def test_after_restore_runs_no_git_when_the_restored_worktree_is_now_excluded(
+    tmp_path: Path, where: str
+) -> None:
+    repo, wt = _restored_with_backup(tmp_path, f"{_NAME}-wt" if where == "own-path" else "wt")
+    if where == "inside":
+        (wt / "inner" / f"{_NAME}-sub").mkdir()
+    run = _Counting()
+    world = make_world(tmp_path, exclusions=(_NAME,), run=run)
+    assert not aa.repo_guard(world.safety)(repo)  # the repository itself is clean
+
+    note = aa.after_restore(wt, run, repo_excluded=aa.repo_guard(world.safety))
+
+    assert note is not None and "restored worktree" in note
+    assert run.calls == []
+    assert (wt / "work.txt").read_text(encoding="utf-8") == "mine\n"  # files still restored
+    assert (wt / aa.ADMIN_BACKUP_DIR / "meta.json").is_file()  # nothing consumed
+
+
+def test_after_restore_still_repairs_a_clean_worktree(tmp_path: Path) -> None:
+    _repo, wt = _restored_with_backup(tmp_path, "wt")
+    run = _Counting()
+    world = make_world(tmp_path, exclusions=(_NAME,), run=run)
+
+    assert aa.after_restore(wt, run, repo_excluded=aa.repo_guard(world.safety)) is None
+    assert any(c[0][2:4] == ("worktree", "repair") for c in run.calls)
