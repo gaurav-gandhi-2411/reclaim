@@ -306,6 +306,31 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
          - the `reclaim-notify` key is gone.
 
       F. Sign out, back to your account. Send me the ticks and anything that looked wrong. A screenshot of anything odd helps. I'll fill row 13 of the checklist.
+- 17 Dec checkpoint 29 (GG's decisions on `docs/STATUS-2026-12-17.md`; G3 re-confirmed, 1.4.0 ships with #247, growth alert stays opt-in, draft release only).
+  - **MERGE LOG:**
+    - #251, `docs/status-2026-12-17`, merge commit `594f813`, merged 2026-12-16T21:11:15Z. Main CI was green on `594f813` (task 0).
+    - Nothing else was merged to main this round. Every PR below fails a self-merge gate (delete path, uninstaller, size or stacked base) and is in the weekly release PR.
+  - **Open PRs (all drafts, all in weekly release PR #256 `release/2026-12-17`, head `4960cac`, for GG to merge):**
+    - #247 `d97ecea`: exclusions; third data-safety pass done.
+    - #255 `58b5bbf`: deletion manifest (task 4); two data-safety passes and a real-machine dry run.
+    - #246 `b675084`: S4 own pid.
+    - #253 `cd83080`: growth snapshot as its own task (task 2).
+    - #254 `a302d0f`: dead check visible (task 3), stacked on #253.
+    - #252 `b9698a5`: failed-job evidence (task 1).
+    - #244 `cfc77bc`: volume baseline, with its owed Settings text, ADR-0046 addendum and screenshots.
+  - **Task 2 root cause (VERIFIED):** on build 14, `check-disk-space` ran the growth snapshot first. It took 157.71 s with a snapshot due, against PT2M, so every due run was killed with `0x41306`. Of that, the walk was 119.99 s and opaque aggregates 26.7 s. The split check takes 0.84-0.91 s with a snapshot due (source, 3 runs).
+  - **Task 4:**
+    - The first data-safety pass found that recording changed deletion: a pre-1970 mtime stopped an item at 3 of 5 files (main deleted 5 of 5), and an unpaired-surrogate name crashed the run after deleting. Both were fixed as a class: recording cannot raise into a deleter.
+    - The second pass found deletion identical to main on 11 seeded trees, and raised a rotation race and a uv edge, both fixed.
+    - Real-machine dry run, main vs branch source: all 16 items reach the same decision. npm's live cache differed by 10 bytes, measured 2 min apart.
+  - **uv:** the 5 Nov prune printed "Cache is currently in-use"; it was recorded `failed`, so the logon retry never ran. #255 fixes the classification. The 51.6 GB is live cache that only `uv cache clean` frees (an owner decision).
+  - **Task 8:** the disk-guard patch is on `~/.claude` branch `feat/disk-guard-attribution`, draft claude-config PR #89 (owner merge).
+  - **Task 9:** deleted the stray `C:\c\...\C--Users-gaura-ml-projects-fr-en-transformer` folder only: 57 files, 203,847,091 bytes. The real project is untouched.
+  - **Task 10:**
+    - D: freed 7,575,728,128 bytes; kept installers `e14a42e`, `519a9c9`, `e53c40b`.
+    - Removed 7 finished `ReclaimJob-*` tasks and 32 merged local branches.
+  - **Incident (low):** a commit `260a494` appeared in `reclaim-wt-work` with #253's first commit message (`317f80c`) but containing only the #247 executor's three staged files. The executor reset it 21 s later and recommitted them as `d97ecea`; both trees are identical. `260a494` was never pushed. Its author is unknown: the reflog shows nothing else, and no other Reclaim session was listed. BELIEVED to be a reused message (`-C`/`-c`), not proven.
+  - **Next:** GG merges the release PR. Then build 15 from main, rows 1-9b, install in place (build 14's installer copied to `installers\e14a42e\` first), the post-install checks and the first snapshot (that date starts the 4-week clock), rows 10-12, then the draft 1.4.0 release.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
