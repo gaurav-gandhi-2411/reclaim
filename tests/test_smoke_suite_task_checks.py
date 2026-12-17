@@ -21,9 +21,12 @@ def _function_body() -> str:
     return _PS1[start:end]
 
 
-def test_task_is_matched_by_exact_case_sensitive_name_never_a_wildcard() -> None:
+def test_task_is_matched_by_exact_case_insensitive_name_never_a_wildcard() -> None:
     body = _function_body()
-    assert "Where-Object { $_.TaskName -ceq $TaskName }" in body
+    # -eq: case-insensitive like Task Scheduler (a case-only username difference must still match),
+    # and not a wildcard match.
+    assert "Where-Object { $_.TaskName -eq $TaskName }" in body
+    assert "-ceq" not in body
     assert "-TaskName" not in body  # Get-ScheduledTask -TaskName treats [ * ? as wildcards
     assert "-like" not in body and "-match" not in body
 
@@ -55,6 +58,34 @@ def test_never_run_is_strict_by_default_and_only_blocked_with_the_flag() -> None
     assert block.index("-Result 'BLOCKED'") < block.index("-Result 'FAIL'")
     assert re.search(r"\[switch\]\$AllowFreshInstall\b", _PS1)
     assert "[switch]$AllowFreshInstall = $true" not in _PS1  # default strict
+
+
+def test_branch_order_is_disabled_then_running_then_never_run_then_result_then_age() -> None:
+    """The order IS the semantics: Disabled must fail before the Running pass-through, Running
+    must be seen before a non-zero result (0x41301 is not zero), the result before the age."""
+    body = _function_body()
+    marks = [
+        "if (-not $task)",
+        "$task.State -eq 'Disabled'",
+        "$task.State -eq 'Running'",
+        "LastRunTime.Year -lt 2000",
+        "[uint32]$info.LastTaskResult -ne 0",
+        "$age -gt $limit",
+    ]
+    positions = [body.index(mark) for mark in marks]
+    assert positions == sorted(positions), dict(zip(marks, positions, strict=True))
+
+
+def test_a_disabled_task_fails() -> None:
+    body = _function_body()
+    block = body[body.index("$task.State -eq 'Disabled'") :].split("return")[0]
+    assert "-Result 'FAIL'" in block
+
+
+def test_age_comparison_direction_is_older_than_the_limit_fails() -> None:
+    body = _function_body()
+    assert "$age = (Get-Date) - $info.LastRunTime" in body  # age = now - last run, never reversed
+    assert "-lt $limit" not in body and "-ge $limit" not in body
 
 
 def test_the_checks_are_read_only() -> None:

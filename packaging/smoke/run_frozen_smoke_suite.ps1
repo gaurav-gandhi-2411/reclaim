@@ -414,11 +414,11 @@ if (-not (Test-Path $regPath)) {
 # /run, nothing is started or changed) and run BEFORE check 5, which starts the disk task by
 # hand and would otherwise overwrite the natural LastRunTime/LastTaskResult they judge.
 #
-# Each FAILS when the task is missing, its LastTaskResult is not 0, or its LastRunTime is older
+# Each FAILS when the task is missing or Disabled, its LastTaskResult is not 0, or its LastRunTime is older
 # than its repeat interval (4 h, packaging/reclaim.iss and growth_schedule._REPEAT_INTERVAL) plus
 # a slack (-TaskSlackMinutes, default 30: StartWhenAvailable catches a missed run up within
-# minutes of a wake, and the snapshot itself runs ~150 s). Exact, case-sensitive name match, the
-# way the app's own query does it (autoclean_schedule.QUERY_SCRIPT): `-TaskName` would treat
+# minutes of a wake, and the snapshot itself runs ~150 s). Exact name match (-eq: case-insensitive,
+# as Task Scheduler is, but not a wildcard, like autoclean_schedule.QUERY_SCRIPT): `-TaskName` would treat
 # `[`/`*`/`?` in a username as wildcards. A task that is Running right now is BLOCKED (re-run the
 # suite), never a pass. A task that has never run (LastTaskResult 0x41303) FAILS by default; pass
 # -AllowFreshInstall for a run straight after installing, where it is reported BLOCKED (visible,
@@ -433,7 +433,7 @@ function Test-BackgroundTaskRan {
     $name = "Scheduled task '$TaskName' ran on schedule"
     try {
         $task = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop |
-            Where-Object { $_.TaskName -ceq $TaskName } | Select-Object -First 1
+            Where-Object { $_.TaskName -eq $TaskName } | Select-Object -First 1
         if (-not $task) {
             Add-Result -Id $Id -Name $name -Result 'FAIL' `
                 -Detail "Task '$TaskName' is not registered (the installer should have created it)."
@@ -441,6 +441,11 @@ function Test-BackgroundTaskRan {
         }
         $info = Get-ScheduledTaskInfo -InputObject $task -ErrorAction Stop
         $code = '0x{0:X}' -f [uint32]$info.LastTaskResult
+        if ($task.State -eq 'Disabled') {
+            Add-Result -Id $Id -Name $name -Result 'FAIL' `
+                -Detail "Task is disabled in Task Scheduler, so it never runs (LastTaskResult $code)."
+            return
+        }
         if ($task.State -eq 'Running') {
             Add-Result -Id $Id -Name $name -Result 'BLOCKED' `
                 -Detail "Task is running right now (LastTaskResult $code); re-run the suite when it has finished."
