@@ -24,15 +24,19 @@ The job keeps its own watchdog instead:
 - failure evidence: any end other than `done` copies the job's files, every --evidence path
   (files or trees, links never followed, 256 MB cap) and a 200-line tail of each log into a fresh
   FAILED_ROOT\\NAME\\ (never overwritten, never deleted by this script), then shows a toast. An
-  abort copies the evidence before its cleanup runs. Declare a build's own logs as --evidence:
-  build 15's Nuitka logs lived in a scratch clone that was deleted, so its cause was lost.
+  abort copies the evidence before its cleanup runs, and skips the cleanup (leaving the partial
+  output in place) unless every evidence path was kept in full. Declare a build's own logs as
+  --evidence: build 15's Nuitka logs lived in a scratch clone that was deleted, so its cause
+  was lost.
 
 Usage (venv python; see packaging/DETACHED_JOBS.md):
   detached_job.py launch --name NAME --expect-file PATH|--expect-line TEXT [options] -- COMMAND...
   detached_job.py status NAME   # exit 0 done, 1 failed/aborted/suspect/orphaned (recorded),
-                                # 2 waiting/running, 3 stale, 4 orphaned (proved just now)
+                                # 2 waiting/running, 3 stale, 4 orphaned (proved and recorded
+                                # by this very call, with its failure dir and toast)
   detached_job.py forget NAME   # deletes a finished or proved-orphaned job's scheduled task (not
                                 # its logs); an orphan is first recorded as state=orphaned
+  (`launch` also records any other job it can prove orphaned before it starts.)
 Each job writes to JOBS_ROOT\\NAME\\: spec.json, status.json (state + heartbeat), runner.log
 (gate, samples, abort, END line), output.log (the command's stdout and stderr).
 """
@@ -67,6 +71,10 @@ CLEANUP_ROOT = Path(r"D:\reclaim-build")
 FAILED_ROOT = Path(r"D:\reclaim-build\failed")
 TAIL_LINES = 200
 EVIDENCE_CAP_BYTES = 256 * 2**20  # per failed job: logs, not a whole build tree
+# The byte cap alone does not bound the walk (a tree of millions of empty files costs nothing in
+# bytes), and finish() must not block on one, so entries visited and notes kept are capped too.
+MAX_EVIDENCE_ENTRIES = 100_000
+MAX_EVIDENCE_NOTES = 1_000
 TASK_PREFIX = "ReclaimJob-"
 TERMINAL = ("done", "failed", "aborted", "gave_up", "error", "suspect", "orphaned")
 ABORT_RAM_MIN_GB = 0.5  # below this the abort would fire only after the machine is starved
@@ -414,6 +422,9 @@ def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str
         for f in spec.get("evidence", [])
         if not Path(f).is_absolute()
     )
+    for f in spec.get("evidence", []):
+        if Path(f).is_absolute():
+            errs.extend(evidence_path_problems(Path(f), jobs_root))
     kind = spec.get("kind", "build")
     if not isinstance(kind, str) or kind not in START_RAM_FLOOR_GB:  # a list/dict is unhashable
         errs.append(f"kind must be one of {sorted(START_RAM_FLOOR_GB)}, got {kind!r}")
@@ -455,6 +466,16 @@ def cleanup_dir_problems(d: Path, jobs_root: Path, cleanup_root: Path) -> list[s
             return [f"cleanup dir {d} may not contain or be inside {kept}"]
     if d.exists() and d.lstat().st_file_attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
         return [f"cleanup dir {d} is a junction/symlink"]
+    return []
+
+
+def evidence_path_problems(p: Path, jobs_root: Path) -> list[str]:
+    """An evidence path may not be, contain or sit inside the jobs dir or the failure dir: the
+    copy would walk the failure dir it is writing into (and keep every job's logs as evidence)."""
+    real = _real(p)
+    for kept in (jobs_root, FAILED_ROOT):
+        if _real(kept).is_relative_to(real) or real.is_relative_to(_real(kept)):
+            return [f"evidence path {p} may not contain or be inside {kept}"]
     return []
 
 
@@ -500,42 +521,100 @@ def new_failure_dir(root: Path, name: str) -> Path:
     raise OSError(f"no free failure dir for {name} under {root}")
 
 
-def _copy_entry(src: Path, target: Path, budget: int, notes: list[str]) -> int:
-    """Copy src (file or tree) to target without following links; returns the budget left."""
+class _EvidenceCopy:
+    """State of one copy_evidence run: the byte budget left, entries visited, the notes, and
+    whether every declared path was kept in full."""
+
+    def __init__(self, cap: int) -> None:
+        self.budget = cap
+        self.visited = 0
+        self.notes: list[str] = []
+        self.dropped = 0
+        self.complete = True
+        self.stopped = False
+
+    def note(self, msg: str, *, incomplete: bool = False) -> None:
+        """Record a note; a note that says something was not kept also makes the copy incomplete.
+        Notes past MAX_EVIDENCE_NOTES are counted, not stored (a huge tree must not make a huge
+        MANIFEST)."""
+        if incomplete:
+            self.complete = False
+        if len(self.notes) < MAX_EVIDENCE_NOTES:
+            self.notes.append(msg)
+        else:
+            self.dropped += 1
+
+    def stop(self, why: str) -> None:
+        """End the walk with ONE summary note (never dropped), not one note per skipped file."""
+        if not self.stopped:
+            self.stopped = True
+            self.complete = False
+            self.notes.append(f"STOPPED: {why}; the rest of the evidence was not visited")
+
+
+def _copy_entry(src: Path, target: Path, c: _EvidenceCopy) -> None:
+    """Copy src (file or tree) to target without following links, within c's budget."""
+    if c.stopped:
+        return
+    if c.visited >= MAX_EVIDENCE_ENTRIES:
+        c.stop(f"{MAX_EVIDENCE_ENTRIES} entries visited")
+        return
+    if c.budget <= 0:
+        c.stop("byte budget spent")
+        return
+    c.visited += 1
     st = src.lstat()
     if st.st_file_attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
-        notes.append(f"SKIPPED {src}: a junction/symlink, not followed")
-        return budget
+        c.note(f"SKIPPED {src}: a junction/symlink, not followed", incomplete=True)
+        return
     if src.is_dir():
         target.mkdir(exist_ok=True)
         for child in sorted(src.iterdir()):
+            if c.stopped:
+                break
             try:
-                budget = _copy_entry(child, target / child.name, budget, notes)
-            except OSError as e:
-                notes.append(f"NOT COPIED {child}: {e}")
-        return budget
-    if st.st_size > budget:
-        notes.append(f"SKIPPED {src}: {st.st_size} bytes, over the {budget} bytes left of the cap")
-        return budget
+                _copy_entry(child, target / child.name, c)
+            except Exception as e:  # one bad entry (disk full, a lone surrogate) must not end it
+                c.note(f"NOT COPIED {child}: {type(e).__name__}: {e}", incomplete=True)
+        return
+    if st.st_size > c.budget:
+        msg = f"SKIPPED {src}: {st.st_size} bytes, over the {c.budget} bytes left of the cap"
+        c.note(msg, incomplete=True)
+        return
     shutil.copy2(src, target, follow_symlinks=False)
-    notes.append(f"kept {src} ({st.st_size} bytes)")
-    return budget - st.st_size
+    c.note(f"kept {src} ({st.st_size} bytes)")
+    c.budget -= st.st_size
 
 
-def copy_evidence(paths: list[str], dest: Path, cap: int = EVIDENCE_CAP_BYTES) -> list[str]:
-    """Copy each declared evidence path into dest\\evidence\\<i>-<name>; notes say what was kept,
-    skipped (a link, over the cap) or missing. Never raises for one bad path."""
-    notes: list[str] = []
-    budget = cap
-    root = dest / "evidence"
-    root.mkdir(exist_ok=True)
-    for i, raw in enumerate(paths):
-        src = Path(raw)
-        try:
-            budget = _copy_entry(src, root / f"{i}-{src.name or 'root'}", budget, notes)
-        except OSError as e:
-            notes.append(f"NOT COPIED {src}: {e}")
-    return notes
+def copy_evidence(
+    paths: list[str], dest: Path, cap: int = EVIDENCE_CAP_BYTES
+) -> tuple[list[str], bool]:
+    """Copy each declared evidence path into dest\\evidence\\<i>-<name>. Returns (notes, complete):
+    complete is True only when EVERY declared path was kept in full, so a caller that is about to
+    delete the originals can tell. A path that does not exist has nothing to keep and does not
+    make it incomplete; anything skipped (a link, over the cap, a copy error, a walk stopped by
+    the byte budget or the entry cap) does. Never raises for one bad path."""
+    c = _EvidenceCopy(cap)
+    try:
+        root = dest / "evidence"
+        root.mkdir(exist_ok=True)
+        for i, raw in enumerate(paths):
+            if c.stopped:
+                break
+            src = Path(raw)
+            try:
+                _copy_entry(src, root / f"{i}-{src.name or 'root'}", c)
+            except FileNotFoundError:
+                c.note(f"NOT COPIED {src}: it does not exist")
+            except Exception as e:
+                c.note(f"NOT COPIED {src}: {type(e).__name__}: {e}", incomplete=True)
+    except Exception as e:  # no evidence dir at all: nothing was kept
+        c.note(f"NOT COPIED any evidence: {type(e).__name__}: {e}", incomplete=True)
+    if c.dropped:
+        c.notes.append(f"{c.dropped} further notes not listed")
+    if not c.complete:
+        c.notes.append("INCOMPLETE: not every evidence path was kept in full")
+    return c.notes, c.complete
 
 
 def _declared_evidence(spec: object) -> list[str]:
@@ -551,16 +630,26 @@ def _write_tails(job_dir: Path, evidence: list[str], dest: Path) -> list[str]:
     interleaved) and of every evidence path declared as a file."""
     notes: list[str] = []
     parts: list[str] = []
-    for p in (job_dir / "output.log", *(Path(e) for e in evidence)):
+    # (original, its kept copy): an abort's cleanup may have deleted the original by now.
+    sources: list[tuple[Path, Path | None]] = [(job_dir / "output.log", None)]
+    for i, e in enumerate(evidence):  # the same index copy_evidence names the copy by
+        sources.append((Path(e), dest / "evidence" / f"{i}-{Path(e).name or 'root'}"))
+    for p, copy in sources:
+        src = p
         try:
             if not p.is_file():
-                continue
-            lines = tail_lines(p)
+                if copy is None or not copy.is_file():
+                    continue
+                src = copy
+            lines = tail_lines(src)
         except OSError as e:
             notes.append(f"no tail of {p}: {e}")
             continue
-        parts.append(f"=== last {len(lines)} lines of {p} ===\n" + "\n".join(lines) + "\n")
-    (dest / f"tail-{TAIL_LINES}.txt").write_text("\n".join(parts), encoding="utf-8")
+        what = f"{p} (the kept copy; the original is gone)" if src is not p else str(p)
+        parts.append(f"=== last {len(lines)} lines of {what} ===\n" + "\n".join(lines) + "\n")
+    (dest / f"tail-{TAIL_LINES}.txt").write_text(
+        "\n".join(parts), encoding="utf-8", errors="backslashreplace"
+    )
     return notes
 
 
@@ -604,44 +693,60 @@ def notify(title: str, body: str) -> str:
     return "ok"
 
 
+def _attempt(notes: list[str], what: str, fn: Any, *args: Any) -> Any:
+    """fn(*args), or None after a note naming the failure: one best-effort step of keep_failure
+    must not stop the others."""
+    try:
+        return fn(*args)
+    except Exception as e:
+        notes.append(f"KEEPING FAILED ({what}): {type(e).__name__}: {e}")
+        return None
+
+
 def keep_failure(
     job_dir: Path,
     spec: object,
     state: str,
     reason: str,
     dest: Path | None = None,
-    evidence_done: bool = False,
+    evidence_notes: list[str] | None = None,
 ) -> tuple[Path | None, list[str]]:
     """Copy a non-done job's files, its declared evidence and the log tails into a fresh dir under
     FAILED_ROOT, write MANIFEST.txt, then toast. Returns (that dir or None, notes). Never raises:
-    whatever cannot be kept is named in the notes and the toast still goes out."""
+    every step is best effort, whatever cannot be kept is named in the notes and the toast still
+    goes out. evidence_notes is the result of an earlier copy_evidence into dest (an abort copies
+    before its cleanup); None means copy the evidence now."""
     notes: list[str] = []
     evidence = _declared_evidence(spec)
-    try:
-        if dest is None:
-            dest = new_failure_dir(FAILED_ROOT, job_dir.name)
-        if not evidence_done:
-            notes += copy_evidence(evidence, dest)
+    if dest is None:
+        dest = _attempt(notes, "failure dir", new_failure_dir, FAILED_ROOT, job_dir.name)
+    if dest is not None:
+        # The job's own files first: they are the cheapest and the most useful, and the evidence
+        # walk below may be long or fail.
         for name in _JOB_FILES:
-            src = job_dir / name
-            if src.is_file():
-                shutil.copy2(src, dest / name, follow_symlinks=False)
-                notes.append(f"kept {src}")
-        notes += _write_tails(job_dir, evidence, dest)
-    except Exception as e:  # keep going: the toast and the notes still say what happened
-        notes.append(f"KEEPING FAILED: {type(e).__name__}: {e}")
+            if not _attempt(notes, name, (job_dir / name).is_file):
+                continue
+            if _attempt(notes, name, shutil.copy2, job_dir / name, dest / name) is not None:
+                notes.append(f"kept {job_dir / name}")
+        if evidence_notes is None:
+            result = _attempt(notes, "evidence", copy_evidence, evidence, dest)
+            evidence_notes = result[0] if result else []
+        notes += evidence_notes
+        notes += _attempt(notes, "tails", _write_tails, job_dir, evidence, dest) or []
     where = str(dest) if dest is not None else str(job_dir)
     short = f" ({reason[:160]})" if reason else ""
     body = f"{job_dir.name}: {state}{short}. Logs: {where}"
-    toast = notify("Reclaim background job failed", body)
-    notes.append(f"toast: {toast}")
+    toast = _attempt(notes, "toast", notify, "Reclaim background job failed", body)
+    notes.append(f"toast: {toast if toast is not None else 'not sent'}")
     if dest is not None:
-        with contextlib.suppress(OSError):
-            (dest / "MANIFEST.txt").write_text(
-                f"job {job_dir.name} ended {state}: {reason or '-'}\n"
-                f"kept {_now().isoformat()} from {job_dir}\n\n" + "\n".join(notes) + "\n",
-                encoding="utf-8",
-            )
+        text = (
+            f"job {job_dir.name} ended {state}: {reason or '-'}\n"
+            f"kept {_now().isoformat()} from {job_dir}\n\n" + "\n".join(notes) + "\n"
+        )
+        # backslashreplace: a lone surrogate in a path must not lose the MANIFEST.
+        _attempt(
+            notes, "MANIFEST", (dest / "MANIFEST.txt").write_text, text, "utf-8", "backslashreplace"
+        )
     return dest, notes
 
 
@@ -654,27 +759,35 @@ class Runner:
         self.cleanup_root = cleanup_root
         self.spec: dict[str, Any] = {}
         self.status: dict[str, Any] = {"name": job_dir.name, "state": "starting"}
-        self.kept: Path | None = None  # the failure dir, once the evidence is copied there
+        self.kept: Path | None = None  # the failure dir, once one was made for the evidence
+        self.evidence_notes: list[str] | None = None  # set once copy_evidence ran to the end
+        self.evidence_complete = False
 
-    def keep_evidence(self) -> None:
-        """Copy the declared evidence now, before an abort's cleanup can remove any of it."""
-        if self.kept is not None:
-            return
+    def keep_evidence(self) -> bool:
+        """Copy the declared evidence now, before an abort's cleanup can remove any of it. True
+        only when EVERY declared path was kept in full; the caller must not delete otherwise."""
+        if self.evidence_notes is not None:  # already copied
+            return self.evidence_complete
         try:
-            self.kept = new_failure_dir(FAILED_ROOT, self.dir.name)
-            notes = copy_evidence(_declared_evidence(self.spec), self.kept)
-        except Exception as e:  # finish() retries the copy into a dir of its own
+            if self.kept is None:
+                self.kept = new_failure_dir(FAILED_ROOT, self.dir.name)
+            notes, complete = copy_evidence(_declared_evidence(self.spec), self.kept)
+        except Exception as e:  # finish() retries the copy into the same dir, if there is one
             self.log(f"WARNING: evidence not kept before cleanup: {type(e).__name__}: {e}")
-            self.kept = None
-            return
-        self.log(f"evidence kept in {self.kept}: {len(notes)} entries")
-        with contextlib.suppress(OSError):
-            (self.kept / "evidence-notes.txt").write_text("\n".join(notes) + "\n", "utf-8")
+            return False
+        self.evidence_notes, self.evidence_complete = notes, complete
+        self.log(f"evidence kept in {self.kept}: {len(notes)} notes, complete={complete}")
+        with contextlib.suppress(Exception):
+            (self.kept / "evidence-notes.txt").write_text(
+                "\n".join(notes) + "\n", "utf-8", "backslashreplace"
+            )
+        return complete
 
     def log(self, msg: str) -> None:
+        # backslashreplace: a lone surrogate in a path must not turn a log line into a crash.
         with (
             contextlib.suppress(OSError),
-            (self.dir / "runner.log").open("a", encoding="utf-8") as f,
+            (self.dir / "runner.log").open("a", encoding="utf-8", errors="backslashreplace") as f,
         ):
             f.write(f"{_now().isoformat()} {msg}\n")
 
@@ -773,14 +886,18 @@ class Runner:
         if not reason:
             state, why = self._judge(rc, started, artifacts_before)
             return self.finish(state, rc, why)
-        self.keep_evidence()  # before the cleanup below can delete partial output it points at
-        if dead:
+        kept = self.keep_evidence()  # before the cleanup below can delete partial output it names
+        if not dead:
+            self.log("cleanup SKIPPED: the job is not confirmed dead, so its output may change")
+        elif not kept and s["cleanup"]:
+            # Deleting files that were not (fully) copied would lose them; leaving them is safe.
+            self.log("cleanup SKIPPED: the declared evidence was not kept in full")
+            reason += "; cleanup skipped: evidence not kept in full, partial output left in place"
+        else:
             try:
                 self.cleanup({k: set(v) for k, v in before.items()})
             except Exception as e:  # still an abort: say so, with what failed
                 self.log(f"cleanup FAILED: {type(e).__name__}: {e}")
-        else:
-            self.log("cleanup SKIPPED: the job is not confirmed dead, so its output may change")
         return self.finish("aborted", None, reason)
 
     def _judge(
@@ -860,15 +977,23 @@ class Runner:
                 self.log(f"removed {p}" if not p.exists() else f"COULD NOT remove {p}")
 
     def finish(self, state: str, rc: int | None, reason: str) -> int:
+        """Record the end state once. A second call (run() re-finishing after an error escaped
+        the first) changes nothing: no overwritten state, no second failure dir or toast."""
+        recorded = self.status.get("state")
+        if recorded in TERMINAL:
+            return 0 if recorded == "done" else 1
         self.save(state=state, rc=rc, reason=reason, ended=_now().isoformat())
         self.log(f"END state={state} rc={rc} reason={reason or '-'}")
         if state != "done":
-            # After the END line, so the kept runner.log and status.json are the final ones.
-            dest, notes = keep_failure(
-                self.dir, self.spec, state, reason, self.kept, self.kept is not None
-            )
-            bad = [n for n in notes if not n.startswith(("kept ", "toast: ok"))]
-            self.log(f"failure kept in {dest}; {len(notes)} notes; problems: {bad or 'none'}")
+            try:
+                # After the END line, so the kept runner.log and status.json are the final ones.
+                dest, notes = keep_failure(
+                    self.dir, self.spec, state, reason, self.kept, self.evidence_notes
+                )
+                bad = [n for n in notes if not n.startswith(("kept ", "toast: ok"))]
+                self.log(f"failure kept in {dest}; {len(notes)} notes; problems: {bad or 'none'}")
+            except Exception as e:  # keep_failure never raises; the end state is recorded anyway
+                self.log(f"WARNING: failure not kept: {type(e).__name__}: {e}")
         return 0 if state == "done" else 1
 
 
@@ -881,8 +1006,13 @@ def _fmt(free: dict[str, float]) -> str:
 _ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}
 
 
+# Characters XML 1.0 allows; anything else (a control char, a lone surrogate from a bad path)
+# makes the toast's XML unloadable or its UTF-8 encoding raise, so it is replaced first.
+_XML_INVALID = re.compile("[^\\t\\n\\r\\x20-\\ud7ff\\ue000-\\ufffd\\U00010000-\\U0010ffff]")
+
+
 def _x(value: str) -> str:
-    return "".join(_ESC.get(c, c) for c in value)
+    return "".join(_ESC.get(c, c) for c in _XML_INVALID.sub("?", value))
 
 
 def task_xml(name: str, python: str, script: str, job_dir: Path, limit_hours: int) -> str:
@@ -985,6 +1115,7 @@ def launch(a: argparse.Namespace) -> int:
     if job_dir.exists():
         _say(f"error: {job_dir} exists; pick a new --name", err=True)
         return 2
+    sweep_orphans()  # a dead job's failure is recorded by whichever command runs next
     job_dir.mkdir(parents=True)
     (job_dir / "spec.json").write_text(json.dumps(spec, indent=1), encoding="utf-8")
     # The base interpreter's pythonw.exe, not the venv's: the venv launcher starts a console
@@ -1029,9 +1160,17 @@ def status(a: argparse.Namespace) -> int:
     live_orphan = False
     if st["state"] not in TERMINAL and age > stale_after_s(a.name):
         st["state"] = "stale"  # the runner stopped sampling: killed, logged off, rebooted
-        live_orphan, facts = orphan_verdict(a.name, json.loads(path.read_text(encoding="utf-8")))
-        if live_orphan:  # the stored state is untouched; only forget records it
-            st["state"], st["orphan_proof"] = "orphaned", facts
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        live_orphan, facts = orphan_verdict(a.name, stored)
+        if live_orphan:
+            # Proved dead: record it now (state first, then the kept logs and the toast), so the
+            # failure is noticed by whoever looks first, not only by `forget`. The next status
+            # sees a terminal state and records nothing more.
+            if record_orphan(a.name, stored, facts):
+                st["state"], st["orphan_proof"] = "orphaned", facts
+            else:
+                live_orphan = False
+                st["orphan_unproven"] = f"proved ({facts}) but could not be recorded"
         else:
             st["orphan_unproven"] = facts
     _say(json.dumps(st, indent=1))
@@ -1177,8 +1316,32 @@ def record_orphan(name: str, st: dict[str, Any], facts: str) -> bool:
     with contextlib.suppress(OSError, ValueError):
         spec = json.loads((job_dir / "spec.json").read_text(encoding="utf-8"))
     dest, notes = keep_failure(job_dir, spec, "orphaned", facts)
-    _say(f"failure kept in {dest} ({len(notes)} notes; {notes[-1]})")
+    # stderr: `status` prints its JSON on stdout and calls this too.
+    _say(f"failure kept in {dest} ({len(notes)} notes; {notes[-1]})", err=True)
     return True
+
+
+def sweep_orphans() -> None:
+    """Record every job under JOBS_ROOT that is PROVED orphaned (the same proof as `status`), so
+    the next `launch` notices a job that died without its runner. Cheap for the usual case: a
+    terminal or fresh-heartbeat job is skipped before any process or task query. Never raises:
+    a launch must not fail because an old job dir is unreadable."""
+    try:
+        dirs = sorted(d for d in JOBS_ROOT.iterdir() if d.is_dir())
+    except OSError:
+        return
+    for d in dirs:
+        try:
+            st = json.loads((d / "status.json").read_text(encoding="utf-8"))
+            if not isinstance(st, dict) or st.get("state") in TERMINAL:
+                continue
+            orphaned, facts = orphan_verdict(d.name, st)
+            if orphaned and record_orphan(d.name, st, facts):
+                _say(f"recorded job {d.name} as orphaned: {facts}", err=True)
+        except FileNotFoundError:  # no status.json: never started, nothing to record
+            continue
+        except Exception as e:  # unreadable status or spec: leave it for `status`
+            _say(f"note: not checked for orphaning: {d.name}: {type(e).__name__}", err=True)
 
 
 def forget(a: argparse.Namespace) -> int:

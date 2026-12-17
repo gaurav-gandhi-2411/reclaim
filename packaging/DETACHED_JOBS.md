@@ -24,7 +24,7 @@ with `forget`.
 | start gate | free RAM >= 8 GB (`--start-ram-gb`; refused below the floor of the job's `--kind`: 8 for `build`, the default, 3 for `soak`) and every disk floor met, 3 samples in a row, `--gate-seconds` 20 apart | waits; gives up after `--wait-max-min` (600, must be under the time limit) with state `gave_up` |
 | disk floors | `--disk C:=20 --disk D:=50` (repeatable) | crossing one while running aborts; an unreadable drive counts as crossed |
 | RAM while running | free RAM < `--abort-ram-gb` (2; at least 0.5) for 2 samples in a row, `--sample-seconds` 15 apart | aborts |
-| time limit | `--limit-hours` (12) | Task Scheduler ends the task: the runner dies and the Job Object ends the command, but there is no cleanup and no `END` line, so `status` shows it as stale |
+| time limit | `--limit-hours` (12) | Task Scheduler ends the task: the runner dies and the Job Object ends the command, but there is no cleanup and no `END` line, so `status` shows it as stale, then records it as orphaned once proved |
 
 Both periods are capped at 60 s: a longer one would leave the job unwatched between samples. The
 launcher and the runner run the same validation, so a hand-edited `spec.json` cannot lower a
@@ -60,7 +60,8 @@ in each `--cleanup` dir are deleted:
 
 The job never starts without its Job Object. If the runner dies (the time limit, logoff, a
 reboot), the Job Object ends the command with it; there is then no cleanup and no `END` line,
-and `status` reports the job as stale. A task re-run on the same job dir is refused.
+and `status` reports the job as stale (and records it as orphaned once that is proved, see
+"Orphaned jobs"). A task re-run on the same job dir is refused.
 
 **Limits** (data-safety pass 3; the job runs as you, so these guard against mistakes, not a
 hostile command):
@@ -104,26 +105,43 @@ scratch clone under `%TEMP%\claude`, deleted by the session 11 minutes later, so
 lost, and nobody was told the build had failed.
 
 Now every end other than `done` (`failed`, `aborted`, `gave_up`, `error`, `suspect`, and an
-`orphaned` job when `status`/`forget` records it) does this:
+`orphaned` job when `status`, `forget` or the next `launch` proves and records it, see
+"Orphaned jobs") does this. Every step is best effort and in its own `try`: one that fails is
+named in the notes and the next still runs, and the end state is recorded once (a second
+finish, or a later `status`/`forget` on a recorded job, makes no second dir and no second toast).
 
 1. It makes a fresh `D:\reclaim-build\failed\<name>\`, or `<name>-2`, ... if an earlier failure
    under that name is still there. A kept failure is never overwritten.
-2. It copies every `--evidence PATH` (repeatable, absolute; a file or a tree) into
+2. It copies `spec.json`, `status.json`, `runner.log` and `output.log` first. These are copies:
+   the job dir keeps its own files, so `status` still works.
+3. It copies every `--evidence PATH` (repeatable, absolute; a file or a tree) into
    `evidence\<i>-<name>`. Junctions and symlinks are never followed. The copy stops at
-   256 MB per job, and anything skipped is named in the notes.
-3. It copies `spec.json`, `status.json`, `runner.log` and `output.log`. These are copies: the
-   job dir keeps its own files, so `status` still works.
+   256 MB per job; once that budget is spent, or 100,000 entries have been visited, the walk
+   ends with ONE `STOPPED` note (not one note per file) and the rest is not visited. An
+   evidence path that is, contains or sits inside `D:\reclaim-build\jobs` or `...\failed` is
+   refused at launch and by the runner (it would copy the failure dir into itself).
 4. It writes `tail-200.txt`, the last 200 lines of `output.log` (the command's stdout and
-   stderr, interleaved) and of every evidence file.
+   stderr, interleaved) and of every evidence file; for an evidence file the abort's cleanup
+   already deleted, the tail is taken from the kept copy.
 5. It shows a Windows toast: "Reclaim background job failed", with the job name, state, reason
    and the folder.
-6. It writes `MANIFEST.txt` with every note, including the toast's result.
+6. It writes `MANIFEST.txt` with every note, including the evidence-copy notes (an abort also
+   writes those alone to `evidence-notes.txt`) and the toast's result. An evidence copy that
+   did not keep everything ends with an `INCOMPLETE` note.
 
-An abort copies the evidence **before** its cleanup deletes partial output. No `--cleanup` dir
+**An abort copies the evidence before its cleanup deletes partial output, and runs the cleanup
+only if every declared evidence path was kept in full.** A path that does not exist has nothing
+to keep; a file skipped (a link, over the cap), a copy error, or a walk stopped by the budget
+makes the copy incomplete. Then the cleanup is skipped: `runner.log` says `cleanup SKIPPED: the
+declared evidence was not kept in full`, the `status.json` reason (and so the MANIFEST and
+toast) ends with `cleanup skipped: evidence not kept in full, partial output left in place`,
+and the partial output stays where it is (the safe direction; a person removes it). If the
+failure dir cannot be made at all, the same happens. No `--cleanup` dir
 may be, contain or sit inside `D:\reclaim-build\failed`. Nothing in this script deletes from
 `failed\`: a person removes a folder once they have reviewed it. A toast that cannot be shown,
 or a `failed\` that cannot be written, is logged; the job still ends with its state, and the
-toast then names the job dir instead.
+toast then names the job dir instead. Text that XML cannot carry (control characters, a lone
+surrogate from an odd path) is replaced by `?` in the toast.
 
 The toast is sent through Windows PowerShell 5.1, under its own registered app identity, because
 the runner is standard-library only. The job runs with the user's interactive token, so the
@@ -169,7 +187,7 @@ From the repo root, with the venv's Python (the runner itself uses only the stan
 `status` exits 0 for `done`, 1 for `failed`/`aborted`/`gave_up`/`error`/`suspect`/`orphaned`
 (a recorded end state), 2 while waiting or running, 3 for `stale` (the runner stopped sampling:
 no heartbeat for 3 periods plus a minute, or no status at all that long after launch) and 4 for
-`orphaned` proved just now (below). Everything is under
+`orphaned` proved and recorded by that very call (below). Everything is under
 `D:\reclaim-build\jobs\<name>\`:
 
 | file | content |
@@ -204,13 +222,26 @@ the dead runner's pid to another process, the pid reads as alive and the job is 
 orphaned. That is deliberate (the check never compares process identity), so such a job stays
 `stale` until the pid is free; the cost is a refusal, never a wrong removal.
 
-- `status NAME` prints `state: "orphaned"` plus `orphan_proof` (the facts) and exits 4 instead of
-  3. A stale job that is not proved prints `stale` and `orphan_unproven` (why). It writes nothing.
+- `status NAME` on a proved orphan **records it** exactly as `forget` does (below: terminal
+  `status.json` first, then `END state=orphaned`, the failure dir under `failed\` and the
+  toast), prints `state: "orphaned"` plus `orphan_proof` (the facts) and exits 4 instead of 3.
+  Only proof records: a stale job that is not proved prints `stale` and `orphan_unproven` (why)
+  and writes nothing. If the record cannot be written it prints `stale` and says so (exit 3).
+  Idempotent: the terminal state is written before the logs are kept and is what every later
+  `status`/`forget`/`launch` keys on (exit 1, no new dir, no new toast). Two commands racing on
+  the same orphan are caught by the re-read of `status.json` before the write, not by a lock.
+- `launch` records every other job it can prove orphaned before it registers the new task (same
+  proof; a terminal or fresh-heartbeat job is skipped before any process or task query, and a
+  job it cannot prove is left for `status`). It never fails the launch.
 - `forget NAME` on an orphan first rewrites `status.json` as terminal (`state: "orphaned"`,
   `orphaned_from`, `reason` = the proof, `ended`; every old field and the old heartbeat kept),
-  appends `END state=orphaned` to `runner.log`, and only then deletes the task. If the status
-  write fails the task is not deleted. A non-orphaned non-terminal job is still refused, with the
-  reason. Afterwards `status` shows the recorded `orphaned` (exit 1).
+  appends `END state=orphaned` to `runner.log`, keeps the logs and toasts (unless `status` or
+  `launch` already did), and only then deletes the task. If the status write fails the task is
+  not deleted. A non-orphaned non-terminal job is still refused, with the reason.
+- Nothing notices a dead job on its own: **no scheduled task or watcher is added for that.** The
+  failure is recorded and toasted when someone next runs `status`, `forget` or `launch`. A job
+  whose runner died with no END line (reboot, the time limit, logoff) therefore stays unrecorded
+  until then; poll `status`.
 - Nothing is killed and no job file is deleted; the child of a dead runner is not looked for.
 
 ## Proof (2026-10-30, on GG's machine)
