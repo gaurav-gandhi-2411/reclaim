@@ -61,7 +61,16 @@ read the scan index, and does not accept a path from any caller:
   256 MiB in total (oldest removed first; rotation touches only regular files named exactly
   `<12 hex>.jsonl` directly in that folder, re-checks each right before the unlink, never the
   current run). It is an audit aid, not a gate: a write error is logged once, the clean
-  continues, and the audit summary row says `manifest_incomplete: true`. A dry run deletes
+  continues, and the audit summary row says `manifest_incomplete: true`. Recording is
+  incapable of affecting a deletion: the one hook every deleter calls and the module catch every
+  `Exception` (an mtime before 1970 or a filename that is not valid Unicode is not an I/O
+  error), entries are ASCII-escaped JSON, and an mtime that cannot be represented is written as
+  `mtime: null` plus `mtime_raw`. The header's `trigger` is `one-click`, `auto-clean-manual` or
+  `auto-clean-scheduled`. The file is created exclusively (an existing manifest is never
+  overwritten), and a manifest folder that is itself a link/junction is neither written nor
+  rotated (the run is flagged incomplete). A removed link counts under `links_deleted` with 0
+  bytes, like the run report. The byte cap is exact to one line (written plus buffered lines
+  are counted), plus the always-written footer. A dry run deletes
   nothing and writes no manifest. The dashboard's reviewed apply path is unaffected: it moves
   files into the vault/quarantine, which has its own `manifest.jsonl`.
 - **Reporting honesty:** `bytes_removed` is *logical* bytes unlinked or the cache directory's
