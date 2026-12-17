@@ -65,6 +65,10 @@ nothing is tagged or published yet.
 - **One-click clean of provably regenerable data** in safe mode (#113, ADR-0034), and an opt-in
   weekly auto-clean task with CLI, Settings toggle and toast (#116, #133, #137, #138), plus an
   opt-in pytest temp category (#139).
+- **Deletion manifest** for every one-click and auto-clean run that deletes
+  (`data/deletion_manifests/<run id>.jsonl`): each removed path with size, modified time and the
+  rule that selected it, bounded per run and rotated. Package-manager tools get one summary line
+  (they delete their own files). The audit row names the manifest and flags an incomplete one.
 - **User exclusion list** honoured by every delete path, with `excluded_applied` reported (#129).
 - **Background duplicate warm-up** after a full scan, cancellable and low priority (#134,
   ADR-0040); a typed 409 when a cache reader is cold or stale (#127).
@@ -117,6 +121,12 @@ nothing is tagged or published yet.
 
 ### Fixed
 
+- uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
+  `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
+  (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning
+  cache at" or reports a real error line such as access denied (it then failed for another
+  reason, which stays `failed`). A failed tool's recorded detail also keeps
+  the last 700 characters of its output, not only the first 300, so the cause is not lost.
 - The 4-hourly disk-space task could be stopped by its 2-minute limit while taking the growth
   snapshot. A due snapshot is never stored, so every run after that was stopped before the 80 %
   low-disk check (on a real machine the command took 157 s with that machine's config, and the
