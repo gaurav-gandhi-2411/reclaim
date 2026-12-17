@@ -64,6 +64,19 @@ nothing is tagged or published yet.
   Settings, `[growth] alert_enabled`; history collection stays on either way). Excluded
   projects appear only as one "Excluded projects" total. `[growth] enabled = false` stops
   all growth IO.
+- **A dead background task is now impossible to miss.** The 4-hourly disk check was stopped at
+  its time limit on every run for six weeks on build 14 and nothing said so. The dashboard now
+  shows "Last disk check: <time>, <result>" (and the same for the growth snapshot) and, while
+  no successful run is known for more than 12 hours, or Windows reports the task missing,
+  disabled or ended with a failure code (0x41306 "stopped at its time limit" and the like), a
+  red banner that stays until the task is healthy again. Each run records its own outcome
+  (`data/disk_check_last_run.json`, `growth_snapshot_last_run.json`; written last, so a run
+  killed mid-way leaves the old record and its age), next to Windows' own view, via
+  `GET /api/health/scheduled-tasks` (a failed or slow Windows query reads "unknown", never an
+  error). The frozen smoke suite now fails when either task is missing, last ended non-zero or
+  last ran more than 4 h 30 min ago (`-AllowFreshInstall` for a run straight after installing).
+  The shared Task Scheduler query read the result code as a signed 32-bit number and would have
+  failed on every 0x8007xxxx / 0xC000xxxx code; it is now 64-bit.
 - A generated ADR index checked by a test (#210), ADR-0045 (#208).
 - Release prep: this changelog, a security policy, issue and PR templates, a release checklist.
 

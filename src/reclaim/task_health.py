@@ -58,7 +58,7 @@ _RESULT_TEXT: dict[int, str] = {
     0x41303: "has not run yet",
     0x41304: "no more runs are scheduled",
     0x41305: "the task is not scheduled",
-    0x41306: "stopped at its time limit (or ended by the user)",
+    0x41306: "stopped at its time limit or ended by the user",
     0x41307: "the task has no valid triggers",
     0x80070002: "the program file was not found",
     0x8007010B: "the task's working directory was not found",

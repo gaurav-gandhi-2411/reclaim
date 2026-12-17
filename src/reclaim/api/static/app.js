@@ -2256,6 +2256,8 @@ export {
   switchToSafeMode,
   confirmPowerMode,
   describeAutoCleanTask,
+  renderTaskHealth,
+  loadTaskHealth,
   renderMcpApprovalCard,
 };
 
@@ -3276,6 +3278,60 @@ async function initRecoveryBanner() {
   }
 }
 
+// --- Background-task health (the "dead disk check" banner) ---------------------------------------
+//
+// GET /api/health/scheduled-tasks says, per scheduled task, what the task last recorded and what
+// Windows reports, plus a server-computed `stale` verdict and a ready-made `warning` sentence.
+// The status line is always shown; the banner (role="alert") stays up until no task is stale.
+// Every string, including server text, goes in via textContent. A failed fetch only changes the
+// status line: it never hides a warning that is already showing.
+
+const TASK_HEALTH_POLL_MS = 10 * 60 * 1000;
+
+function taskHealthLineText(prefix, task) {
+  const rec = task.recorded;
+  if (!rec) return `${prefix}: not recorded yet`;
+  const when = formatTaskTime(rec.time_utc);
+  const used = rec.percent_used === null || rec.percent_used === undefined
+    ? ""
+    : `, ${Math.round(rec.percent_used)}% used`;
+  return `${prefix}: ${when}, ${rec.result_label}${used}`;
+}
+
+function renderTaskHealth(data, els) {
+  els.disk.textContent = taskHealthLineText("Last disk check", data.disk_check);
+  els.growth.textContent = taskHealthLineText("Last growth snapshot", data.growth_snapshot);
+  const stale = [data.disk_check, data.growth_snapshot].filter((t) => t.stale);
+  els.warnings.replaceChildren(
+    ...stale.map((task) => {
+      const p = document.createElement("p");
+      p.textContent = task.warning || `The ${task.label} is not running.`;
+      return p;
+    }),
+  );
+  els.banner.hidden = stale.length === 0;
+}
+
+async function loadTaskHealth() {
+  const els = {
+    disk: document.getElementById("task-health-disk"),
+    growth: document.getElementById("task-health-growth"),
+    warnings: document.getElementById("task-health-warnings"),
+    banner: document.getElementById("task-health-banner"),
+  };
+  try {
+    renderTaskHealth(await api("/api/health/scheduled-tasks"), els);
+  } catch (err) {
+    els.disk.textContent = `Last disk check: status unavailable (${err.message})`;
+    els.growth.textContent = "";
+  }
+}
+
+function initTaskHealth() {
+  loadTaskHealth();
+  setInterval(loadTaskHealth, TASK_HEALTH_POLL_MS);
+}
+
 // --- Assistant (MCP) delete requests ------------------------------------------------------------
 //
 // An AI assistant driving Reclaim over MCP cannot delete anything by itself: its `delete` call
@@ -3908,6 +3964,7 @@ function init() {
   initModeControls();
   initFirstRun();
   initRecoveryBanner();
+  initTaskHealth();
   initMcpApprovals();
   initUpdateCheck();
   initSettings();

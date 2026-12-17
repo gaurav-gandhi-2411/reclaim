@@ -42,6 +42,18 @@
     <button id="recovery-banner-dismiss" type="button" class="rc-btn rc-btn-secondary">Dismiss</button>
   </div>
 
+  <!-- A dead background task must be impossible to miss: stays until the task is healthy again,
+       so (unlike the recovery banner) there is no Dismiss. Filled by initTaskHealth in app.js
+       from GET /api/health/scheduled-tasks; every string is assigned via textContent. -->
+  <div id="task-health-banner" class="rc-task-health-banner" role="alert" hidden>
+    <strong class="rc-task-health-title">Background checks are not running</strong>
+    <div id="task-health-warnings"></div>
+  </div>
+  <div id="task-health" class="rc-task-health" aria-label="Background task status">
+    <span id="task-health-disk">Last disk check: checking…</span>
+    <span id="task-health-growth" class="rc-task-health-secondary"></span>
+  </div>
+
   <!-- Assistant (MCP) delete requests: nothing is deleted until a click here. Hidden while there
        is nothing to answer (the empty state); cards carry their own sending/error states. See
        docs/specs/assistant-mcp.md section 5 and initMcpApprovals in app.js. -->
