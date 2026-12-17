@@ -48,6 +48,22 @@ read the scan index, and does not accept a path from any caller:
 - **Audit:** every item, plus every skipped/failed path (capped), is appended to
   `data/regenerable_audit.jsonl` with a run id; the summary line records logical bytes removed and
   the measured disk-free delta.
+- **Deletion manifest:** an apply run also writes `data/deletion_manifests/<run_id>.jsonl`
+  (`src/reclaim/deletion_manifest.py`): a header, one line per path actually removed (`path`,
+  `size`, `mtime` UTC, `rule` = the item key, `kind` file|dir; a removed junction/symlink carries
+  `link: true`), and a footer with counts, bytes, `truncated`, `incomplete`. A line is written
+  only after the removal succeeded, from the lstat taken before it; a skipped, in-use, kept or
+  failed entry is never listed. Native tools (uv, pip, npm, conda, yarn) delete their own files
+  and Reclaim cannot list them without walking a cache that can be tens of GB before and after,
+  so each gets ONE `kind: tool` line (command, root, bytes before/after, status), not a file
+  list. Bounds: 100,000 lines and 64 MiB per run (past that only counts and bytes keep summing
+  and the footer says `truncated` and how many were not listed); newest 100 run files and
+  256 MiB in total (oldest removed first; rotation touches only regular files named exactly
+  `<12 hex>.jsonl` directly in that folder, re-checks each right before the unlink, never the
+  current run). It is an audit aid, not a gate: a write error is logged once, the clean
+  continues, and the audit summary row says `manifest_incomplete: true`. A dry run deletes
+  nothing and writes no manifest. The dashboard's reviewed apply path is unaffected: it moves
+  files into the vault/quarantine, which has its own `manifest.jsonl`.
 - **Reporting honesty:** `bytes_removed` is *logical* bytes unlinked or the cache directory's
   shrinkage; for hardlinked trees (uv's cache) it can exceed what the volume gained, so the
   measured `disk_free_delta_bytes` is reported beside it, never instead of it.
