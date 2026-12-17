@@ -616,6 +616,20 @@ def test_uninstaller_removes_the_growth_task_with_the_name_the_app_registers() -
     assert "CompareText(CurrentOwnerPath, ThisExePath) = 0" in body
     # An owner path that no longer exists is an orphan; the unescape is only for FileExists.
     assert "not FileExists(XmlUnescape(CurrentOwnerPath))" in body
+    # ...but only for a path read faithfully: schtasks text comes through the console code page,
+    # and a garbled non-ASCII owner path must never pass for an orphan (fail closed: keep it).
+    orphan = re.search(
+        r"\(IsFaithfulAsciiPath\(CurrentOwnerPath\) and\s+not FileExists\(XmlUnescape\(", body
+    )
+    assert orphan is not None, "orphan-delete clause must be guarded by IsFaithfulAsciiPath"
+    helper = re.search(
+        r"function IsFaithfulAsciiPath\(const S: String\): Boolean;.*?^end;",
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert helper is not None
+    assert "(Ord(S[I]) > 126)" in helper.group(0)
+    assert "(S[I] = '?')" in helper.group(0)
     # A snapshot that started after the uninstaller's kill is stopped before the delete.
     end_at = body.index("'/end /tn \"' + TaskName + '\"'")
     assert end_at < body.index("'/delete /tn \"' + TaskName + '\" /f'")

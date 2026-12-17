@@ -162,6 +162,23 @@ begin
   Result := Plain;
 end;
 
+// True only for printable ASCII with no '?'. GetRegisteredTaskCommandPath reads schtasks text
+// through the console code page, so a non-ASCII owner path can come back garbled; a garbled path
+// then "does not exist" and would look like an orphan. The orphan-delete clause uses this to fail
+// closed: an owner path it cannot read faithfully is never treated as gone.
+function IsFaithfulAsciiPath(const S: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := S <> '';
+  for I := 1 to Length(S) do
+    if (Ord(S[I]) < 32) or (Ord(S[I]) > 126) or (S[I] = '?') then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
 // AY1 (2026-08-24 audit): `SaveStringToFile`'s second parameter is `AnsiString` -- Inno's Pascal
 // Script implicitly narrows the Unicode `String` XmlContent to the system ANSI/UTF-8 codepage
 // when it's passed there, so the file actually written was always single-byte-per-character
@@ -522,9 +539,11 @@ begin
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
   // CompareText, not `=`: the app registers the path via Path.resolve() (canonical case, 8.3
   // names expanded), which may differ in case from {app}. An owner path that no longer exists is
-  // an orphan, safe to delete (the unescape is only for FileExists; the compare stays escaped).
+  // an orphan, safe to delete (the unescape is only for FileExists; the compare stays escaped),
+  // but only when the path was read faithfully (IsFaithfulAsciiPath): otherwise keep the task.
   if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) or
-     (not FileExists(XmlUnescape(CurrentOwnerPath))) then
+     (IsFaithfulAsciiPath(CurrentOwnerPath) and
+      not FileExists(XmlUnescape(CurrentOwnerPath))) then
   begin
     // Best-effort throughout. `/end` first: a snapshot that started after InitializeUninstall
     // killed the running processes would otherwise hold reclaim.exe open while files are removed.
