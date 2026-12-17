@@ -1098,7 +1098,11 @@ def _repo_subtree_excluded(env: AgentEnv, repo: Path) -> bool:
     worktree's own path and subtree say nothing, and many worktrees share one repository, so the
     (possibly large) walk is cached on the env. The cache lives and dies with the env: detection
     and every apply-time re-proof build their own, so nothing is trusted across runs."""
-    key = f"repo-subtree:{normalize_path(repo)}"
+    # The EXACT path text, never `normalize_path`: it casefolds, so two different NTFS directories
+    # (`straße`/`strasse`, or `Repo`/`repo` in a case-sensitive directory) would share one verdict
+    # and a clean repository's "not excluded" would be returned for the one holding the project.
+    # A different spelling of the same repository only costs a second walk (the safe direction).
+    key = f"repo-subtree:{repo}"
     cached = env.cache.get(key)
     if isinstance(cached, bool):
         return cached
@@ -1516,13 +1520,34 @@ def after_restore(
         return None
     try:
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        repo = Path(meta["repo_root"])
-        admin = Path(meta["admin"])
-        saved_roots = set(meta.get("root_commits", []))
+        # `meta.json` is untrusted: a non-object, or a field of the wrong type, is treated like an
+        # unreadable one (no git, a log note) instead of a TypeError that would abort the batch.
+        if not isinstance(meta, dict):
+            raise TypeError("meta.json is not a JSON object")
+        repo_text, admin_text = meta.get("repo_root"), meta.get("admin")
+        roots = meta.get("root_commits", [])
+        if not isinstance(repo_text, str) or not isinstance(admin_text, str):
+            raise TypeError("meta.json repo_root/admin are not strings")
+        if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
+            raise TypeError("meta.json root_commits is not a list of strings")
+        repo = Path(repo_text)
+        admin = Path(admin_text)
+        saved_roots = set(roots)
+        if not (repo / ".git").exists():  # first: a moved-away repo gets its own, true message
+            return (
+                f"restored, but the repository is no longer at {repo}; the saved admin data stays "
+                f"in {ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
+            )
         if repo_excluded(repo):
             return (
                 f"restored, but {_REPO_EXCLUDED_NOTE}; the saved admin data stays in "
                 f"{ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
+            )
+        if repo_excluded(restored):  # `repair <restored>` makes git touch the worktree itself too
+            return (
+                "restored, but the restored worktree is, is inside or holds an excluded project, "
+                "so git was not run and nothing was changed in the repository; the saved admin "
+                f"data stays in {ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
             )
         if not (repo / ".git").is_dir():
             return (
@@ -1557,7 +1582,7 @@ def after_restore(
             )
             shutil.copytree(backup / "admin", admin)
         shutil.rmtree(backup)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
     # `repair` rewrites EVERY linked worktree of the repository into the configured path style:
     # with `worktree.useRelativePaths=true` it rewrote another worktree's `.git` file and admin

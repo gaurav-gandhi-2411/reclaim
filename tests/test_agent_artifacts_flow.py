@@ -645,6 +645,54 @@ def test_survivor_b11_after_restore_says_when_the_repository_is_no_longer_there(
     assert not setup.repo.exists()
 
 
+def test_review_247_a_moved_repository_is_reported_as_gone_not_excluded(setup: Setup) -> None:
+    """With the REAL guard (which blocks a repo without `.git`), the note still says why."""
+    found = _detect(setup)
+    report = _apply(setup, [found[aa.CAT_WORKTREE]])
+    vaulted = next(i.vault_path for i in report.items if i.category == aa.CAT_WORKTREE)
+    assert vaulted is not None
+    shutil.move(str(vaulted), str(setup.wt))
+    setup.repo.rename(setup.repo.parent / "proj-gone")
+    calls: list[object] = []
+
+    def run(args: object, cwd: Path) -> aa.GitResult:
+        calls.append(args)
+        return aa.run_git(args, cwd)  # type: ignore[arg-type]
+
+    note = aa.after_restore(setup.wt, run, repo_excluded=aa.repo_guard(setup.safety))
+    assert note is not None and "no longer at" in note and "excluded" not in note
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_meta",
+    [
+        "[]",
+        '"x"',
+        '{"repo_root": 5, "admin": "a"}',
+        '{"repo_root": "r", "admin": ["a"]}',
+        '{"repo_root": "r", "admin": "a", "root_commits": [[1]]}',
+        '{"repo_root": "r", "admin": "a", "root_commits": 7}',
+    ],
+)
+def test_review_247_malformed_meta_does_not_stop_the_rest_of_the_batch(
+    setup: Setup, bad_meta: str
+) -> None:
+    found = _detect(setup)
+    report = _apply(setup, [found[aa.CAT_WORKTREE], found[aa.CAT_SCRATCH]])
+    wt_vault = next(i.vault_path for i in report.items if i.category == aa.CAT_WORKTREE)
+    assert wt_vault is not None
+    (wt_vault / aa.ADMIN_BACKUP_DIR / "meta.json").write_text(bad_meta, encoding="utf-8")
+
+    restored = restore_batch(
+        report.batch_id, manifest_path=setup.manifest, vault_dir=setup.vault, safety=setup.safety
+    )
+
+    assert restored.files_succeeded == 2 and restored.files_failed == 0
+    assert setup.wt.is_dir() and setup.session.is_dir()  # the second item was restored too
+    assert (setup.wt / aa.ADMIN_BACKUP_DIR / "meta.json").is_file()  # kept for a manual repair
+
+
 def test_survivor_b17_after_vault_move_notices_if_git_still_lists_the_worktree(
     setup: Setup,
 ) -> None:
