@@ -807,7 +807,9 @@ def _run_native_tool(
         and outcome.returncode != 0
         and _CACHE_IN_USE_MARKER in combined
         and _LOCK_ACQUIRED_MARKER not in combined
+        and not _has_real_error_line(combined)
     ):
+        # (`own_lock` tools are uv-family: this marker rule assumes uv's wording.)
         # Measured 5 Nov 2026 (installed app, uv 0.11.7): `uv cache prune` printed "Cache is
         # currently in-use, waiting for other uv processes to finish (use `--force` to override)"
         # and exited non-zero. That is lock contention by definition (nothing is forced), so it
@@ -829,13 +831,48 @@ def _run_native_tool(
     else:
         result.status = "cleaned" if result.bytes_removed > 0 else "nothing_to_clean"
         result.detail = f"`{spec.executable} {' '.join(spec.argv_tail)}` exit 0"
-    if env.manifest is not None:
-        # The tool deleted; Reclaim cannot enumerate its files without walking a cache that can
-        # be tens of GB before and after, so one line per run records the command and the sizes.
-        env.manifest.record_tool(
-            spec.key, " ".join(argv), str(cache_root), before, after, result.status
-        )
+    # The tool deleted; Reclaim cannot enumerate its files without walking a cache that can be tens
+    # of GB before and after, so one line per run records the command and the sizes.
+    _record_tool(env, spec.key, argv, cache_root, before, after, result.status)
     return result
+
+
+def _record_tool(
+    env: RegenerableEnv,
+    rule: str,
+    argv: Sequence[str],
+    cache_root: Path,
+    before: int,
+    after: int,
+    status: str,
+) -> None:
+    """Same contract as `_record_deleted`: even building the arguments cannot reach the caller."""
+    manifest = env.manifest
+    if manifest is None:
+        return
+    try:
+        manifest.record_tool(rule, " ".join(argv), str(cache_root), before, after, status)
+    except Exception:
+        logger.warning("regenerable.manifest_record_failed", exc_info=True)
+        with contextlib.suppress(Exception):
+            manifest.mark_incomplete("record_tool raised")
+
+
+# Lines of uv's output that are contention/timeout wording, not a failure of their own.
+_CONTENTION_WORDS = ("cache is currently in-use", "waiting for", "timeout")
+_REAL_ERROR_WORDS = ("access is denied", "os error", "permission denied")
+
+
+def _has_real_error_line(lowered_output: str) -> bool:
+    """True if any output line other than uv's contention/timeout wording reports an error
+    (`error:` prefix, access denied, an OS error): the run failed for a real reason."""
+    for raw in lowered_output.splitlines():
+        line = raw.strip()
+        if any(word in line for word in _REAL_ERROR_WORDS):
+            return True
+        if line.startswith("error") and not any(word in line for word in _CONTENTION_WORDS):
+            return True
+    return False
 
 
 # uv's own contention message (lower-cased: matched against the lower-cased output).

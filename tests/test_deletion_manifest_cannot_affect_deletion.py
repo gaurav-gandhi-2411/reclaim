@@ -102,6 +102,46 @@ def _clean(m: Machine, base: Path, *, with_manifest: bool) -> rg.RegenerableRepo
     return rg.run_regenerable_clean(env, apply=True, audit_log_path=None, run_id=RUN_ID)
 
 
+# GOLDEN expectations, written from the rules (ADR-0034/0036), NOT from running the code. The
+# seed has now = real time + 30 d, so every entry written "just now" is 30 d old (>= the 7 d floor):
+#   goes: dirA (5 files x 10 B, whatever their mtime, incl. 1969), bad\udc80name.bin (1 B),
+#         many/ (620 x 3 B = 1,860 B), nested/x/y/z.bin (7 B), crash0's a.dmp (11 B), and the
+#         junction `link` (removed as a link: counts as neither bytes nor a file).
+#   stays: held.tmp (open handle -> skipped, 1 file counted in use), young.bin (1 d old, under the
+#         floor), precious/keep.txt (the junction's target is never touched).
+# temp0: files 5 + 1 + 620 + 1 = 627, bytes 50 + 1 + 1,860 + 7 = 1,918, skipped 1.
+# crash0: 1 file, 11 B. Every tool is absent from PATH and no browser cache dir exists.
+_GOLDEN_REMAINING = sorted(
+    [
+        str(Path("home", "AppData", "Local", "Temp", "held.tmp")),
+        str(Path("home", "AppData", "Local", "Temp", "young.bin")),
+        str(Path("precious", "keep.txt")),
+    ]
+)
+_GOLDEN_ITEMS = {
+    "pip": ("skipped_tool_missing", 0, 0, 0),
+    "npm": ("skipped_tool_missing", 0, 0, 0),
+    "conda": ("skipped_tool_missing", 0, 0, 0),
+    "yarn": ("skipped_tool_missing", 0, 0, 0),
+    "uv": ("skipped_tool_missing", 0, 0, 0),
+    "temp0": ("cleaned", 1918, 627, 1),
+    "crash0": ("cleaned", 11, 1, 0),
+    "chrome": ("skipped_not_present", 0, 0, 0),
+    "edge": ("skipped_not_present", 0, 0, 0),
+    "brave": ("skipped_not_present", 0, 0, 0),
+    "firefox": ("skipped_not_present", 0, 0, 0),
+}
+_GOLDEN_BYTES = 1918 + 11
+
+
+def _assert_golden(outcome: tuple[object, ...], label: str) -> None:
+    remaining, items, total = outcome
+    assert remaining == _GOLDEN_REMAINING, label
+    got = {key: (status, b, f, s) for key, status, b, f, s in items}  # type: ignore[misc, union-attr]
+    assert got == _GOLDEN_ITEMS, label
+    assert total == _GOLDEN_BYTES, label
+
+
 def test_manifest_on_and_off_delete_exactly_the_same_things(tmp_path: Path) -> None:
     outcomes = []
     with_manifest = None
@@ -114,6 +154,7 @@ def test_manifest_on_and_off_delete_exactly_the_same_things(tmp_path: Path) -> N
         before = _listing(m.temp, m.crash)
         report = _clean(m, base, with_manifest=flag)
         outcomes.append(_outcome(m, report, base))
+        _assert_golden(outcomes[-1], f"manifest {label}")
         if flag:
             with_manifest = (m, before, _listing(m.temp, m.crash), report, made)
     assert outcomes[0] == outcomes[1], (
@@ -237,7 +278,7 @@ def test_link_removal_counts_zero_bytes_like_the_report(tmp_path: Path) -> None:
     assert footer["links_deleted"] == 1 and summary.incomplete is False
 
 
-# --- the manifest folder itself being a link ----------------------------------------------------
+# --- the manifest folder itself being a link ----------------------------------------
 
 
 def test_manifest_dir_that_is_a_junction_is_not_written_or_rotated(
@@ -332,3 +373,114 @@ def test_cli_passes_a_distinct_trigger(
     assert cli.main(["auto-clean", *argv, "--config", str(cfg), "--json"]) == 0
     assert [c["trigger"] for c in calls] == [trigger]
     _ = (json, timedelta)
+
+
+# --- uv: contention vs a real error behind the same first line ---------------------
+
+
+@pytest.mark.parametrize(
+    ("tail", "status"),
+    [
+        ("", "skipped_in_use"),  # contention only
+        ("error: failed to open lock file: Access is denied. (os error 5)", "failed"),
+        ("error: something else broke", "failed"),
+        ("error: Timeout (5s) when waiting for lock on cache", "skipped_in_use"),
+    ],
+)
+def test_uv_contention_line_followed_by_a_real_error_stays_failed(
+    machine: Machine, tail: str, status: str
+) -> None:
+    _write(machine.local / "uv" / "cache" / "a", 100, time.time())
+    machine.on_path.add("uv")
+    machine.effect["uv"] = CommandResult(2, "", f"{UV_IN_USE}\n{tail}".strip())
+    item = next(i for i in machine.run(audit_log_path=None).items if i.key == "uv")
+    assert item.status == status
+
+
+# --- rotation races ----------------------------------------
+
+
+def _runs(directory: Path, count: int) -> list[str]:
+    directory.mkdir(parents=True, exist_ok=True)
+    names = [f"{i:012x}.jsonl" for i in range(count)]
+    base = time.time() - 10_000
+    for i, name in enumerate(names):
+        (directory / name).write_bytes(b"x" * 10)
+        os.utime(directory / name, (base + i, base + i))
+    return names
+
+
+def test_rotation_aborts_when_the_folder_is_swapped_for_a_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "m"
+    _runs(folder, 6)
+    target = tmp_path / "target"
+    victims = _runs(target, 6)  # exact-pattern names that must NOT be deleted
+    real = dm._dir_identity
+    calls = {"n": 0}
+
+    def swap_after_listing(directory: Path) -> tuple[int, int] | None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # first re-check, right before the first unlink
+            folder.rename(tmp_path / "m_moved")
+            subprocess.run(  # noqa: S603
+                ["cmd", "/c", "mklink", "/J", str(folder), str(target)],  # noqa: S607
+                check=True,
+                capture_output=True,
+            )
+        return real(directory)
+
+    monkeypatch.setattr(dm, "_dir_identity", swap_after_listing)
+    removed = dm.rotate(folder, keep="x", max_files=1, max_total_bytes=10**9)
+    assert removed == 0
+    assert sorted(p.name for p in target.iterdir()) == sorted(victims)
+    assert len(list((tmp_path / "m_moved").iterdir())) == 6
+
+
+def test_rotation_does_not_over_delete_when_a_candidate_vanishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "m"
+    names = _runs(folder, 6)
+    real = dm._dir_identity
+    calls = {"n": 0}
+
+    def vanish_oldest(directory: Path) -> tuple[int, int] | None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            (folder / names[0]).unlink()  # someone else removed the oldest after the listing
+        return real(directory)
+
+    monkeypatch.setattr(dm, "_dir_identity", vanish_oldest)
+    dm.rotate(folder, keep=names[5], max_files=3, max_total_bytes=10**9)
+    # 6 listed, 3 allowed: the vanished one counts as one of the 3 removals, so only 2 more go.
+    assert sorted(p.name for p in folder.iterdir()) == names[3:]
+
+
+def test_writer_refuses_a_folder_whose_identity_changes_before_the_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = dm._dir_identity
+    seen = {"n": 0}
+
+    def changing(directory: Path) -> tuple[int, int] | None:
+        seen["n"] += 1
+        found = real(directory)
+        return found if seen["n"] == 1 or found is None else (found[0], found[1] + 1)
+
+    monkeypatch.setattr(dm, "_dir_identity", changing)
+    m = dm.DeletionManifest(tmp_path / "m", RUN_ID, started_at=0.0, trigger="t")
+    assert m.incomplete is True
+    assert not (tmp_path / "m" / f"{RUN_ID}.jsonl").exists()
+
+
+def test_record_tool_arguments_are_built_inside_the_protected_hook(machine: Machine) -> None:
+    class Hostile:
+        def __str__(self) -> str:
+            raise RuntimeError("cannot stringify")
+
+    env = machine.env()
+    env.manifest = dm.DeletionManifest(machine.manifests, RUN_ID, started_at=0.0, trigger="t")
+    rg._record_tool(env, "uv", ["a", "b"], Hostile(), 1, 0, "cleaned")  # type: ignore[arg-type]
+    assert env.manifest.incomplete is True

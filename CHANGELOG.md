@@ -99,7 +99,8 @@ nothing is tagged or published yet.
 - uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
   `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
   (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning
-  cache at" (it then had the lock and failed for another reason, which stays `failed`). A failed tool's recorded detail also keeps
+  cache at" or reports a real error line such as access denied (it then failed for another
+  reason, which stays `failed`). A failed tool's recorded detail also keeps
   the last 700 characters of its output, not only the first 300, so the cause is not lost.
 - The 4-hourly disk-space task could be stopped by its 2-minute limit while taking the growth
   snapshot. A due snapshot is never stored, so every run after that was stopped before the 80 %

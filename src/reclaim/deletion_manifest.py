@@ -65,13 +65,16 @@ def _is_reparse(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _is_plain_dir(directory: Path) -> bool:
-    """True only for a real directory that is not a link/junction (lstat, never followed)."""
+def _dir_identity(directory: Path) -> tuple[int, int] | None:
+    """(st_dev, st_ino) of a plain, non-link directory, else None. Compared before every
+    mutating step so a folder swapped for a junction after the first check is noticed."""
     try:
         st = directory.lstat()
     except OSError:
-        return False
-    return stat.S_ISDIR(st.st_mode) and not _is_reparse(st)
+        return None
+    if not stat.S_ISDIR(st.st_mode) or _is_reparse(st):
+        return None
+    return (st.st_dev, st.st_ino)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,9 +151,13 @@ class DeletionManifest:
             return
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
-            if not _is_plain_dir(self.directory):
+            identity = _dir_identity(self.directory)
+            if identity is None:
                 # A junction/symlink here would send the writer (and rotation) elsewhere.
                 self._fail(f"{self.directory} is not a plain directory (link or not a folder)")
+                return
+            if _dir_identity(self.directory) != identity:  # swapped just before the create
+                self._fail(f"{self.directory} changed while the manifest was being opened")
                 return
             # Mode "x": an existing manifest is never truncated or overwritten. newline="\n":
             # bytes counted == bytes written on Windows.
@@ -319,7 +326,8 @@ def rotate(
     re-checked by `lstat` immediately before the unlink. Does nothing if `directory` is itself a
     link or not a folder. Returns how many were removed; never raises for an I/O problem."""
     assert_not_real_profile_under_pytest(directory, operation="rotate deletion manifests")
-    if not _is_plain_dir(directory):
+    identity = _dir_identity(directory)
+    if identity is None:
         logger.warning("regenerable.manifest_rotation_skipped", directory=str(directory))
         return 0
     candidates: list[tuple[float, str, int]] = []
@@ -348,11 +356,20 @@ def rotate(
         if name == keep:
             continue
         target = directory / name
+        if _dir_identity(directory) != identity:
+            # Swapped for a link (or another folder) since the listing: never unlink through it.
+            logger.warning("regenerable.manifest_rotation_aborted", directory=str(directory))
+            break
         try:
             live = target.lstat()  # re-check the type right before the unlink
             if not stat.S_ISREG(live.st_mode) or _is_reparse(live):
                 continue
             target.unlink()
+        except FileNotFoundError:
+            # Vanished since the listing: it no longer counts, or one extra would be removed.
+            count -= 1
+            total -= size
+            continue
         except Exception:
             logger.warning("regenerable.manifest_rotation_failed", name=name, exc_info=True)
             continue
