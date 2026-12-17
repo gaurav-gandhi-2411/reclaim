@@ -605,7 +605,9 @@ def test_cli_reconcile_task_refuses_when_elevated(
 def test_scheduled_snapshot_exits_one_on_an_invalid_config(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text("[growth\nenabled = ", encoding="utf-8")
-    assert cli.main(["growth", "--config", str(config), "snapshot", "--scheduled"]) == 1
+    db = tmp_path / "g.sqlite3"
+    argv = ["growth", "--config", str(config), "--db", str(db), "snapshot", "--scheduled"]
+    assert cli.main(argv) == 1
 
 
 # --- installer text ------------------------------------------------------------------------------

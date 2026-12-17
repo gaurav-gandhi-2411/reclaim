@@ -609,10 +609,20 @@ class GrowthStore:
         return out
 
 
+# A last snapshot dated further ahead than this (a clock that was fixed after the snapshot was
+# stored) must not suppress snapshots until real time catches up: it counts as due.
+_SNAPSHOT_FUTURE_SKEW_S = 600.0
+
+
 def snapshot_due(store: GrowthStore, min_interval_hours: float, now: float) -> bool:
-    """True when the last snapshot is older than `min_interval_hours` (or none exists)."""
+    """True when the last snapshot is older than `min_interval_hours` (or none exists, or it is
+    dated in the future beyond a small skew)."""
     last = store.last_snapshot_time()
-    return last is None or now - last >= min_interval_hours * 3600
+    return (
+        last is None
+        or last > now + _SNAPSHOT_FUTURE_SKEW_S
+        or now - last >= min_interval_hours * 3600
+    )
 
 
 # ---------------------------------------------------------------- analysis (pure)

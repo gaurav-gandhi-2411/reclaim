@@ -228,6 +228,33 @@ a:active {
   margin: 0;
 }
 
+/* Background-task health (initTaskHealth in app.js): a quiet status line, and a banner that cannot
+   be dismissed while a task is dead. Tokens only. */
+.rc-task-health {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rc-space-1) var(--rc-space-4);
+  padding: var(--rc-space-2) var(--rc-space-5);
+  font-size: var(--rc-text-sm);
+  color: var(--rc-text-muted);
+}
+
+.rc-task-health-secondary:empty {
+  display: none;
+}
+
+.rc-task-health-banner {
+  padding: var(--rc-space-3) var(--rc-space-5);
+  background: color-mix(in srgb, var(--rc-danger) 12%, var(--rc-surface));
+  border-bottom: 1px solid var(--rc-danger);
+  border-left: var(--rc-space-1) solid var(--rc-danger);
+  color: var(--rc-text);
+}
+
+.rc-task-health-banner p {
+  margin: var(--rc-space-1) 0 0;
+}
+
 /* Assistant (MCP) delete requests -- see initMcpApprovals in app.js. Tokens only. */
 .rc-approvals {
   background: color-mix(in srgb, var(--rc-brand) 8%, var(--rc-surface));

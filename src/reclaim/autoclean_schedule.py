@@ -316,21 +316,25 @@ def unregister_task(
 # real objects: State is an enum (we emit its NAME), times are DateTime (we emit ISO-8601 "o",
 # which is culture-invariant), LastTaskResult is an int. The task name arrives via the
 # RECLAIM_TASK_NAME environment variable, never interpolated into the script, so a username with
-# quotes/`$`/backticks cannot alter the command. `Where-Object -ceq` instead of `-TaskName` because
+# quotes/`$`/backticks cannot alter the command. `Where-Object -eq` (case-insensitive like Task
+# Scheduler itself, and not a wildcard match) instead of `-TaskName` because
 # -TaskName treats `[`/`*`/`?` as wildcards. Absent task = {"registered": false}, not an error.
 QUERY_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
     "$n = $env:RECLAIM_TASK_NAME; "
-    "$t = Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -ceq $n } "
+    "$t = Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -eq $n } "
     "| Select-Object -First 1; "
     "if (-not $t) { '{\"registered\":false}'; exit 0 }; "
     "$i = Get-ScheduledTaskInfo -InputObject $t; "
     "function Iso($d) { if ($null -eq $d) { $null } else { ([datetime]$d).ToString('o') } }; "
     "[ordered]@{ registered = $true; state = [string]$t.State; "
     "last_run_time = (Iso $i.LastRunTime); next_run_time = (Iso $i.NextRunTime); "
-    "last_result = [int]$i.LastTaskResult } | ConvertTo-Json -Compress"
+    "last_result = [int64]$i.LastTaskResult } | ConvertTo-Json -Compress"
 )
+# [int64], not [int]: LastTaskResult is a uint32 and every 0x8007xxxx / 0xC000xxxx failure code is
+# above Int32.MaxValue, so `[int]` threw (verified in Windows PowerShell 5.1) and the query would
+# have reported "could not read the task" exactly when the task had failed.
 # Windows reports "never ran" as 1999-11-30 (or 0001-01-01 / 1601); nothing real predates 2000.
 _NEVER_RAN_BEFORE_YEAR = 2000
 

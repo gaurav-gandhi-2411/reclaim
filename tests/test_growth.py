@@ -658,6 +658,18 @@ def test_snapshot_due_respects_min_interval(tmp_path: Path) -> None:
         assert growth.snapshot_due(store, 3.0, 1e6 + 3 * 3600)
 
 
+def test_snapshot_stored_under_a_clock_that_was_ahead_is_due_once_the_clock_is_fixed(
+    tmp_path: Path,
+) -> None:
+    """A snapshot dated a day ahead (clock later corrected) must not block snapshots for a day."""
+    with GrowthStore(tmp_path / "g.sqlite3") as store:
+        store.write(_snap(1e6 + 86400, a=(1, False)))
+        assert growth.snapshot_due(store, 3.0, 1e6)
+        assert growth.snapshot_due(store, 3.0, 1e6 + 3600)
+        # Within the skew it is just "a snapshot a moment ago": not due.
+        assert not growth.snapshot_due(store, 3.0, 1e6 + 86400 - 60)
+
+
 # ---------------------------------------------------------------- window freshness (spec 1.5)
 
 _H = 3600.0
