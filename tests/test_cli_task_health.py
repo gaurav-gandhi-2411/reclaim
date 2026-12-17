@@ -25,12 +25,57 @@ def _check(tmp_path: Path, config_path: Path) -> int:
     )
 
 
-def test_check_below_threshold_records_ok(tmp_path: Path) -> None:
+def test_check_with_notifications_off_records_a_successful_notifications_off_run(
+    tmp_path: Path,
+) -> None:
     exit_code = _check(tmp_path, tmp_path / "missing.toml")  # notifications off by default
 
     assert exit_code == 0
     rec = task_health.read_record("disk_check", tmp_path)
-    assert rec is not None and rec.ok and rec.result == "ok"
+    assert rec is not None and rec.ok and rec.result == "notifications_off"
+
+
+def test_check_below_threshold_with_alerts_on_records_ok_and_percent(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        "[notifications]\nenabled = true\ndisk_threshold_percent = 100.0\n", encoding="utf-8"
+    )
+    assert _check(tmp_path, config_path) == 0
+    rec = task_health.read_record("disk_check", tmp_path)
+    assert rec is not None and rec.ok and rec.result == "ok" and rec.percent_used is not None
+
+
+def test_check_records_an_unmeasurable_disk_as_not_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_anchor: object) -> object:
+        raise OSError("no such volume")
+
+    monkeypatch.setattr("reclaim.notifications.shutil.disk_usage", broken)
+    assert _check(tmp_path, _enabled_config(tmp_path)) == 0  # the task still exits 0 ...
+    rec = task_health.read_record("disk_check", tmp_path)
+    assert rec is not None and not rec.ok and rec.result == "measurement_failed"  # ... but says so
+
+
+def test_scheduled_growth_snapshot_with_a_broken_config_records_config_invalid(
+    tmp_path: Path,
+) -> None:
+    bad = tmp_path / "config.toml"
+    bad.write_text("this is = = not toml", encoding="utf-8")
+    exit_code = main(
+        [
+            "growth",
+            "--config",
+            str(bad),
+            "--db",
+            str(tmp_path / "g.sqlite3"),
+            "snapshot",
+            "--scheduled",
+        ]
+    )
+    assert exit_code == 1
+    rec = task_health.read_record("growth_snapshot", tmp_path)
+    assert rec is not None and not rec.ok and rec.result == "config_invalid"
 
 
 def test_check_records_low_disk_toast_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

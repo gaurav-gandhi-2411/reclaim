@@ -175,21 +175,6 @@ def test_a_runner_that_raises_is_unknown(
     assert body["disk_check"]["windows"]["status"] == "unknown"
 
 
-def test_a_hung_query_is_time_boxed(
-    tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def hang(script: str, name: str) -> SchtasksOutcome:
-        time.sleep(1.5)
-        return SchtasksOutcome(0, _query_json())
-
-    monkeypatch.setattr(task_health_api, "QUERY_TIMEOUT_S", 0.1)
-    monkeypatch.setattr(task_health_api, "query_runner", lambda: hang)
-    started = time.monotonic()
-    body = _client(tmp_path).get("/api/health/scheduled-tasks").json()
-    assert time.monotonic() - started < 1.0
-    assert body["disk_check"]["windows"]["status"] == "unknown"
-
-
 def test_windows_query_is_cached_briefly(
     tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

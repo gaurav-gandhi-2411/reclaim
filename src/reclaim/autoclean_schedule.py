@@ -316,13 +316,14 @@ def unregister_task(
 # real objects: State is an enum (we emit its NAME), times are DateTime (we emit ISO-8601 "o",
 # which is culture-invariant), LastTaskResult is an int. The task name arrives via the
 # RECLAIM_TASK_NAME environment variable, never interpolated into the script, so a username with
-# quotes/`$`/backticks cannot alter the command. `Where-Object -ceq` instead of `-TaskName` because
+# quotes/`$`/backticks cannot alter the command. `Where-Object -eq` (case-insensitive like Task
+# Scheduler itself, and not a wildcard match) instead of `-TaskName` because
 # -TaskName treats `[`/`*`/`?` as wildcards. Absent task = {"registered": false}, not an error.
 QUERY_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
     "$n = $env:RECLAIM_TASK_NAME; "
-    "$t = Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -ceq $n } "
+    "$t = Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.TaskName -eq $n } "
     "| Select-Object -First 1; "
     "if (-not $t) { '{\"registered\":false}'; exit 0 }; "
     "$i = Get-ScheduledTaskInfo -InputObject $t; "

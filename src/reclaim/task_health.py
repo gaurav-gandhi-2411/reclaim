@@ -13,8 +13,10 @@ from __future__ import annotations
 # query, its time-box and cache live in `reclaim.api.service`.
 import json
 import os
+import tempfile
+import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -43,7 +45,24 @@ _RECORD_FILES: dict[TaskKey, str] = {
 }
 FIRST_SEEN_FILE = "task_health_first_seen.json"
 
-# Windows Task Scheduler LastTaskResult values that are states, not failures.
+# Clock sanity. Nothing real predates 2000; a stored time more than 10 min ahead of now (a clock
+# change, a corrupt file) is untrustworthy: a future "last success" would otherwise hide a dead
+# task for as long as the clock gap lasts.
+_EARLIEST_YEAR = 2000
+FUTURE_SKEW = timedelta(minutes=10)
+# Windows' "last run, result 0" counts as a success on top of the app's own record only when it is
+# newer than the latest record by more than this. The record is written at the very end of a run,
+# so it normally lags the process exit by < 1 s; 5 min leaves ample room for ordering/clock slop
+# while still meaning "a run happened that the record does not account for".
+WINDOWS_RUN_NEWER_TOLERANCE = timedelta(minutes=5)
+# Bounded retry for the Windows sharing violations a dashboard read can cause on the replace (and
+# a replace can cause on a read): 5 x 0.1 s = at most ~0.4 s, so the check itself stays fast.
+_IO_RETRIES = 5
+_IO_RETRY_SLEEP_S = 0.1
+
+# Windows Task Scheduler LastTaskResult values that are states, not failures. 0x41300 ("ready to
+# run") is deliberately NOT here: as a LAST result it means the task is in a state that is not the
+# outcome of a completed run, which is worth a look, not silence.
 _RESULT_OK = 0
 _RESULT_RUNNING = 0x41301
 _RESULT_NOT_YET_RUN = 0x41303
@@ -76,6 +95,7 @@ _RESULT_LABELS: dict[str, str] = {
     "not_due": "not due yet",
     "disabled": "disk growth tracking is off",
     "failed": "snapshot failed",
+    "notifications_off": "low-disk alerts are turned off",
 }
 
 
@@ -101,9 +121,12 @@ class WindowsView:
 @dataclass(frozen=True, slots=True)
 class Verdict:
     stale: bool
-    # Machine code: not_registered | disabled | windows_result | no_recent_success | never_ran
+    # Machine code: not_registered | disabled | windows_result | last_run_failed |
+    # no_recent_success | never_ran | health_unreadable (the API, when evaluation itself broke)
     reason: str | None
     last_success_utc: str | None
+    # The task is executing right now (it is catching up): never stale while it does.
+    running: bool = False
 
 
 def health_dir() -> Path:
@@ -129,13 +152,59 @@ def describe_windows_result(code: int) -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Temp file in the same directory + replace, so a reader (or a kill mid-write) never sees a
-    half-written file. Raises OSError; callers contain it."""
+    """Unique temp file in the same directory + replace, so a reader (or a kill mid-write) never
+    sees a half-written file and two writers never share a temp name. The temp file is removed
+    when anything fails, and the replace is retried briefly (Windows refuses it while a reader
+    has the target open). Raises OSError; callers contain it."""
     assert_not_real_profile_under_pytest(path, operation="write a task-health file")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    replaced = False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        for attempt in range(_IO_RETRIES):
+            try:
+                tmp.replace(path)
+            except OSError:
+                if attempt == _IO_RETRIES - 1:
+                    raise
+                time.sleep(_IO_RETRY_SLEEP_S)
+            else:
+                replaced = True
+                break
+    finally:
+        if not replaced:
+            tmp.unlink(missing_ok=True)
+
+
+def _read_json(path: Path) -> object:
+    """Parsed JSON; retries briefly on PermissionError (a writer's replace in flight). A missing
+    file raises FileNotFoundError at once."""
+    for attempt in range(_IO_RETRIES):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            if attempt == _IO_RETRIES - 1:
+                raise
+            time.sleep(_IO_RETRY_SLEEP_S / 2)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _aware_utc(value: object) -> datetime | None:
+    """`value` as an aware UTC datetime, or None when it is not an ISO string, is naive, predates
+    2000 or cannot be expressed in UTC (e.g. year 1 / 9999 with an offset)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            return None
+        utc = parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+    return utc if utc.year >= _EARLIEST_YEAR else None
 
 
 def record_run(
@@ -162,44 +231,45 @@ def record_run(
 
 
 def read_record(key: TaskKey, directory: Path | None = None) -> RunRecord | None:
-    """The last recorded run, or None when missing/unreadable/foreign-shaped. Never raises."""
+    """The last recorded run, or None when missing/unreadable/foreign-shaped, or when its time is
+    not a sane aware timestamp (see `_aware_utc`). Never raises. The time is normalised to UTC.
+    A time in the FUTURE is still returned; `evaluate` refuses to trust it."""
     path = record_path(key, directory)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        time_utc, result, ok = raw["time_utc"], raw["result"], raw["ok"]
-        percent = raw.get("percent_used")
-        datetime.fromisoformat(time_utc)
-        if not (isinstance(result, str) and isinstance(ok, bool)):
+        raw = _read_json(path)
+        if not isinstance(raw, dict):
             return None
+        when = _aware_utc(raw.get("time_utc"))
+        result, ok = raw.get("result"), raw.get("ok")
+        if when is None or not isinstance(result, str) or not isinstance(ok, bool):
+            return None
+        percent = raw.get("percent_used")
         if not isinstance(percent, int | float) or isinstance(percent, bool):
             percent = None
-        return RunRecord(time_utc, result, ok, None if percent is None else float(percent))
-    except (OSError, ValueError, KeyError, TypeError):
+        return RunRecord(when.isoformat(), result, ok, None if percent is None else float(percent))
+    except (OSError, ValueError):
         return None
 
 
 def first_seen(directory: Path | None = None, *, now: datetime | None = None) -> datetime:
     """When this app first evaluated task health (a stand-in for install age, which Windows'
     task query does not expose). Written once on first call; if it cannot be written or read the
-    answer is `now`, i.e. a fresh install never warns "never ran" on a broken data dir."""
+    answer is `now`, i.e. a fresh install never warns "never ran" on a broken data dir. A stored
+    value that is naive, pre-2000 or in the future (clock change) is rewritten with `now`."""
     current = now if now is not None else datetime.now(UTC)
     path = (directory if directory is not None else health_dir()) / FIRST_SEEN_FILE
     try:
-        return datetime.fromisoformat(json.loads(path.read_text(encoding="utf-8"))["time_utc"])
-    except (OSError, ValueError, KeyError, TypeError):
+        raw = _read_json(path)
+        stored = _aware_utc(raw.get("time_utc")) if isinstance(raw, dict) else None
+        if stored is not None and stored <= current + FUTURE_SKEW:
+            return stored
+    except (OSError, ValueError):
         pass
     try:
         _atomic_write(path, json.dumps({"time_utc": current.isoformat()}))
     except Exception:
         logger.warning("task_health.first_seen_write_failed", path=str(path), exc_info=True)
     return current
-
-
-def _parse_utc(value: str | None) -> datetime | None:
-    if value is None:
-        return None
-    parsed = datetime.fromisoformat(value)
-    return parsed if parsed.tzinfo is not None else parsed.astimezone()
 
 
 def evaluate(
@@ -212,42 +282,62 @@ def evaluate(
     """The stale rules. `windows` is None when the Windows query failed (unknown: the verdict
     then rests on the app's own record alone).
 
-    Stale when, in this order: the task is not registered; it is disabled; Windows' last result
-    is a real failure (anything but 0, "running", "not yet run"); or no successful run is known
-    for MORE than `STALE_AFTER_HOURS` (exactly 12 h is not yet stale). A success is the app's
-    last `ok` record, or Windows' last run time when its result was 0 -- whichever is newer, so
-    an upgrade from a build that wrote no records does not warn until a run actually fails.
-    With no success evidence at all (fresh install) it is stale only once the app itself has
+    The app's own record is authoritative about a run's OUTCOME (a check can exit 0 while failing
+    to measure the disk or to deliver its alert). A success is the latest `ok` record, plus
+    Windows' last run time when its result was 0 and either there is no record at all (an upgrade
+    from a build that wrote none) or that run is newer than the record by more than
+    `WINDOWS_RUN_NEWER_TOLERANCE` and the record is not a failure. A record dated more than
+    `FUTURE_SKEW` ahead of now is untrusted: never a success, never failure evidence.
+
+    Stale when, in this order: not registered; disabled; (running now: never stale, it is catching
+    up); Windows' last result is a real failure (anything but 0 / running / not yet run); the
+    latest record is a failure; no success known for MORE than `STALE_AFTER_HOURS` (exactly 12 h is
+    not stale). With no success evidence at all (fresh install) it is stale only once the app has
     been observing for more than 12 h (`first_seen_at`)."""
     current = now if now is not None else datetime.now(UTC)
-    successes: list[datetime] = []
-    if record is not None and record.ok:
-        parsed = _parse_utc(record.time_utc)
-        if parsed is not None:
-            successes.append(parsed)
-    if windows is not None and windows.last_result == _RESULT_OK:
-        parsed = _parse_utc(windows.last_run_time)
-        if parsed is not None:
-            successes.append(parsed)
-    last_success = max(successes) if successes else None
-    last_success_utc = last_success.astimezone(UTC).isoformat() if last_success else None
+    rec_time = _aware_utc(record.time_utc) if record is not None else None
+    trusted = record is not None and rec_time is not None and rec_time <= current + FUTURE_SKEW
 
-    reason: str | None = None
+    successes: list[datetime] = []
+    if trusted and record is not None and record.ok and rec_time is not None:
+        successes.append(rec_time)
+    win_time = _aware_utc(windows.last_run_time) if windows is not None else None
+    windows_ran_ok = windows is not None and windows.last_result == _RESULT_OK
+    if windows_ran_ok and win_time is not None:
+        newer_than_record = (
+            trusted
+            and record is not None
+            and record.ok
+            and rec_time is not None
+            and win_time - rec_time > WINDOWS_RUN_NEWER_TOLERANCE
+        )
+        if record is None or newer_than_record:
+            successes.append(win_time)
+    last_success = max(successes) if successes else None
+    last_success_utc = last_success.isoformat() if last_success else None
+
+    def verdict(reason: str | None, *, running: bool = False) -> Verdict:
+        return Verdict(reason is not None, reason, last_success_utc, running)
+
     if windows is not None and not windows.registered:
-        reason = "not_registered"
-    elif windows is not None and windows.state == "Disabled":
-        reason = "disabled"
-    elif (
+        return verdict("not_registered")
+    if windows is not None and windows.state == "Disabled":
+        return verdict("disabled")
+    if windows is not None and windows.state == "Running":
+        return verdict(None, running=True)
+    if (
         windows is not None
         and windows.last_result is not None
         and (windows.last_result & 0xFFFFFFFF) not in _NOT_FAILURES
     ):
-        reason = "windows_result"
-    else:
-        limit_s = STALE_AFTER_HOURS * 3600.0
-        if last_success is not None:
-            if (current - last_success).total_seconds() > limit_s:
-                reason = "no_recent_success"
-        elif (current - first_seen_at).total_seconds() > limit_s:
-            reason = "never_ran"
-    return Verdict(stale=reason is not None, reason=reason, last_success_utc=last_success_utc)
+        return verdict("windows_result")
+    if trusted and record is not None and not record.ok:
+        return verdict("last_run_failed")
+    limit_s = STALE_AFTER_HOURS * 3600.0
+    if last_success is not None:
+        return verdict(
+            "no_recent_success" if (current - last_success).total_seconds() > limit_s else None
+        )
+    if (current - first_seen_at).total_seconds() > limit_s:
+        return verdict("never_ran")
+    return verdict(None)

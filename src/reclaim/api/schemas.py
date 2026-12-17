@@ -840,6 +840,8 @@ class TaskHealthOut(BaseModel):
     stale_reason: str | None = None
     warning: str | None = None
     last_success_utc: str | None = None
+    # Neutral, non-alarming remark (e.g. the task is running right now and catching up).
+    note: str | None = None
     recorded: TaskRunRecordOut | None = None
     windows: TaskWindowsViewOut
 

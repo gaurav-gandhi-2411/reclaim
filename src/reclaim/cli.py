@@ -1299,6 +1299,7 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
     # The toast's growth line below only READS history already stored, so it stays fast.
     result = check_disk_space(config.notifications, state_path=state_path)
     toast_note = ""
+    toast_delivered: bool | None = None  # None = no toast was due
     if result.should_notify:
         if config.growth.enabled:
             line = growth_alerts.recent_growth_line(
@@ -1306,21 +1307,26 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
             )
             result = dataclasses.replace(result, growth_line=line)
         # Debounce only once Windows accepted the toast: a refused one retries on the next run.
-        if send_disk_space_toast(result):
+        toast_delivered = send_disk_space_toast(result)
+        if toast_delivered:
             record_notified(state_path)
             toast_note = " toast=sent"
         else:
             toast_note = " toast=not_delivered"
     # Last, so a run killed before this point leaves the previous record (its age is the signal).
     # Never raises: a failed write must not change this run's exit code or the alert above.
-    if toast_note:
-        outcome = "low_disk_toast_sent" if "sent" in toast_note else "low_disk_toast_not_delivered"
+    if toast_delivered is not None:
+        outcome = "low_disk_toast_sent" if toast_delivered else "low_disk_toast_not_delivered"
+    elif result.reason == "measurement_failed":
+        outcome = "measurement_failed"
+    elif result.reason == "disabled":
+        outcome = "notifications_off"  # a completed check; the owner chose no alerts
     else:
-        outcome = "measurement_failed" if result.reason == "measurement_failed" else "ok"
+        outcome = "ok"
     task_health.record_run(
         "disk_check",
         outcome,
-        ok=outcome in ("ok", "low_disk_toast_sent"),
+        ok=outcome in ("ok", "low_disk_toast_sent", "notifications_off"),
         percent_used=result.percent_used,
         directory=state_path.parent,
     )
@@ -1366,9 +1372,14 @@ def _run_growth(args: argparse.Namespace) -> int:
         # Before the config load: it needs the elevation check first and logs a bad config itself.
         return _run_growth_reconcile_task(args)
     config = _load_config_or_none("growth", args.config)
-    if config is None:
-        return 1
     db_path: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
+    if config is None:
+        if args.growth_action == "snapshot" and args.scheduled:
+            # The task ran but could not do its job: say so, or its record just goes stale.
+            task_health.record_run(
+                "growth_snapshot", "config_invalid", ok=False, directory=db_path.parent
+            )
+        return 1
     if args.growth_action == "snapshot" and args.scheduled:
         # Before the store is opened here: `scheduled_snapshot` opens it itself and is due-gated.
         return _run_growth_scheduled(args, config, db_path)

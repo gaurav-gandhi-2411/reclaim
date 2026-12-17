@@ -72,6 +72,7 @@ def test_a_replace_failure_leaves_the_previous_record(
     monkeypatch.undo()
     rec = task_health.read_record("disk_check", tmp_path)
     assert rec is not None and rec.result == "ok"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["disk_check_last_run.json"]  # no tmp
 
 
 @pytest.mark.parametrize(
@@ -112,7 +113,7 @@ def test_exactly_twelve_hours_is_not_stale_but_a_second_more_is() -> None:
 
 def test_a_failed_record_is_not_a_success() -> None:
     verdict = evaluate(_record(1, ok=False), None, first_seen_at=OLD_INSTALL, now=NOW)
-    assert verdict.stale and verdict.reason == "never_ran"  # old install, no success ever
+    assert verdict.stale and verdict.reason == "last_run_failed"
     assert verdict.last_success_utc is None
 
 
