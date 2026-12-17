@@ -382,7 +382,29 @@ def test_owner_query_passes_the_task_name_out_of_band_and_forces_utf8() -> None:
     assert not any(op in script for op in ("-ceq", "-like", "-match"))
     # No progress record on stderr to corrupt the JSON; an empty root folder is not an error.
     assert "$ProgressPreference = 'SilentlyContinue'" in script
-    assert "Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue" in script
+    assert "-ErrorAction SilentlyContinue -ErrorVariable ev" in script
+    # ...but ONLY the "not found" error is tolerated; anything else exits non-zero (fail closed).
+    assert "-notlike 'CmdletizationQuery_NotFound_TaskPath*'" in script
+    assert "exit 3" in script
+
+
+@pytest.mark.parametrize(
+    "owner", [r"\\server\share\Reclaim\reclaim.exe", "Q:\\Reclaim\\reclaim.exe"]
+)
+def test_reconcile_does_not_overwrite_an_owner_it_cannot_see(
+    tmp_path: Path, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A network share or a disconnected drive letter: "not a file" does not prove an orphan.
+    real_exists = Path.exists
+    monkeypatch.setattr(
+        Path, "exists", lambda p: False if str(p).upper() == "Q:\\" else real_exists(p)
+    )
+    fake = FakeSchtasks()
+
+    status = _reconcile(tmp_path, fake, query=_owner(owner))
+
+    assert "could not tell" in status and "not overwriting" in status
+    assert fake.calls == []
 
 
 def test_reconcile_never_issues_a_delete(tmp_path: Path) -> None:
@@ -641,7 +663,9 @@ def test_uninstaller_removes_the_growth_task_with_the_name_the_app_registers() -
     )
     assert helper is not None
     for clause in (
-        "Result := S <> '';",
+        "Result := (Length(S) >= 3) and (S[2] = ':') and (S[3] = '\\') and "
+        "DirExists(Copy(S, 1, 3));",
+        "if not Result then",
         "(Ord(S[I]) < 32)",
         "(Ord(S[I]) > 126)",
         "(S[I] = '?')",

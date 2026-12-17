@@ -283,6 +283,18 @@ def reconcile_task(
             message = f"task '{name}' is owned by another install at {other}; not overwritten."
             record_failure(message, diag_log_path=diag)
             return message
+        # "Not a file" proves an orphan only on a local drive that is there: an owner on a
+        # network share, or on a drive letter that is disconnected right now, may be a present
+        # install we just cannot see. Fail closed.
+        anchor = PureWindowsPath(owner.path).anchor
+        if anchor.startswith("\\\\") or not Path(anchor).exists():
+            message = (
+                f"could not tell whether the task '{name}' belongs to another install "
+                f"(its owner {other} is on a network share or a drive that is not available); "
+                "not overwriting it."
+            )
+            record_failure(message, diag_log_path=diag)
+            return message
     registered = register_task(exe_path=exe, username=username, runner=runner, diag_log_path=diag)
     note = "" if config.growth.enabled else " Growth is off in config.toml: it does nothing yet."
     return f"growth snapshot task '{registered}' is up to date.{note}"
@@ -306,15 +318,20 @@ class _Owner:
 # would call it "absent" and skip the owner check. `actions` lets the caller refuse anything but
 # exactly one action. Progress records are silenced (Windows PowerShell 5.1 can write a CLIXML
 # progress record to redirected stderr on the module's first import, which the runner appends to
-# the JSON), and an empty root folder is "absent", not an error.
+# the JSON), and an empty root folder is "absent", not an error. ONLY that "not found" error is
+# tolerated: -ErrorAction SilentlyContinue alone also swallows real query failures (a review
+# showed a WildcardPatternException swallowed the same way), which would read as "absent" and
+# overwrite another install's task; any other collected error exits 3, so the caller fails closed.
 _OWNER_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
     "$ProgressPreference = 'SilentlyContinue'; "
     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
     "$n = $env:RECLAIM_TASK_NAME; "
-    "$t = Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue "
-    "| Where-Object { $_.TaskName -eq $n } "
-    "| Select-Object -First 1; "
+    "$all = Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue -ErrorVariable ev; "
+    "$bad = @($ev | Where-Object { "
+    "[string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound_TaskPath*' }); "
+    "if ($bad.Count -gt 0) { [Console]::Error.WriteLine([string]$bad[0]); exit 3 }; "
+    "$t = $all | Where-Object { $_.TaskName -eq $n } | Select-Object -First 1; "
     "if (-not $t) { '{\"registered\":false}'; exit 0 }; "
     "$a = @($t.Actions); "
     "$c = $null; if ($a.Count -ge 1) { $c = [string]$a[0].Execute }; "

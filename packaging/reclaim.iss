@@ -171,7 +171,12 @@ function IsFaithfulAsciiPath(const S: String): Boolean;
 var
   I: Integer;
 begin
-  Result := S <> '';
+  // Only a plain local `X:\...` path on a drive that is there right now: a relative path would
+  // resolve against the uninstaller's cwd, and a network share or a disconnected drive may hold a
+  // present install we just cannot see. Same rules as growth_schedule.reconcile_task.
+  Result := (Length(S) >= 3) and (S[2] = ':') and (S[3] = '\') and DirExists(Copy(S, 1, 3));
+  if not Result then
+    Exit;
   for I := 1 to Length(S) do
     if (Ord(S[I]) < 32) or (Ord(S[I]) > 126) or (S[I] = '?') or (S[I] = '"') or
        (S[I] = '%') then
