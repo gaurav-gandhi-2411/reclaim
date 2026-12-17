@@ -18,6 +18,7 @@ from reclaim import (
     growth_schedule,
     regenerable,
     relocate_cli,
+    task_health,
 )
 from reclaim.app_paths import data_root
 from reclaim.config import Config, exclusion_patterns, load_config, load_effective_config
@@ -1273,10 +1274,14 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
     )
 
     config_path: Path = args.config
+    state_path = args.state if args.state is not None else DEFAULT_STATE_PATH
     config = _load_config_or_none("check-disk-space", config_path)
     if config is None:
+        # A record of the failure too: the dashboard warns on "no successful check", not silence.
+        task_health.record_run(
+            "disk_check", "config_invalid", ok=False, directory=state_path.parent
+        )
         return 1
-    state_path = args.state if args.state is not None else DEFAULT_STATE_PATH
 
     if args.apply_snooze:
         apply_snooze(state_path, snooze_days=config.notifications.snooze_days)
@@ -1306,6 +1311,19 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
             toast_note = " toast=sent"
         else:
             toast_note = " toast=not_delivered"
+    # Last, so a run killed before this point leaves the previous record (its age is the signal).
+    # Never raises: a failed write must not change this run's exit code or the alert above.
+    if toast_note:
+        outcome = "low_disk_toast_sent" if "sent" in toast_note else "low_disk_toast_not_delivered"
+    else:
+        outcome = "measurement_failed" if result.reason == "measurement_failed" else "ok"
+    task_health.record_run(
+        "disk_check",
+        outcome,
+        ok=outcome in ("ok", "low_disk_toast_sent"),
+        percent_used=result.percent_used,
+        directory=state_path.parent,
+    )
     print(  # noqa: T201
         f"reclaim check-disk-space: status={result.status} reason={result.reason} "
         f"percent_used={result.percent_used} threshold={result.threshold_percent}"
@@ -1411,6 +1429,9 @@ def _run_growth_scheduled(args: argparse.Namespace, config: Config, db_path: Pat
         except Exception:  # the toast is secondary to the snapshot that already ran
             structlog.get_logger(__name__).warning("growth.toast_failed", exc_info=True)
             toast = "failed"
+    task_health.record_run(
+        "growth_snapshot", status, ok=status != "failed", directory=db_path.parent
+    )
     print(f"reclaim growth snapshot: growth_snapshot={status} growth_toast={toast}")  # noqa: T201
     return 0
 

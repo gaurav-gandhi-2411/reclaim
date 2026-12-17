@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from reclaim.api import ai_orchestration, growth_api, service
+from reclaim.api import ai_orchestration, growth_api, service, task_health_api
 from reclaim.api.schemas import (
     AIAnalysisStatusOut,
     AISuggestionsResponse,
@@ -41,6 +41,7 @@ from reclaim.api.schemas import (
     RestoreStatusOut,
     ScanRequest,
     ScanStatusOut,
+    ScheduledTasksHealthOut,
     SetAnthropicKeyRequest,
     SettingsResponse,
     SuggestedScanRootsResponse,
@@ -830,6 +831,16 @@ def update_autoclean_setting(
         return service.update_autoclean_setting(get_state(request), enabled=payload.enabled)
     except (AutoCleanScheduleError, ConfigEditError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# --- Background-task health: the always-visible "has the disk check actually run?" banner --------
+
+
+@router.get("/health/scheduled-tasks", response_model=ScheduledTasksHealthOut)
+def scheduled_tasks_health() -> ScheduledTasksHealthOut:
+    """200 always: a Windows query that fails or times out is `windows.status == "unknown"` and
+    the verdict then rests on the tasks' own last-run records."""
+    return task_health_api.build_health()
 
 
 # --- ADR-0046: disk growth attribution (read-only) ----------------------------------------------

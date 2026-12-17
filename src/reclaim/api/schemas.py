@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from reclaim.executor import PreflightSkipReason, QuarantineMethod
@@ -796,6 +798,59 @@ class AutoCleanSettingOut(BaseModel):
     last_run_time: str | None = None
     last_result: int | None = None
     next_run_time: str | None = None
+
+
+# --- Background-task health (GET /api/health/scheduled-tasks; reclaim.task_health) -------------
+# Two independent views of each scheduled task: what the task itself last recorded and what
+# Windows says. `windows.status == "unknown"` = the Windows query failed or timed out; the stale
+# verdict then rests on the recorded run alone. All sentences are server-built plain text (the UI
+# only ever assigns them via textContent).
+class TaskRunRecordOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    time_utc: str
+    result: str
+    result_label: str
+    ok: bool
+    percent_used: float | None = None
+
+
+class TaskWindowsViewOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ok", "unknown"]
+    registered: bool | None = None
+    state: str | None = None
+    last_run_time: str | None = None
+    last_result: int | None = None
+    last_result_text: str | None = None
+    next_run_time: str | None = None
+
+
+class TaskHealthOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: Literal["disk_check", "growth_snapshot"]
+    label: str
+    task_name: str
+    interval_hours: float
+    stale_after_hours: float
+    stale: bool
+    # not_registered | disabled | windows_result | no_recent_success | never_ran
+    stale_reason: str | None = None
+    warning: str | None = None
+    last_success_utc: str | None = None
+    recorded: TaskRunRecordOut | None = None
+    windows: TaskWindowsViewOut
+
+
+class ScheduledTasksHealthOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    checked_at: str
+    any_stale: bool
+    disk_check: TaskHealthOut
+    growth_snapshot: TaskHealthOut
 
 
 class UpdateAutoCleanSettingRequest(BaseModel):
