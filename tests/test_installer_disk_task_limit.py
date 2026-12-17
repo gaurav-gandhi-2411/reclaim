@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 # The installer's disk-space task ("Reclaim Disk Space Check (<user>)") runs `check-disk-space`,
-# which takes a growth snapshot bounded by `[growth] budget_seconds` plus unbounded index queries.
-# A 2-minute ExecutionTimeLimit once equalled that budget: the measured run took 157 s, Task
-# Scheduler killed it every time (0x41306), and neither the snapshot nor the low-disk alert ever
-# completed. This gate keeps the limit above the budget with real margin.
+# which does only the low-disk check and its toast: measured 0.83-1.01 s (installed build 14,
+# snapshot not due, 3 runs, 17 Dec 2026). It once also ran the growth snapshot (~150 s) under a
+# 2-minute limit, so Task Scheduler killed every due run (0x41306) before the check ran and the
+# alert was dead for six weeks. The snapshot now has its own task (growth_schedule.py, PT15M); this
+# gate pins the alert task's limit to a short value so the two can never be merged back unnoticed.
 import re
 from pathlib import Path
 
+from reclaim import growth_schedule
 from reclaim.config import GrowthConfig
 
 _ISS = Path(__file__).parent.parent / "packaging" / "reclaim.iss"
-_MARGIN_SECONDS = 5 * 60
+_EXPECTED_LIMIT = "PT2M"
 
 
 def _iso_duration_seconds(value: str) -> int:
@@ -21,16 +23,22 @@ def _iso_duration_seconds(value: str) -> int:
     return hours * 3600 + minutes * 60 + seconds
 
 
-def test_disk_space_task_limit_exceeds_the_snapshot_budget_by_five_minutes() -> None:
+def test_disk_space_task_limit_is_two_minutes() -> None:
     text = _ISS.read_text(encoding="utf-8")
     limits = re.findall(r"<ExecutionTimeLimit>([^<]+)</ExecutionTimeLimit>", text)
-    assert len(limits) == 1, f"expected exactly one task limit in reclaim.iss, found {limits}"
-    limit = _iso_duration_seconds(limits[0])
+    assert limits == [_EXPECTED_LIMIT], f"expected the one disk task limit, found {limits}"
+
+
+def test_disk_space_task_command_never_includes_the_snapshot() -> None:
+    text = _ISS.read_text(encoding="utf-8")
+    assert "<Arguments>check-disk-space</Arguments>" in text
+
+
+def test_growth_task_limit_exceeds_the_snapshot_budget_with_real_margin() -> None:
+    # The snapshot's ~27 s of index queries sit outside `budget_seconds`; 5 min covers them 10x.
+    limit = _iso_duration_seconds(growth_schedule._EXECUTION_TIME_LIMIT)
     budget = GrowthConfig().budget_seconds
-    assert limit >= budget + _MARGIN_SECONDS, (
-        f"ExecutionTimeLimit {limits[0]} ({limit}s) must exceed the default growth snapshot "
-        f"budget ({budget}s) by at least {_MARGIN_SECONDS}s"
-    )
+    assert limit >= budget + 5 * 60
 
 
 def test_iso_duration_parser() -> None:

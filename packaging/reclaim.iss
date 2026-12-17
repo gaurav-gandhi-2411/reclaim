@@ -83,6 +83,12 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameter
 ; the critical path, `skipifdoesntexist` skips it if the exe is somehow absent, and the command's
 ; own failure detail goes to data\task_registration_diagnostic.log.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "auto-clean --reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
+; The growth snapshot has its own scheduled task (it takes ~150 s; the 80 % disk check shares
+; none of that and keeps a 2-minute limit). Same upgrade story and flags as the auto-clean
+; step above, except: it is registered on every install/upgrade whatever [growth] enabled says (the
+; scheduled command does no growth IO while growth is off), never deleted, and a task owned by
+; another still-present install is left alone. Failure detail: data\task_registration_diagnostic.log.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "growth reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Parameters: "dashboard"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent unchecked
 
 [Registry]
@@ -141,6 +147,43 @@ begin
   StringChangeEx(Escaped, '<', '&lt;', True);
   StringChangeEx(Escaped, '>', '&gt;', True);
   Result := Escaped;
+end;
+
+// Inverse of XmlEscape for the same three entities (&amp; last, so `&amp;lt;` stays `&lt;`): the
+// <Command> text schtasks hands back is escaped, but FileExists needs the real path.
+function XmlUnescape(const S: String): String;
+var
+  Plain: String;
+begin
+  Plain := S;
+  StringChangeEx(Plain, '&lt;', '<', True);
+  StringChangeEx(Plain, '&gt;', '>', True);
+  StringChangeEx(Plain, '&amp;', '&', True);
+  Result := Plain;
+end;
+
+// True only for printable ASCII with no '?'. GetRegisteredTaskCommandPath reads schtasks text
+// through the console code page, so a non-ASCII owner path can come back garbled; a garbled path
+// then "does not exist" and would look like an orphan. The orphan-delete clause uses this to fail
+// closed: an owner path it cannot read faithfully is never treated as gone. A quoted path or one
+// with an environment variable (%VAR%) is also refused: FileExists would not see the real file.
+function IsFaithfulAsciiPath(const S: String): Boolean;
+var
+  I: Integer;
+begin
+  // Only a plain local `X:\...` path on a drive that is there right now: a relative path would
+  // resolve against the uninstaller's cwd, and a network share or a disconnected drive may hold a
+  // present install we just cannot see. Same rules as growth_schedule.reconcile_task.
+  Result := (Length(S) >= 3) and (S[2] = ':') and (S[3] = '\') and DirExists(Copy(S, 1, 3));
+  if not Result then
+    Exit;
+  for I := 1 to Length(S) do
+    if (Ord(S[I]) < 32) or (Ord(S[I]) > 126) or (S[I] = '?') or (S[I] = '"') or
+       (S[I] = '%') then
+    begin
+      Result := False;
+      Exit;
+    end;
 end;
 
 // AY1 (2026-08-24 audit): `SaveStringToFile`'s second parameter is `AnsiString` -- Inno's Pascal
@@ -372,7 +415,12 @@ begin
     '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>' + #13#10 +
     '    <StartWhenAvailable>true</StartWhenAvailable>' + #13#10 +
     '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>' + #13#10 +
-    '    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>' + #13#10 +
+    // The check runs alone and measured 0.83-1.01 s with no toast due (installed build 14,
+    // snapshot not due, 3 runs, 17 Dec 2026; a due toast adds a few seconds), so 2 minutes is
+    // >100x margin. The growth snapshot that used to
+    // share this task (~150 s) now has its own 'Reclaim Growth Snapshot' task and limit
+    // (growth_schedule.py); build 14's 2-minute limit killed it here and took the alert down.
+    '    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>' + #13#10 +
     '  </Settings>' + #13#10 +
     '  <Actions Context="Author">' + #13#10 +
     '    <Exec>' + #13#10 +
@@ -478,10 +526,39 @@ begin
   TaskName := 'Reclaim Weekly Auto-Clean (' + ExpandConstant('{username}') + ')';
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
-  if (CurrentOwnerPath = '') or (CurrentOwnerPath = ThisExePath) then
+  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then
     // Best-effort: an absent task or a failed delete never fails the uninstall.
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+// The growth snapshot task is registered by reclaim.exe itself (`growth reconcile-task`, the [Run]
+// step above), so nothing removed it on uninstall. Same BM3 ownership guard as
+// UnregisterAutoCleanTask. The name must equal growth_schedule.task_name()
+// (tests/test_growth_schedule.py).
+procedure UnregisterGrowthTask();
+var
+  ResultCode: Integer;
+  TaskName, ThisExePath, CurrentOwnerPath: String;
+begin
+  TaskName := 'Reclaim Growth Snapshot (' + ExpandConstant('{username}') + ')';
+  ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
+  CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
+  // CompareText, not `=`: the app registers the path via Path.resolve() (canonical case, 8.3
+  // names expanded), which may differ in case from {app}. An owner path that no longer exists is
+  // an orphan, safe to delete (the unescape is only for FileExists; the compare stays escaped),
+  // but only when the path was read faithfully (IsFaithfulAsciiPath): otherwise keep the task.
+  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) or
+     (IsFaithfulAsciiPath(CurrentOwnerPath) and
+      not FileExists(XmlUnescape(CurrentOwnerPath))) then
+  begin
+    // Best-effort throughout. `/end` first: a snapshot that started after InitializeUninstall
+    // killed the running processes would otherwise hold reclaim.exe open while files are removed.
+    Exec('schtasks.exe', '/end /tn "' + TaskName + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -572,6 +649,7 @@ begin
     // removes it automatically.
     UnregisterDiskSpaceTask();
     UnregisterAutoCleanTask();
+    UnregisterGrowthTask();
   end;
 
   if CurUninstallStep = usPostUninstall then
