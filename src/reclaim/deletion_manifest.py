@@ -4,16 +4,20 @@ from __future__ import annotations
 # apply run actually removed (`path`, `size`, `mtime` UTC ISO, `rule`, `kind`), plus one line per
 # native-tool run (the tool deletes, Reclaim cannot enumerate its files). The manifest is an
 # AUDIT AID, not a gate: this module only ever RECORDS what the deleters in `reclaim.regenerable`
-# already did. A write error is logged once and the clean carries on; the run's audit row then says
-# `manifest_incomplete`. The only thing here that deletes is `rotate`, and it touches nothing but
-# regular files directly inside the manifest folder whose names are exactly `<12 hex>.jsonl`.
+# already did, and recording must be incapable of affecting a deletion. So every method here that a
+# deleter or the run loop calls catches `Exception` (not just OSError: an odd mtime or a
+# filename that cannot be encoded is a ValueError/OverflowError, not an I/O error), logs once,
+# and marks the manifest incomplete; the run's audit row then says `manifest_incomplete`. The
+# only thing here that deletes is `rotate`, and it touches nothing but regular files directly
+# inside a plain (non-link) manifest folder whose names are exactly `<12 hex>.jsonl`.
+# (`RealProfileAccessError`, the pytest refusal, is a BaseException on purpose and still raises.)
 import contextlib
 import json
 import os
 import re
 import stat
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Literal
 
@@ -30,7 +34,9 @@ RUN_FILE_RE = re.compile(r"[0-9a-f]{12}\.jsonl")
 # Per-run bounds. 100,000 listed entries is ~30 MB at ~300 B a line: far above a normal weekly
 # run (the 5 Nov run removed 2,358 temp files) but enough to bound a pathological one (a cache
 # of millions of tiny files). The byte cap is the backstop for very long paths. Past either, only
-# counts and bytes keep summing and the footer says `truncated`.
+# counts and bytes keep summing and the footer says `truncated`. The byte cap counts every line
+# already written PLUS the buffered ones, so a run overshoots it by at most one line (plus the
+# footer, which is always written).
 MAX_ENTRIES_PER_RUN = 100_000
 MAX_BYTES_PER_RUN = 64 * 1024 * 1024
 # Retention across runs: newest 100 run files AND 256 MiB in total (oldest removed first).
@@ -40,16 +46,32 @@ MAX_TOTAL_BYTES = 256 * 1024 * 1024
 FLUSH_EVERY = 500
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 EntryKind = Literal["file", "dir"]
 
 
-def _utc_iso(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp, UTC).isoformat()
+def _mtime_fields(timestamp: float) -> dict[str, object]:
+    """`mtime` as UTC ISO text. Total: epoch + timedelta works for pre-1970 and 1601-era values
+    that `datetime.fromtimestamp` rejects on Windows; anything still unrepresentable (NaN, beyond
+    year 9999) is recorded as `mtime: null` plus the raw number in `mtime_raw`."""
+    try:
+        return {"mtime": (_EPOCH + timedelta(seconds=timestamp)).isoformat()}
+    except (OverflowError, ValueError, OSError):
+        return {"mtime": None, "mtime_raw": repr(timestamp)}
 
 
 def _is_reparse(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_plain_dir(directory: Path) -> bool:
+    """True only for a real directory that is not a link/junction (lstat, never followed)."""
+    try:
+        st = directory.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not _is_reparse(st)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +82,7 @@ class ManifestSummary:
 
 
 class DeletionManifest:
-    """Writer for one run's manifest. Never raises for an I/O problem (see module docstring)."""
+    """Writer for one run's manifest. No method below raises `Exception` (see module comment)."""
 
     def __init__(
         self,
@@ -84,9 +106,10 @@ class DeletionManifest:
         candidate = f"{run_id}.jsonl"
         self.name: str | None = candidate if RUN_FILE_RE.fullmatch(candidate) else None
         self.incomplete = False
-        self.files = self.dirs = self.tool_runs = self.listed = self.unlisted = 0
+        self.files = self.links = self.dirs = self.tool_runs = self.listed = self.unlisted = 0
         self.bytes_removed = 0
         self._written_bytes = 0
+        self._pending_bytes = 0
         self._buffer: list[str] = []
         self._fh: IO[str] | None = None
         self._open(started_at, trigger)
@@ -102,10 +125,11 @@ class DeletionManifest:
             )
         self.incomplete = True
         self._buffer.clear()
-        if self._fh is not None:
-            with contextlib.suppress(OSError):
-                self._fh.close()
-            self._fh = None
+        self._pending_bytes = 0
+        fh, self._fh = self._fh, None
+        if fh is not None:
+            with contextlib.suppress(Exception):
+                fh.close()
 
     def mark_incomplete(self, what: str) -> None:
         """Something was removed that this manifest could not list."""
@@ -124,39 +148,53 @@ class DeletionManifest:
             return
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
-            self._fh = (self.directory / self.name).open("w", encoding="utf-8")
+            if not _is_plain_dir(self.directory):
+                # A junction/symlink here would send the writer (and rotation) elsewhere.
+                self._fail(f"{self.directory} is not a plain directory (link or not a folder)")
+                return
+            # Mode "x": an existing manifest is never truncated or overwritten. newline="\n":
+            # bytes counted == bytes written on Windows.
+            self._fh = (self.directory / self.name).open("x", encoding="utf-8", newline="\n")
             self._emit(
                 {
                     "header": True,
                     "run_id": self.run_id,
-                    "started_utc": _utc_iso(started_at),
+                    "started_utc": (_EPOCH + timedelta(seconds=started_at)).isoformat(),
                     "apply": True,
                     "trigger": trigger,
                 }
             )
             self._flush()
-        except OSError as exc:
+        except Exception as exc:
             self._fail("open", exc)
 
     def _emit(self, obj: dict[str, object]) -> None:
         if self._fh is None:
             return
-        self._buffer.append(json.dumps(obj, ensure_ascii=False))
+        # ensure_ascii=True: a filename that is not valid Unicode (an unpaired surrogate is legal
+        # on NTFS) is written as a \udXXX escape instead of failing the UTF-8 encode later.
+        line = json.dumps(obj)
+        self._buffer.append(line)
+        self._pending_bytes += len(line) + 1
 
     def _flush(self) -> None:
         if self._fh is None or not self._buffer:
             return
         text = "\n".join(self._buffer) + "\n"
-        self._buffer.clear()
         try:
             self._fh.write(text)
             self._fh.flush()
-            self._written_bytes += len(text.encode("utf-8"))
-        except OSError as exc:
+        except Exception as exc:
             self._fail("write", exc)
+            return
+        # Cleared only AFTER a successful write, so a failed flush never silently drops lines.
+        self._written_bytes += len(text)  # ASCII, so characters == bytes
+        self._buffer.clear()
+        self._pending_bytes = 0
 
     def _room(self) -> bool:
-        return self.listed < self.max_entries and self._written_bytes < self.max_bytes
+        used = self._written_bytes + self._pending_bytes
+        return self.listed < self.max_entries and used < self.max_bytes
 
     def _add(self, obj: dict[str, object]) -> None:
         if self._fh is None:
@@ -178,25 +216,29 @@ class DeletionManifest:
         *,
         link: bool = False,
     ) -> None:
-        """Call ONLY after the removal of `path` succeeded; `st` is its lstat from before."""
-        if kind == "dir":
-            self.dirs += 1
-        else:
-            self.files += 1
-            self.bytes_removed += st.st_size
-        entry: dict[str, object] = {
-            "path": path,
-            "size": st.st_size if kind == "file" else 0,
-            "mtime": _utc_iso(st.st_mtime),
-            "rule": rule,
-            "kind": kind,
-        }
-        if link:
-            entry["link"] = True
+        """Call ONLY after the removal of `path` succeeded; `st` is its lstat from before.
+        Never raises. A removed link is counted in `links`, with 0 bytes (like the run report)."""
         try:
+            if link:
+                self.links += 1
+            elif kind == "dir":
+                self.dirs += 1
+            else:
+                self.files += 1
+                self.bytes_removed += st.st_size
+            entry: dict[str, object] = {
+                "path": path,
+                "size": st.st_size if kind == "file" else 0,
+                **_mtime_fields(st.st_mtime),
+                "rule": rule,
+                "kind": kind,
+            }
+            if link:
+                entry["link"] = True
             self._add(entry)
-        except Exception as exc:  # the manifest must never break a clean
-            self._fail("record", exc)
+        except Exception:  # the manifest must never break a clean; later entries still list
+            logger.warning("regenerable.manifest_entry_failed", run_id=self.run_id, exc_info=True)
+            self.incomplete = True
 
     def record_tool(
         self,
@@ -207,8 +249,9 @@ class DeletionManifest:
         bytes_after: int,
         status: str,
     ) -> None:
-        self.tool_runs += 1
+        """Never raises."""
         try:
+            self.tool_runs += 1
             self._add(
                 {
                     "rule": rule,
@@ -221,8 +264,9 @@ class DeletionManifest:
                     "note": "files removed by the tool itself, not enumerated",
                 }
             )
-        except Exception as exc:
-            self._fail("record", exc)
+        except Exception:
+            logger.warning("regenerable.manifest_entry_failed", run_id=self.run_id, exc_info=True)
+            self.incomplete = True
 
     def close(self, finished_at: float) -> ManifestSummary:
         """Writes the footer, closes the file and rotates old manifests. Never raises."""
@@ -231,8 +275,9 @@ class DeletionManifest:
                 {
                     "footer": True,
                     "run_id": self.run_id,
-                    "finished_utc": _utc_iso(finished_at),
+                    "finished_utc": (_EPOCH + timedelta(seconds=finished_at)).isoformat(),
                     "files_deleted": self.files,
+                    "links_deleted": self.links,
                     "dirs_deleted": self.dirs,
                     "bytes_deleted": self.bytes_removed,
                     "tool_runs": self.tool_runs,
@@ -243,18 +288,21 @@ class DeletionManifest:
                 }
             )
             self._flush()
-            if self._fh is not None:
-                self._fh.close()
-                self._fh = None
-        except OSError as exc:
+            fh, self._fh = self._fh, None
+            if fh is not None:
+                fh.close()
+        except Exception as exc:
             self._fail("close", exc)
         if self.name is not None:
-            rotate(
-                self.directory,
-                keep=self.name,
-                max_files=self.max_files,
-                max_total_bytes=self.max_total_bytes,
-            )
+            try:
+                rotate(
+                    self.directory,
+                    keep=self.name,
+                    max_files=self.max_files,
+                    max_total_bytes=self.max_total_bytes,
+                )
+            except Exception:
+                logger.warning("regenerable.manifest_rotation_failed", exc_info=True)
         return ManifestSummary(self.name, self.incomplete, self.truncated)
 
 
@@ -268,9 +316,12 @@ def rotate(
     """Removes the OLDEST run files until at most `max_files` remain and they total at most
     `max_total_bytes`. Never removes `keep` (the run just written). Deletes only: a regular file
     (not a link/reparse point) directly inside `directory` whose name is exactly `<12 hex>.jsonl`,
-    re-checked by `lstat` immediately before the unlink. Returns how many were removed; never
-    raises for an I/O problem."""
+    re-checked by `lstat` immediately before the unlink. Does nothing if `directory` is itself a
+    link or not a folder. Returns how many were removed; never raises for an I/O problem."""
     assert_not_real_profile_under_pytest(directory, operation="rotate deletion manifests")
+    if not _is_plain_dir(directory):
+        logger.warning("regenerable.manifest_rotation_skipped", directory=str(directory))
+        return 0
     candidates: list[tuple[float, str, int]] = []
     try:
         with os.scandir(directory) as it:
@@ -284,7 +335,7 @@ def rotate(
                 if not stat.S_ISREG(st.st_mode) or _is_reparse(st):
                     continue
                 candidates.append((st.st_mtime, entry.name, st.st_size))
-    except OSError:
+    except Exception:
         logger.warning("regenerable.manifest_rotation_failed", exc_info=True)
         return 0
     candidates.sort()  # oldest first; the name only breaks equal-mtime ties deterministically
@@ -302,7 +353,7 @@ def rotate(
             if not stat.S_ISREG(live.st_mode) or _is_reparse(live):
                 continue
             target.unlink()
-        except OSError:
+        except Exception:
             logger.warning("regenerable.manifest_rotation_failed", name=name, exc_info=True)
             continue
         count -= 1

@@ -11,6 +11,7 @@ from __future__ import annotations
 # evals/test_safe_mode_gate.py. This module is a separate, closed-world path: it never accepts a
 # path from a caller, never walks outside the roots listed in `plan_regenerable_clean`, and every
 # delete re-checks containment + reparse-point + open-handle state at the moment of the delete.
+import contextlib
 import ctypes
 import dataclasses
 import functools
@@ -32,7 +33,7 @@ from typing import Literal
 import structlog
 
 from reclaim.app_paths import data_root
-from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest
+from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest, ManifestSummary
 from reclaim.safety import first_matching_pattern, subtree_exclusion_match
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
@@ -706,9 +707,19 @@ def _record_deleted(
     kind: Literal["file", "dir"],
     link: bool = False,
 ) -> None:
-    """Audit aid only: called strictly AFTER a successful removal, never decides anything."""
-    if env.manifest is not None:
-        env.manifest.record_deleted(path, st, rule, kind, link=link)
+    """Audit aid only: called strictly AFTER a successful removal, never decides anything. The
+    single hook every deleter calls, so it is also the single place that guarantees NO manifest
+    bug (any `Exception`) can reach a deleter: the failure is logged and the run's manifest is
+    marked incomplete instead."""
+    manifest = env.manifest
+    if manifest is None:
+        return
+    try:
+        manifest.record_deleted(path, st, rule, kind, link=link)
+    except Exception:
+        logger.warning("regenerable.manifest_record_failed", exc_info=True)
+        with contextlib.suppress(Exception):
+            manifest.mark_incomplete("record_deleted raised")
 
 
 _MAX_SKIPPED_PATHS_RECORDED = 25
@@ -791,11 +802,19 @@ def _run_native_tool(
     elif lock_expired:
         result.status = "skipped_in_use"
         result.detail = "tool is in use by another process (lock timeout); skipped"
-    elif outcome.returncode != 0 and _CACHE_IN_USE_MARKER in combined:
+    elif (
+        spec.own_lock
+        and outcome.returncode != 0
+        and _CACHE_IN_USE_MARKER in combined
+        and _LOCK_ACQUIRED_MARKER not in combined
+    ):
         # Measured 5 Nov 2026 (installed app, uv 0.11.7): `uv cache prune` printed "Cache is
         # currently in-use, waiting for other uv processes to finish (use `--force` to override)"
         # and exited non-zero. That is lock contention by definition (nothing is forced), so it
         # is a skip the scheduled logon retry picks up, not a failure that is never retried.
+        # uv prints that line BEFORE it waits, and "Pruning cache at: <path>" only AFTER it has
+        # the lock: if the latter is present uv got the lock and then failed for another reason,
+        # which must stay `failed` (surfaced), not be retried silently at every logon.
         result.status = "skipped_in_use"
         result.detail = _bounded_output_detail(outcome, f"{spec.key}'s cache is in use")
     elif outcome.returncode != 0 and _file_in_use_error(combined):
@@ -821,6 +840,8 @@ def _run_native_tool(
 
 # uv's own contention message (lower-cased: matched against the lower-cased output).
 _CACHE_IN_USE_MARKER = "cache is currently in-use"
+# uv prints this once it holds the cache lock (seen in the second recorded 5 Nov uv failure).
+_LOCK_ACQUIRED_MARKER = "pruning cache at"
 # A failed tool's detail keeps the head AND the tail of its output: the 5 Nov uv failure showed
 # only "Pruning cache at: ..." because the head was all that was stored, so the cause was lost.
 _DETAIL_HEAD_CHARS = 300
@@ -1348,7 +1369,7 @@ def run_regenerable_clean(
                 _notify(on_item_done, item)
     finally:
         # Footer + rotation even if a refusal (BaseException) aborts the run mid-way.
-        summary = manifest.close(resolved.now()) if manifest is not None else None
+        summary = _close_manifest(manifest, resolved)
 
     finished = resolved.now()
     free_after = _measure_free(resolved.disk_anchor) if apply else None
@@ -1375,6 +1396,20 @@ def run_regenerable_clean(
         duration_s=round(report.duration_seconds, 2),
     )
     return report
+
+
+def _close_manifest(
+    manifest: DeletionManifest | None, env: RegenerableEnv
+) -> ManifestSummary | None:
+    """Footer + rotation. Cannot raise `Exception`: a manifest problem after the deletions are
+    done must never turn the run into a failure (no audit row, no scheduled-state update)."""
+    if manifest is None:
+        return None
+    try:
+        return manifest.close(env.now())
+    except Exception:
+        logger.warning("regenerable.manifest_close_failed", exc_info=True)
+        return ManifestSummary(manifest.name, True, manifest.truncated)
 
 
 def count_excluded_applied(applied_paths: Sequence[str], patterns: Sequence[str]) -> int:

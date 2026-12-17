@@ -1630,6 +1630,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             excluded_patterns=exclusion_patterns(config),
             only_keys=plan.only_keys if plan is not None else None,
             pytest_temp=pytest_temp,
+            trigger="auto-clean-scheduled" if args.scheduled else "auto-clean-manual",
         )
     except service.RegenerableCleanBusyError as exc:
         print(f"reclaim auto-clean: {exc}", file=sys.stderr)  # noqa: T201

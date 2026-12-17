@@ -184,9 +184,8 @@ def test_autoclean_manifest_lists_exactly_the_removed_paths(
     removed_files = [e for e in entries if e["kind"] == "file" and not e.get("link")]
     assert footer["footer"] is True and footer["truncated"] is False
     assert footer["incomplete"] is False and footer["unlisted"] == 0
-    assert footer["files_deleted"] == len(removed_files) + len(
-        [e for e in entries if e["kind"] == "file" and e.get("link")]
-    )
+    assert footer["files_deleted"] == len(removed_files)  # a removed link is not a file...
+    assert footer["links_deleted"] == 1  # ...it is the junction, counted apart with 0 bytes
     assert footer["bytes_deleted"] == sum(int(str(e["size"])) for e in removed_files)
     assert footer["bytes_deleted"] == report.bytes_removed == 1000 + 2000 + 3000 + 400 + 5000
 
