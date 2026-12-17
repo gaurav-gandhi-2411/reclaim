@@ -322,6 +322,11 @@ def _spec(tmp_path: Path, **over: object) -> dict[str, object]:
         "limit_hours": 1,
     }
     spec.update(over)
+    cleanup = spec["cleanup"]
+    if "evidence" not in over and isinstance(cleanup, list) and cleanup:
+        # A job with --cleanup must declare its logs; these jobs never write this one, so a
+        # missing declared path keeps the copy "complete" and the cleanup runs as before.
+        spec["evidence"] = [str(Path(str(cleanup[0])) / "never_written.log")]
     return spec
 
 
@@ -1777,3 +1782,67 @@ def test_a_complete_copy_reports_complete_and_a_missing_path_is_not_a_loss(
     notes, complete = dj.copy_evidence([str(f), str(tmp_path / "never_made.log")], dest)
     assert complete and any("never_made.log: it does not exist" in n for n in notes)
     assert (dest / "evidence" / "0-a.log").read_text() == "x"
+
+
+def test_a_destination_side_file_not_found_is_a_loss_not_a_missing_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # copy2 raises FileNotFoundError for a target over MAX_PATH (LongPathsEnabled=0) or a source
+    # that vanished mid-copy; the source DOES exist, so this must make the copy incomplete, or an
+    # abort deletes the only copy (second review of #252, proven end to end).
+    f = tmp_path / "a.log"
+    f.write_text("x")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    def fail_copy(src: object, dst: object, **kw: object) -> None:
+        raise FileNotFoundError(2, "The system cannot find the path specified", str(dst))
+
+    monkeypatch.setattr(dj.shutil, "copy2", fail_copy)
+    notes, complete = dj.copy_evidence([str(f)], dest)
+    assert not complete
+    assert not any("it does not exist" in n for n in notes)
+    assert f.read_text() == "x"
+
+
+def test_a_job_with_cleanup_must_declare_evidence(tmp_path: Path) -> None:
+    out = dj.CLEANUP_ROOT / "fresh_out_never_made"
+    spec = _spec(tmp_path, cleanup=[str(out)], evidence=[])
+    assert any("--evidence" in e for e in dj.validate_spec(spec, dj.JOBS_ROOT, dj.CLEANUP_ROOT))
+    spec["evidence"] = [str(out / "build.log")]
+    assert not any("--evidence" in e for e in dj.validate_spec(spec, dj.JOBS_ROOT, dj.CLEANUP_ROOT))
+
+
+def test_a_non_ascii_job_name_is_refused_and_say_never_raises(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not dj.valid_name("日本")
+    assert dj.valid_name("build15-abc_1")
+
+    class Cp1252Out:
+        encoding = "cp1252"
+
+        def __init__(self) -> None:
+            self.written: list[str] = []
+
+        def write(self, s: str) -> int:
+            s.encode(self.encoding)  # raises like a redirected cp1252 console
+            self.written.append(s)
+            return len(s)
+
+        def flush(self) -> None:
+            pass
+
+    out = Cp1252Out()
+    monkeypatch.setattr(dj.sys, "stdout", out)
+    dj._say("job 日本 recorded")
+    assert "\\u65e5" in "".join(out.written)
+
+
+def test_launch_survives_a_corrupt_job_dir_in_the_orphan_sweep() -> None:
+    bad = dj.JOBS_ROOT / "corrupt"
+    bad.mkdir(parents=True)
+    (bad / "status.json").write_bytes(b"\xff\xfe not json")
+    (bad / "spec.json").write_text("{", encoding="utf-8")
+    dj.sweep_orphans()  # must not raise
+    assert (bad / "status.json").read_bytes() == b"\xff\xfe not json"

@@ -130,8 +130,11 @@ finish, or a later `status`/`forget` on a recorded job, makes no second dir and 
    did not keep everything ends with an `INCOMPLETE` note.
 
 **An abort copies the evidence before its cleanup deletes partial output, and runs the cleanup
-only if every declared evidence path was kept in full.** A path that does not exist has nothing
-to keep; a file skipped (a link, over the cap), a copy error, or a walk stopped by the budget
+only if every declared evidence path was kept in full.** A job with `--cleanup` must declare
+its logs with `--evidence` (launch refuses it otherwise): everything new in a cleanup dir is
+deleted on abort, and only declared evidence is kept first. A declared path whose own `lstat`
+says it does not exist has nothing to keep; any other copy error (including a destination path
+too long, or a source that vanished mid-copy), a file skipped (a link, over the cap), a copy error, or a walk stopped by the budget
 makes the copy incomplete. Then the cleanup is skipped: `runner.log` says `cleanup SKIPPED: the
 declared evidence was not kept in full`, the `status.json` reason (and so the MANIFEST and
 toast) ends with `cleanup skipped: evidence not kept in full, partial output left in place`,
@@ -229,7 +232,9 @@ orphaned. That is deliberate (the check never compares process identity), so suc
   and writes nothing. If the record cannot be written it prints `stale` and says so (exit 3).
   Idempotent: the terminal state is written before the logs are kept and is what every later
   `status`/`forget`/`launch` keys on (exit 1, no new dir, no new toast). Two commands racing on
-  the same orphan are caught by the re-read of `status.json` before the write, not by a lock.
+  the same orphan are caught by the re-read of `status.json` before the write, not by a lock;
+  three or more racing at once can, rarely, record it twice (a second `<name>-2` dir and toast;
+  nothing is deleted).
 - `launch` records every other job it can prove orphaned before it registers the new task (same
   proof; a terminal or fresh-heartbeat job is skipped before any process or task query, and a
   job it cannot prove is left for `status`). It never fails the launch.

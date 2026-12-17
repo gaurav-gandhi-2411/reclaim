@@ -124,7 +124,14 @@ def _now() -> dt.datetime:
 
 
 def _say(msg: str, *, err: bool = False) -> None:
-    print(msg, file=sys.stderr if err else sys.stdout)
+    """Print, never raising on text the console code page cannot carry (a redirected stdout is
+    cp1252 here): such characters are backslash-escaped instead."""
+    stream = sys.stderr if err else sys.stdout
+    try:
+        print(msg, file=stream)
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "ascii"
+        print(msg.encode(enc, "backslashreplace").decode(enc), file=stream)
 
 
 class _MemStatus(ctypes.Structure):
@@ -400,6 +407,14 @@ def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str
             errs.append(f"{key} must be a list of non-empty strings")
     if errs:
         return errs
+    if spec["cleanup"] and not spec.get("evidence"):
+        # An abort deletes everything new in a cleanup dir, logs included: the job must say which
+        # of its files are logs, so they are kept before anything is deleted (owner rule: a failed
+        # job never loses its logs).
+        errs.append(
+            "a job with --cleanup must declare its logs with --evidence: an abort deletes"
+            " everything new in a cleanup dir, and only declared evidence is kept first"
+        )
     paths = [
         *spec["command"],
         spec["cwd"],
@@ -602,10 +617,19 @@ def copy_evidence(
             if c.stopped:
                 break
             src = Path(raw)
+            # "Missing" is decided by the source's own lstat ONLY: copy2/mkdir also raise
+            # FileNotFoundError for a destination over MAX_PATH or a source that vanished
+            # mid-copy, and treating that as "nothing to keep" let an abort delete the only copy.
             try:
-                _copy_entry(src, root / f"{i}-{src.name or 'root'}", c)
+                src.lstat()
             except FileNotFoundError:
                 c.note(f"NOT COPIED {src}: it does not exist")
+                continue
+            except Exception as e:
+                c.note(f"NOT COPIED {src}: {type(e).__name__}: {e}", incomplete=True)
+                continue
+            try:
+                _copy_entry(src, root / f"{i}-{src.name or 'root'}", c)
             except Exception as e:
                 c.note(f"NOT COPIED {src}: {type(e).__name__}: {e}", incomplete=True)
     except Exception as e:  # no evidence dir at all: nothing was kept
@@ -1056,10 +1080,11 @@ def task_xml(name: str, python: str, script: str, job_dir: Path, limit_hours: in
 
 
 def valid_name(name: str) -> bool:
-    """A job name is one path segment: letters, digits, - and _ (no '..', no separators)."""
-    if name.replace("-", "").replace("_", "").isalnum():
+    """A job name is one path segment: ASCII letters, digits, - and _ (no '..', no separators).
+    ASCII only: the name becomes a task name, a dir name and console output."""
+    if name.isascii() and name.replace("-", "").replace("_", "").isalnum():
         return True
-    _say("error: --name may hold only letters, digits, - and _", err=True)
+    _say("error: --name may hold only ASCII letters, digits, - and _", err=True)
     return False
 
 
