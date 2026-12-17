@@ -850,7 +850,9 @@ def test_check_disk_space_reports_clean_message_for_malformed_toml(
     bad_config = tmp_path / "config.toml"
     bad_config.write_text("this is not [valid toml", encoding="utf-8")
 
-    exit_code = main(["check-disk-space", "--config", str(bad_config)])
+    exit_code = main(
+        ["check-disk-space", "--config", str(bad_config), "--state", str(tmp_path / "state.json")]
+    )
 
     assert exit_code == 1
     err = capsys.readouterr().err
