@@ -46,7 +46,7 @@ import structlog
 from reclaim.app_paths import data_root
 from reclaim.models import Candidate, FileRecord, Tier
 from reclaim.models import Verdict as SafetyVerdict
-from reclaim.procscan import ProcessScan, normalize_path, scan_processes
+from reclaim.procscan import ProcessScan, current_pid, normalize_path, scan_processes
 from reclaim.safety import first_matching_pattern
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
@@ -939,9 +939,17 @@ def _prove_not_excluded(env: AgentEnv, path: Path, held: list[str], rule: str) -
 
 def _prove_unused(env: AgentEnv, path: Path, held: list[str], rule: str, *extra: str) -> None:
     reasons = env.procs.in_use(path)
+    # Our own pid is skipped for the token check, as `ProcessScan.in_use` skips it for the path
+    # (#236): `reclaim apply <session-dir>` names the session UUID on its own command line, so S4
+    # refused every scratch apply by path. The pid is the live process doing this check, so it
+    # matches exactly one process (the frozen build is one process); a parent or wrapper such as
+    # `cmd /c reclaim apply <path>` is not skipped and still refuses (fail-closed).
+    own_pid = current_pid()
     for token in extra:
         needle = token.casefold()
         for proc in env.procs.processes:
+            if proc.pid == own_pid:
+                continue
             if proc.cmdline and needle in proc.cmdline.casefold():
                 reasons.append(f"{proc.name} (pid {proc.pid}) mentions {token}")
     if reasons:
@@ -1092,6 +1100,55 @@ def _subtree_excluded(env: AgentEnv, path: Path) -> bool:
         return True
 
 
+def _repo_subtree_excluded(env: AgentEnv, repo: Path) -> bool:
+    """`_subtree_excluded` for a worktree's MAIN repository, answered once per repository per
+    `AgentEnv`. A main repository can hold an excluded project anywhere beneath it while the
+    worktree's own path and subtree say nothing, and many worktrees share one repository, so the
+    (possibly large) walk is cached on the env. The cache lives and dies with the env: detection
+    and every apply-time re-proof build their own, so nothing is trusted across runs."""
+    # The EXACT path text, never `normalize_path`: it casefolds, so two different NTFS directories
+    # (`straße`/`strasse`, or `Repo`/`repo` in a case-sensitive directory) would share one verdict
+    # and a clean repository's "not excluded" would be returned for the one holding the project.
+    # A different spelling of the same repository only costs a second walk (the safe direction).
+    key = f"repo-subtree:{repo}"
+    cached = env.cache.get(key)
+    if isinstance(cached, bool):
+        return cached
+    result = _subtree_excluded(env, repo)
+    env.cache[key] = result
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class _Patterns:
+    pattern_match: Callable[[Path], str | None]
+
+
+def repo_guard(safety: SafetyValidator) -> Callable[[Path], bool]:
+    """For code that has no `AgentEnv` (the vault bookkeeping after a move or a restore): returns
+    `blocked(repo)`, True when git must NOT be started in `repo` because the repository is, is
+    inside, or holds anywhere beneath it an excluded project. Path strings (and the real
+    location) first, then the repository's own git dir (`_nested_git_excluded`, as the scanner
+    applies it to a repository root: alternates, commondir, core.worktree, remote URLs, a `.git`
+    pointer file), then the name-only subtree walk; anything that fails counts as blocked."""
+    patterns = safety.exclusion_patterns
+
+    def blocked(repo: Path) -> bool:
+        view = _Patterns(lambda p: first_matching_pattern(p, patterns))
+        if _path_excluded(view, repo):
+            return True
+        try:
+            if _nested_git_excluded(view, repo / ".git"):
+                return True
+            return (
+                safety.exclusion_match(repo, is_dir=True, match_junction_targets=True) is not None
+            )
+        except OSError:
+            return True
+
+    return blocked
+
+
 def _slug_excluded(env: AgentEnv, name: str) -> bool:
     """The exclusion globs against a Claude project slug (every non-alphanumeric is `-` there, so
     an excluded `my_proj` appears as `my-proj`); the patterns get the same rewrite."""
@@ -1128,6 +1185,9 @@ def evaluate_worktree(env: AgentEnv, path: Path, repo: Path) -> ArtifactVerdict:
         _path_excluded(env, path, repo)
         or (pointer_file and _nested_git_excluded(env, path / ".git"))
         or _subtree_excluded(env, path)
+        # `git worktree list` runs in the MAIN repository: an excluded project anywhere beneath it
+        # is read-adjacent there even though the worktree's own tree is clean.
+        or _repo_subtree_excluded(env, repo)
     ):
         # The pointer's admin dir can name an excluded common dir (A3b review, N4/F5h).
         return _excluded("worktree", path, project, repo)
@@ -1361,14 +1421,27 @@ def _admin_tips_not_on_a_remote(admin: Path, repo: Path, run: GitRunner) -> str 
     return None
 
 
-def after_vault_move(original: Path, vault_path: Path, run: GitRunner = run_git) -> str | None:
+_REPO_EXCLUDED_NOTE = (
+    "the main repository is, is inside or holds an excluded project, so git was not run there "
+    "and nothing was changed in it"
+)
+
+
+def after_vault_move(
+    original: Path,
+    vault_path: Path,
+    run: GitRunner = run_git,
+    *,
+    repo_excluded: Callable[[Path], bool],
+) -> str | None:
     """A worktree was just moved into the vault. Keep a copy of its git admin dir inside the
     vaulted directory, then remove EXACTLY that one admin entry so the repository stops listing a
     missing directory. (`git worktree prune` is deliberately NOT used: it drops the entry of every
     prunable worktree, including ones the user never asked to touch and whose directory is merely
     on an offline drive; an independent review reproduced losing a staged index and a detached
     unpushed commit that way.) Returns None on success or a message; never raises: the item IS
-    vaulted."""
+    vaulted. `repo_excluded` (see `repo_guard`) is required: git is never started in, and nothing
+    is written into, a main repository that is or holds an excluded project."""
     assert_not_real_profile_under_pytest(vault_path, operation="write a git admin backup into")
     try:
         text = (vault_path / ".git").read_text(encoding="utf-8", errors="replace").strip()
@@ -1380,6 +1453,8 @@ def after_vault_move(original: Path, vault_path: Path, run: GitRunner = run_git)
         ):
             return "the .git pointer does not name a worktree admin dir; nothing was removed"
         repo = admin.parent.parent.parent
+        if repo_excluded(repo):
+            return _REPO_EXCLUDED_NOTE
         if not _admin_owned_by(admin, original):
             return "that admin dir belongs to another path; nothing was removed"
         if (admin / "locked").exists():
@@ -1437,11 +1512,15 @@ def _detach_pointer(restored: Path) -> str:
     return f". Its .git pointer was renamed to {DETACHED_POINTER} so git does not use it"
 
 
-def after_restore(restored: Path, run: GitRunner = run_git) -> str | None:
+def after_restore(
+    restored: Path, run: GitRunner = run_git, *, repo_excluded: Callable[[Path], bool]
+) -> str | None:
     """A vaulted worktree is back at its original path: put its git admin dir back, drop our
     backup folder and run `git worktree repair`. None on success. If the repository is no longer
     where it was, or a DIFFERENT repository now sits at that path, nothing is written into it and
-    the saved admin data stays in the restored directory for a manual `git worktree repair`."""
+    the saved admin data stays in the restored directory for a manual `git worktree repair`.
+    `repo_excluded` (see `repo_guard`) is required: no git runs in, and nothing is written into, a
+    repository that is or holds an excluded project (`meta.json` is untrusted input)."""
     assert_not_real_profile_under_pytest(restored, operation="restore git admin data into")
     backup = restored / ADMIN_BACKUP_DIR
     meta_file = backup / "meta.json"
@@ -1449,9 +1528,35 @@ def after_restore(restored: Path, run: GitRunner = run_git) -> str | None:
         return None
     try:
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        repo = Path(meta["repo_root"])
-        admin = Path(meta["admin"])
-        saved_roots = set(meta.get("root_commits", []))
+        # `meta.json` is untrusted: a non-object, or a field of the wrong type, is treated like an
+        # unreadable one (no git, a log note) instead of a TypeError that would abort the batch.
+        if not isinstance(meta, dict):
+            raise TypeError("meta.json is not a JSON object")
+        repo_text, admin_text = meta.get("repo_root"), meta.get("admin")
+        roots = meta.get("root_commits", [])
+        if not isinstance(repo_text, str) or not isinstance(admin_text, str):
+            raise TypeError("meta.json repo_root/admin are not strings")
+        if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
+            raise TypeError("meta.json root_commits is not a list of strings")
+        repo = Path(repo_text)
+        admin = Path(admin_text)
+        saved_roots = set(roots)
+        if not (repo / ".git").exists():  # first: a moved-away repo gets its own, true message
+            return (
+                f"restored, but the repository is no longer at {repo}; the saved admin data stays "
+                f"in {ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
+            )
+        if repo_excluded(repo):
+            return (
+                f"restored, but {_REPO_EXCLUDED_NOTE}; the saved admin data stays in "
+                f"{ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
+            )
+        if repo_excluded(restored):  # `repair <restored>` makes git touch the worktree itself too
+            return (
+                "restored, but the restored worktree is, is inside or holds an excluded project, "
+                "so git was not run and nothing was changed in the repository; the saved admin "
+                f"data stays in {ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
+            )
         if not (repo / ".git").is_dir():
             return (
                 f"restored, but the repository is no longer at {repo}; the saved admin data stays "
@@ -1485,7 +1590,7 @@ def after_restore(restored: Path, run: GitRunner = run_git) -> str | None:
             )
             shutil.copytree(backup / "admin", admin)
         shutil.rmtree(backup)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
     # `repair` rewrites EVERY linked worktree of the repository into the configured path style:
     # with `worktree.useRelativePaths=true` it rewrote another worktree's `.git` file and admin
@@ -1567,7 +1672,11 @@ def build_env(
     return AgentEnv(
         procs=procs if procs is not None else scan_processes(),
         now=now if now is not None else time.time(),
-        exclusion_match=lambda p, is_dir: safety.exclusion_match(p, is_dir=is_dir),
+        # Junction targets too: git (status, worktree list) reads through a junction, so a
+        # junction straight to an excluded project must count as holding it (#239 residual).
+        exclusion_match=lambda p, is_dir: safety.exclusion_match(
+            p, is_dir=is_dir, match_junction_targets=True
+        ),
         pattern_match=lambda p: first_matching_pattern(p, safety.exclusion_patterns),
         builtin_block=_builtin_blocker(safety),
         vault_dir=vault_dir if vault_dir is not None else default_vault_dir(),

@@ -112,7 +112,7 @@ unless you set `[regenerable] pytest_temp = true`.
 
 ## 7. If something looks wrong
 - Settings and the top bar's **Copy diagnostics** button collect what support needs; nothing leaves your machine.
-- Every automatic or one-click run is recorded in `...\Reclaim\data\regenerable_audit.jsonl` (what was cleaned, skipped, and why).
+- Every automatic or one-click run is recorded in `...\Reclaim\data\regenerable_audit.jsonl` (what was cleaned, skipped, and why). The files a run actually deleted are listed in `...\Reclaim\data\deletion_manifests\<run id>.jsonl` (the audit row names it); the package-manager tools (uv, pip, npm...) delete their own files, so those get one summary line, not a file list.
 - `reclaim.exe auto-clean` (no flags) is a preview; `reclaim.exe auto-clean --apply` really cleans.
 - Uninstall: Windows Settings -> Installed apps -> Reclaim. It asks whether to remove everything; answer Yes to also be asked about
   the data folder. Checked on the real installed build (2026-10-15): a silent uninstall keeps your `config.toml` and data and removes

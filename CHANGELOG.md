@@ -11,6 +11,31 @@ default for every fresh install in every release below. One exception from 1.4.0
 clean and the weekly cache clean (ADR-0034) run each tool's own cleaning command on the
 regenerable-cache list, in safe mode, without a review step and not through the Recycle Bin.
 
+## Unreleased
+
+### Security
+
+- Agent Leftovers walks a worktree's main repository for excluded projects too, before any
+  git command runs in it (#239 walked only the worktree). The walk is answered once per
+  repository per run, fails closed, and also guards the git bookkeeping after a vault move and
+  after an undo.
+- Agent Leftovers' exclusion walk now also matches the real target of every junction it meets.
+  Git for Windows lists a junction's content as the repository's own, so a junction pointing
+  straight at an excluded project (no excluded name under the junction itself) let git read
+  it. 1.4.0's "including through a junction" (#239) held for the scanner, but in Agent
+  Leftovers only when an excluded name appeared inside the junction's target.
+  Content below a junction is matched under both the junction's own path and the target's real
+  path, so a `[safety] deny` glob or regex that names content through a junction path still
+  protects it (the junction-target mode is a strict superset of the plain walk). This also
+  closes the same gap in the scanner's "no git inside an excluded project" check, where only
+  the target's real path was matched below a junction. A junction chain that would need more
+  than 8 path spellings for one directory fails closed.
+- Agent Leftovers' bookkeeping guard after a vault move or an undo now also checks the main
+  repository's own git directory the way detection does: `objects/info/alternates`, a
+  commondir, `core.worktree`, remote URLs and a `.git` pointer file naming an excluded
+  project. Before, a repository that borrowed an excluded project beside it (not beneath it)
+  still had `git rev-list` run in it.
+
 ## [1.4.0] - unreleased
 
 1.4.0 is everything merged to `main` since v1.3.0, including PR #199 (merged 1 Nov 2026:
@@ -40,6 +65,10 @@ nothing is tagged or published yet.
 - **One-click clean of provably regenerable data** in safe mode (#113, ADR-0034), and an opt-in
   weekly auto-clean task with CLI, Settings toggle and toast (#116, #133, #137, #138), plus an
   opt-in pytest temp category (#139).
+- **Deletion manifest** for every one-click and auto-clean run that deletes
+  (`data/deletion_manifests/<run id>.jsonl`): each removed path with size, modified time and the
+  rule that selected it, bounded per run and rotated. Package-manager tools get one summary line
+  (they delete their own files). The audit row names the manifest and flags an incomplete one.
 - **User exclusion list** honoured by every delete path, with `excluded_applied` reported (#129).
 - **Background duplicate warm-up** after a full scan, cancellable and low priority (#134,
   ADR-0040); a typed 409 when a cache reader is cold or stale (#127).
@@ -63,7 +92,26 @@ nothing is tagged or published yet.
   and an anomaly toast that is opt-in and off by default (a "Disk growth alert" toggle in
   Settings, `[growth] alert_enabled`; history collection stays on either way). Excluded
   projects appear only as one "Excluded projects" total. `[growth] enabled = false` stops
-  all growth IO.
+  all growth IO. The drive-level rule compares growth with the drive's own usual daily rate over
+  the last 14 days, so steady growth at the usual pace does not alert; a sustained leak goes
+  quiet after about 10 days, and the 80%-full alert is the backstop (#244, limits in Settings
+  and the ADR-0046 addendum).
+- **A dead background task is now impossible to miss.** The 4-hourly disk check was stopped at
+  its time limit on every run for six weeks on build 14 and nothing said so. The dashboard now
+  shows "Last disk check: <time>, <result>" (and the same for the growth snapshot) and, while
+  no successful run is known for more than 12 hours, or Windows reports the task missing,
+  disabled or ended with a failure code (0x41306 "stopped at its time limit" and the like), or
+  the last run recorded a failure even though Windows saw exit code 0 (the alert could not be
+  delivered, the disk could not be measured), a
+  red banner that stays until the task is healthy again. Each run records its own outcome
+  (`data/disk_check_last_run.json`, `growth_snapshot_last_run.json`; written last, so a run
+  killed mid-way leaves the old record and its age), next to Windows' own view, via
+  `GET /api/health/scheduled-tasks` (a failed or slow Windows query reads "unknown", never an
+  error). The frozen smoke suite now fails when either task is missing, last ended non-zero or
+  last ran more than 4 h 30 min ago or is disabled (`-AllowFreshInstall` for a run straight
+  after installing). A task that is running right now is never flagged.
+  The shared Task Scheduler query read the result code as a signed 32-bit number and would have
+  failed on every 0x8007xxxx / 0xC000xxxx code; it is now 64-bit.
 - A generated ADR index checked by a test (#210), ADR-0045 (#208).
 - Release prep: this changelog, a security policy, issue and PR templates, a release checklist.
 
@@ -92,13 +140,26 @@ nothing is tagged or published yet.
 
 ### Fixed
 
+- uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
+  `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
+  (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning
+  cache at" or reports a real error line such as access denied (it then failed for another
+  reason, which stays `failed`). A failed tool's recorded detail also keeps
+  the last 700 characters of its output, not only the first 300, so the cause is not lost.
 - The 4-hourly disk-space task could be stopped by its 2-minute limit while taking the growth
   snapshot. A due snapshot is never stored, so every run after that was stopped before the 80 %
   low-disk check (on a real machine the command took 157 s with that machine's config, and the
   observed task run ended 0x41306, terminated). Found on a pre-release build; no released
-  version took this snapshot. The check and
-  its toast now run first, and the task's time limit is 10 minutes. A test fails if the limit
-  ever drops below the snapshot budget plus 5 minutes.
+  version took this snapshot. The cause is fixed, not hidden behind a longer limit: the
+  low-disk check and its toast now run alone (0.83-1.01 s when no toast is due; with a toast the
+  read-only growth line adds a few seconds on a large store, 4.84 s on a synthetic 2,001-key x
+  181-sample store; 2-minute limit), and the
+  growth snapshot runs as its own "Reclaim Growth Snapshot" task (`reclaim growth snapshot
+  --scheduled`, every 4 h, starting 30 min before the check so the toast's growth line sees a
+  fresh sample, 15-minute limit). The installer registers it on every install and upgrade
+  whatever `[growth] enabled` says (the task does nothing while growth is off), never deletes
+  it except on uninstall, and leaves a task owned by another install alone. Tests pin both
+  limits and the offset.
 - Apply skips a file whose size or mtime changed since the scan and re-stats before every
   regenerable unlink (#122, ADR-0036); identity re-verification at mutation time (#45); a
   pre-flight check for live processes and hardlink-shared active installs (#36); an ownership

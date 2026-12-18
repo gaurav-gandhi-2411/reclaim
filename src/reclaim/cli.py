@@ -15,8 +15,10 @@ from reclaim import (
     agent_artifacts,
     autoclean_schedule,
     autoclean_state,
+    growth_schedule,
     regenerable,
     relocate_cli,
+    task_health,
 )
 from reclaim.app_paths import data_root
 from reclaim.config import Config, exclusion_patterns, load_config, load_effective_config
@@ -517,6 +519,20 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Scan index to read opaque-tree and excluded-project sizes from "
         "(default: the configured index, used only if it exists).",
+    )
+    growth_snapshot_parser.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="What the 'Reclaim Growth Snapshot' scheduled task runs: the due-gated snapshot, then "
+        "the opt-in growth toast; a failed sample never raises. Exits 0 except for an unreadable "
+        "or invalid config.toml (exit 1, so Task Scheduler records a real failure). Ignores the "
+        "other snapshot flags.",
+    )
+    growth_subparsers.add_parser(
+        "reconcile-task",
+        help="Installer hook: (re)register this account's 'Reclaim Growth Snapshot' task on every "
+        "install/upgrade, whatever config.toml's [growth] enabled says (it is honoured when the "
+        "task runs). Never deletes; leaves a task owned by another still-present install alone.",
     )
     growth_report_parser = growth_subparsers.add_parser(
         "report", help="Rank folders by growth over a window, with the volume remainder."
@@ -1258,10 +1274,14 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
     )
 
     config_path: Path = args.config
+    state_path = args.state if args.state is not None else DEFAULT_STATE_PATH
     config = _load_config_or_none("check-disk-space", config_path)
     if config is None:
+        # A record of the failure too: the dashboard warns on "no successful check", not silence.
+        task_health.record_run(
+            "disk_check", "config_invalid", ok=False, directory=state_path.parent
+        )
         return 1
-    state_path = args.state if args.state is not None else DEFAULT_STATE_PATH
 
     if args.apply_snooze:
         apply_snooze(state_path, snooze_days=config.notifications.snooze_days)
@@ -1271,15 +1291,15 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
         return 0
 
     growth_db: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
-    # The low-disk check and its toast run BEFORE the growth snapshot: the 80 % alert is the
-    # documented backstop and must never wait on growth IO, because the scheduler's time limit
-    # can kill this process mid-snapshot (measured 157 s against the old 2 min limit; a killed
-    # snapshot is never stored, so the next run is due and can be killed again). The toast's
-    # growth line reads the
-    # history already stored, at most one interval stale. The snapshot never raises; with
-    # `[growth] enabled = false` there is no growth IO at all.
+    # This task does ONLY the low-disk check and its toast (0.83-1.01 s measured with no toast
+    # due; the stored-history growth line adds a few seconds at most). The growth
+    # snapshot (~150 s: a 120 s walk plus ~27 s of index queries) has its own scheduled task,
+    # `growth snapshot --scheduled`: sharing one task let the snapshot's duration kill the 80 %
+    # alert (build 14's 2-minute limit stopped every due run before the check ran, six weeks).
+    # The toast's growth line below only READS history already stored, so it stays fast.
     result = check_disk_space(config.notifications, state_path=state_path)
     toast_note = ""
+    toast_delivered: bool | None = None  # None = no toast was due
     if result.should_notify:
         if config.growth.enabled:
             line = growth_alerts.recent_growth_line(
@@ -1287,23 +1307,33 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
             )
             result = dataclasses.replace(result, growth_line=line)
         # Debounce only once Windows accepted the toast: a refused one retries on the next run.
-        if send_disk_space_toast(result):
+        toast_delivered = send_disk_space_toast(result)
+        if toast_delivered:
             record_notified(state_path)
             toast_note = " toast=sent"
         else:
             toast_note = " toast=not_delivered"
-    growth_note = ""
-    if config.growth.enabled:
-        status = _scheduled_growth_snapshot(config, args.config, growth_db)
-        growth_note = f" growth_snapshot={status}"
-        # Its own debounce state; never raises (spec 1.5).
-        growth_note += (
-            f" growth_toast={growth_alerts.maybe_send_growth_toast(config, growth_db, state_path)}"
-        )
+    # Last, so a run killed before this point leaves the previous record (its age is the signal).
+    # Never raises: a failed write must not change this run's exit code or the alert above.
+    if toast_delivered is not None:
+        outcome = "low_disk_toast_sent" if toast_delivered else "low_disk_toast_not_delivered"
+    elif result.reason == "measurement_failed":
+        outcome = "measurement_failed"
+    elif result.reason == "disabled":
+        outcome = "notifications_off"  # a completed check; the owner chose no alerts
+    else:
+        outcome = "ok"
+    task_health.record_run(
+        "disk_check",
+        outcome,
+        ok=outcome in ("ok", "low_disk_toast_sent", "notifications_off"),
+        percent_used=result.percent_used,
+        directory=state_path.parent,
+    )
     print(  # noqa: T201
         f"reclaim check-disk-space: status={result.status} reason={result.reason} "
         f"percent_used={result.percent_used} threshold={result.threshold_percent}"
-        f"{toast_note}{growth_note}"
+        f"{toast_note}"
     )
     return 0
 
@@ -1338,10 +1368,21 @@ def _run_growth(args: argparse.Namespace) -> int:
 
     from reclaim import growth
 
+    if args.growth_action == "reconcile-task":
+        # Before the config load: it needs the elevation check first and logs a bad config itself.
+        return _run_growth_reconcile_task(args)
     config = _load_config_or_none("growth", args.config)
-    if config is None:
-        return 1
     db_path: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
+    if config is None:
+        if args.growth_action == "snapshot" and args.scheduled:
+            # The task ran but could not do its job: say so, or its record just goes stale.
+            task_health.record_run(
+                "growth_snapshot", "config_invalid", ok=False, directory=db_path.parent
+            )
+        return 1
+    if args.growth_action == "snapshot" and args.scheduled:
+        # Before the store is opened here: `scheduled_snapshot` opens it itself and is due-gated.
+        return _run_growth_scheduled(args, config, db_path)
     assert_not_real_profile_under_pytest(db_path, operation="write the growth store at")
     with growth.GrowthStore(db_path) as store:
         if args.growth_action == "snapshot":
@@ -1377,6 +1418,74 @@ def _run_growth(args: argparse.Namespace) -> int:
         print(f"  {growth.fmt_gib(row.growth):>12}  {row.label}  ({row.path})")  # noqa: T201
     if not report.rows:
         print("  no growth data yet (needs two snapshots spanning the window)")  # noqa: T201
+    return 0
+
+
+def _run_growth_scheduled(args: argparse.Namespace, config: Config, db_path: Path) -> int:
+    """`growth snapshot --scheduled`, the body of the 'Reclaim Growth Snapshot' task: the due-gated
+    snapshot, then the growth anomaly toast (its own debounce state, same state file the 80 %
+    check uses). Both contain their own failures; this always exits 0 so Task Scheduler's last
+    result reflects a crash or kill, not a skipped or failed sample."""
+    import structlog
+
+    from reclaim import growth_alerts
+    from reclaim.notifications import DEFAULT_STATE_PATH
+
+    status = "disabled"
+    toast = "disabled"
+    if config.growth.enabled:
+        status = _scheduled_growth_snapshot(config, args.config, db_path)
+        try:
+            toast = growth_alerts.maybe_send_growth_toast(config, db_path, DEFAULT_STATE_PATH)
+        except Exception:  # the toast is secondary to the snapshot that already ran
+            structlog.get_logger(__name__).warning("growth.toast_failed", exc_info=True)
+            toast = "failed"
+    task_health.record_run(
+        "growth_snapshot", status, ok=status != "failed", directory=db_path.parent
+    )
+    print(f"reclaim growth snapshot: growth_snapshot={status} growth_toast={toast}")  # noqa: T201
+    return 0
+
+
+def _run_growth_reconcile_task(
+    args: argparse.Namespace,
+    *,
+    exe_path: Path | None = None,
+    runner: autoclean_schedule.SchtasksRunner | None = None,
+    query_runner: autoclean_schedule.PowerShellRunner | None = None,
+    diag_log_path: Path | None = None,
+) -> int:
+    """`growth reconcile-task`: the installer's per-install/upgrade hook. Registers (never
+    deletes) this install's snapshot task; `[growth] enabled` is honoured at run time. The
+    installer's [Run] step is hidden, so every failure is also appended to the diagnostic log."""
+    try:
+        assert_not_elevated()
+    except ElevatedProcessError as exc:
+        print(f"reclaim growth: {exc}", file=sys.stderr)  # noqa: T201
+        growth_schedule.record_failure(f"refused: {exc}", diag_log_path=diag_log_path)
+        return 1
+    config = _load_config_or_none("growth", args.config)
+    if config is None:
+        growth_schedule.record_failure(
+            f"config.toml is invalid or unreadable ({args.config}); task not changed.",
+            diag_log_path=diag_log_path,
+        )
+        return 1
+    try:
+        outcome = growth_schedule.reconcile_task(
+            config,
+            exe_path=exe_path,
+            runner=runner,
+            query_runner=query_runner,
+            diag_log_path=diag_log_path,
+        )
+    except (autoclean_schedule.AutoCleanScheduleError, OSError) as exc:
+        print(f"reclaim growth: could not update the snapshot task: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    if outcome.startswith("nothing to do"):
+        # Not an installed build: no schtasks call was made, so nothing else logged it.
+        growth_schedule.record_failure(outcome, diag_log_path=diag_log_path)
+    print(f"reclaim growth: {outcome}")  # noqa: T201
     return 0
 
 
@@ -1630,6 +1739,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             excluded_patterns=exclusion_patterns(config),
             only_keys=plan.only_keys if plan is not None else None,
             pytest_temp=pytest_temp,
+            trigger="auto-clean-scheduled" if args.scheduled else "auto-clean-manual",
         )
     except service.RegenerableCleanBusyError as exc:
         print(f"reclaim auto-clean: {exc}", file=sys.stderr)  # noqa: T201

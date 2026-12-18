@@ -9,7 +9,7 @@ Source: GG's 31 Oct round, §3. Read-only by design: nothing here deletes, moves
 
 ## 1. Behaviour
 
-1. **Snapshot** (`reclaim growth snapshot`, also run by the existing 4-hourly `check-disk-space` task when the last snapshot is ≥ 3 h old). It records:
+1. **Snapshot** (`reclaim growth snapshot`; on schedule, `reclaim growth snapshot --scheduled`, run by its own 4-hourly per-user task "Reclaim Growth Snapshot (<user>)" 30 min before the disk check, when the last snapshot is ≥ 3 h old). Until 17 Dec 2026 the 4-hourly `check-disk-space` task ran it too, and the snapshot's ~150 s run under that task's 2-minute limit killed the 80 % alert for six weeks; the check now does nothing but the check. It records:
    - per fixed volume: total and free bytes;
    - system files at each volume root (`pagefile.sys`, `hiberfil.sys`, `swapfile.sys`), from the root directory listing (no file open);
    - known caches (uv, pip, npm, Hugging Face hub/datasets, Ollama models, torch, conda pkgs, Docker/WSL disk images, `%TEMP%`), the same paths the regenerable detectors already know;

@@ -3035,6 +3035,7 @@ def _execute_regenerable_clean(
     run_id: str | None = None,
     only_keys: frozenset[str] | None = None,
     pytest_temp: regenerable.PytestTempMode = "off",
+    trigger: str = "unknown",
 ) -> RegenerableCleanResponse:
     """Runs the allow-list and shapes the report. The caller owns `_regenerable_clean_lock`.
     `pytest_temp` (ADR-0034 addendum) is "off" unless the caller was told the user opted in."""
@@ -3052,6 +3053,7 @@ def _execute_regenerable_clean(
         on_item_done=on_item_done,
         run_id=run_id,
         only_keys=only_keys,
+        trigger=trigger,
     )
     percent_used: float | None = None
     if env.disk_anchor is not None:
@@ -3165,6 +3167,7 @@ def start_regenerable_clean(
                 on_item_done=on_done,
                 run_id=job.run_id,
                 pytest_temp=pytest_temp,
+                trigger="one-click",
             )
         except Exception as exc:
             logger.warning("regenerable.job_failed", run_id=job.run_id, exc_info=True)
@@ -3236,6 +3239,7 @@ def regenerable_clean_response(
     audit_log_path: Path | None = None,
     only_keys: frozenset[str] | None = None,
     pytest_temp: regenerable.PytestTempMode = "off",
+    trigger: str = "auto-clean",
 ) -> RegenerableCleanResponse:
     """State-free synchronous run shared by `reclaim auto-clean` (which blocks, so it may wait on
     uv's lock) and the preview: same shape, same audit log as the dashboard endpoint."""
@@ -3248,6 +3252,7 @@ def regenerable_clean_response(
             excluded_patterns=excluded_patterns,
             only_keys=only_keys,
             pytest_temp=pytest_temp,
+            trigger=trigger,
         )
     finally:
         _regenerable_clean_lock.release()
