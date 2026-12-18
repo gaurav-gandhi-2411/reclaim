@@ -1,0 +1,92 @@
+# ADR-0047: Delete postcondition and extended-length paths
+
+Status: accepted (P1 data-safety fix, 17 Dec 2026).
+
+## Context
+
+The owner reported items shown as "cleaned" while files stayed on disk: files whose names end in a
+dot or a space, and files on paths longer than 260 characters. This machine has
+`LongPathsEnabled=0`. Reproduced against `origin/main` 18ff8c0 with a hermetic fixture
+(`temp` root holding `dot.`, `space `, `dotdir./inner.bin`, a 14-level tree past MAX_PATH and one
+plain `other.bin`): the regenerable tier removed only `other.bin`, reported the item `cleaned`
+with 1,000 bytes, and left every other entry on disk.
+
+Mechanism. Win32 normalises a path before use: `foo.` and `foo ` lose their last character
+(`GetFullPathNameW`, which `os.path.abspath` and a plain `os.stat`/`os.unlink` go through), so the
+call hits `foo`, a different entry or none; past MAX_PATH the call fails outright. The regenerable
+tier then read `FileNotFoundError` as "already gone" (`_changed_since_plan`, `_delete_one_file`),
+`file_has_open_handle` probed the stripped name and answered "not in use", an unlistable
+over-length subtree was skipped by `except OSError: continue`, and the item was `cleaned` as soon
+as any other file in it was removed. It could also act on the WRONG entry: a plain-path unlink of
+`foo.` deletes a sibling named `foo`. The executor's `apply_batch` already used `\\?\` paths and
+had a K2a postcondition (ADR-0036 follow-up), but its existence check failed open on any error
+other than not-found, a copy-based vault move never proved its source was gone, and a synchronous
+or scheduled purge was counted as purged and freed without checking the vault copy.
+
+## Decision
+
+1. **One helper, `reclaim.fsverify`.** `to_extended(path)` returns the absolute `\\?\` form (UNC:
+   `\\?\UNC\`), keeps the exact last component (no `abspath`), is idempotent and delegates to
+   `scanner.long_path`. `to_display` strips the prefix for logs, results and manifests (the
+   plain path is what the owner sees and what existing readers expect).
+   `entry_state`/`still_present` do an `lstat` (never following a link) on the extended path:
+   "absent" only on a definitive not-found, anything else is "unknown" and counts as PRESENT
+   (fail closed).
+2. **Delete and verify through the extended path at every destructive choke point:**
+   `executor` (`unlink_clear_readonly`, `rmtree_reparse_point_safe`, `_atomic_move`, apply,
+   synchronous purge), `regenerable` (`_delete_one_file`, `_delete_tree_contents`,
+   `_remove_reparse_entry`, the scan/size/open-handle walks and the pytest-temp check) and
+   `purge`. Safety checks keep their semantics; the guards in `reclaim.safety_env` and the
+   exclusion matching still see the same logical path (the `\\?\` prefix is mapped back to the
+   drive path before any profile-root comparison, and the exclusion check for a name ending in a
+   dot, which used a plain lstat that reported "missing", now looks at the exact name).
+3. **Postcondition.** After each delete (and each directory removal) the entry is `lstat`ed. Still
+   present (or unknowable) means FAILED with `still_present_after_delete`: no bytes counted, no
+   `deleted` manifest line, item not `cleaned`.
+   - Regenerable: `RegenerableItemResult.entries_failed`/`failed_paths`; status `failed` (nothing
+     removed) or `partial` (something removed and something left); an empty directory that will
+     not go and an unlistable directory count too. Surfaced in the audit row, the API response
+     (`entries_failed`), the CLI (`still_on_disk:` lines) and the dashboard.
+   - Executor/purge: the existing item results (`succeeded=False`, `error` starting with
+     `still_present_after_delete`); the quarantine manifest closes the intent as `aborted` with an
+     extra `failure_reason`, never `done`.
+4. **Vault move whose source is still present** (an antivirus holding it, a copy-then-delete
+   fallback whose delete failed or silently did nothing, a move that copied but did not remove).
+   The vault copy is never lost and is never rolled back (the source may be the only complete
+   copy in a partial-delete case). The item FAILS, the result carries the vault path, and the
+   manifest line is `phase="needs_review"` with `failure_reason` (an existing phase that
+   `reclaim recover` already reports; `fold_latest_manifest_entries` ignores it, so the item can
+   never read as quarantined). A move that left the source and produced no vault copy is
+   `aborted`.
+5. **Deletion manifest (#255) stays backward compatible.** A still-present entry is written as its
+   own line kind `{"kind": "failed", "entry_kind": "file"|"dir", "path", "rule", "reason"[,
+   "size", "mtime"]}` (never `file`/`dir`/`tool`), and the footer gains `entries_failed`. Existing
+   fields and meanings are unchanged; a reader that ignores unknown kinds and fields still sums
+   exactly the entries that were removed.
+
+## Consequences
+
+- A run that leaves anything behind says so (`partial`/`failed`, counts, paths, reasons) instead of
+  `cleaned`; `bytes_removed` counts only verified removals. A pre-existing item that used to read
+  `cleaned` with a silently unreadable subtree now reads `partial`/`failed`.
+- Deep trees under temp/crash/browser roots are now walked and deleted (they were silently
+  skipped). Their age rule is unchanged: `_scan_tree` and the per-file ADR-0036 re-stat now see
+  them too, so a fresh file deep in a tree still protects the whole top-level entry.
+- Cost: one extra `lstat` per deleted file/directory (measured nowhere here; the executor's per-item
+  fsync dominates `apply_batch`, the regenerable tier already stat'ed each file twice).
+- Not changed, on purpose: `relocate.py` (its own journal verifies `_gone` before reporting a
+  delete and uses `long_path`), the manifest `rotate` (own regular files, ASCII names), the
+  scratch-index and settings-file unlinks (not user data). A direct file-handle (`CreateFile`)
+  based delete (FILE_FLAG_DELETE_ON_CLOSE) was considered and rejected: the extended-path
+  `os.unlink` already addresses the exact name, and the postcondition catches the rest.
+- Test evidence: `tests/test_delete_postcondition.py` (real fixtures; held handles; silent no-op
+  deletes) with 16 mutants, each killed (see the PR body for the table).
+
+## Alternatives
+
+- Enable `LongPathsEnabled` or a `longPathAware` manifest: does not fix trailing dot/space and
+  cannot be assumed on the user's machine.
+- Verify only in the executor (K2a already did): leaves the regenerable and purge tiers, which are
+  the paths that ran unattended, counting success without proof.
+- Treat a still-present vault source as success because the vault copy exists: the item would be
+  quarantined in the manifest while the user's file is still in place and the space not freed.
