@@ -268,6 +268,40 @@ def test_check_file_in_use_directory_samples_share_one_recheck_budget(tmp_path: 
     assert elapsed < window + 0.35
 
 
+@pytest.mark.parametrize(
+    ("probes", "in_use"),
+    [
+        ("HFFFF", False),  # a scanner: held once, then free through the window
+        ("HHHHF", False),  # a longer one-off hold, gone by the last probe
+        ("HFHFF", True),  # held, free, held again: a program opening and closing it
+        ("HFFFH", True),  # caught again at the very end
+        ("HHHHH", True),  # held throughout
+        ("F", False),  # free at once: no recheck at all
+    ],
+)
+def test_check_file_in_use_free_means_staying_free_after_a_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probes: str, in_use: bool
+) -> None:
+    """The recheck lets through only a file that, once free, stays free for the rest of the
+    window. A real program that keeps re-opening the file (data-safety pass on #261: 30 ms
+    held / 30 ms free read as free 40 of 40 times under "first free probe wins") is in use.
+    Probe results are scripted here: no real timing to race."""
+    target = tmp_path / "file.bin"
+    target.write_bytes(b"content")
+    answers = iter(p == "H" for p in probes)
+    calls: list[str] = []
+
+    def probe(path: str, *, is_dir: bool) -> bool:
+        calls.append(path)
+        return next(answers)
+
+    monkeypatch.setattr(preflight_module, "_raw_probe_exclusive_open", probe)
+    monkeypatch.setattr(preflight_module.time, "sleep", lambda _s: None)
+    assert check_file_in_use(target, is_dir=False) is in_use
+    stopped_early = probes.startswith("HFH")
+    assert len(calls) == (3 if stopped_early else len(probes))
+
+
 def test_check_file_in_use_a_hold_past_the_recheck_window_is_still_in_use(tmp_path: Path) -> None:
     """The rechecks never hide a real holder: a hold that outlasts every wait is reported."""
     target = tmp_path / "file.bin"

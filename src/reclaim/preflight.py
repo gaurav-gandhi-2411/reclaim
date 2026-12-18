@@ -144,10 +144,10 @@ def _top_level_file_probe_targets(path: Path, *, limit: int) -> list[Path]:
 # A virus scanner or indexer opens a file it has just seen written for ~10-50 ms (measured on the
 # dev machine: a 13 ms hold with no Restart Manager holder, ADR-0048). One exclusive-open failure
 # inside that window is not "a program is using this file". A held file is probed again after
-# each of these waits (0.55 s in total) and reported in use only if the LAST probe still finds it
-# held, so a program that really keeps it open is still skipped. Only a held sample pays the wait,
-# and a directory's samples share ONE budget of these waits: once it is spent, a held sample is
-# reported in use without further waiting, so one candidate never adds more than ~0.55 s.
+# each of these waits (0.55 s in total) and reported free only if it is free from some probe on
+# through the last one: still held, or held again after being free, is in use. Only a held sample
+# pays the wait, and a directory's samples share ONE budget of these waits: once spent, a held
+# one is reported in use without further waiting, so one candidate never adds more than ~0.55 s.
 _IN_USE_RECHECK_WAITS_S = (0.05, 0.1, 0.15, 0.25)
 
 
@@ -157,13 +157,22 @@ class _RecheckBudget:
 
 
 def _held_after_rechecks(path: str, budget: _RecheckBudget) -> bool:
+    """In use unless the file, held at the first probe, is free from some later probe on for
+    the rest of the budget. A scanner holds once and lets go; a program that keeps opening and
+    closing the file is caught held again after a free probe, and that is in use. Compared with a
+    single probe, the only file now let through is one held at first that then stays free through
+    the whole window."""
     if not _raw_probe_exclusive_open(path, is_dir=False):
         return False
+    seen_free = False
     while budget.waits:
         time.sleep(budget.waits.pop(0))
-        if not _raw_probe_exclusive_open(path, is_dir=False):
-            return False
-    return True
+        if _raw_probe_exclusive_open(path, is_dir=False):
+            if seen_free:
+                return True  # held, free, held again: a program using it
+        else:
+            seen_free = True
+    return not seen_free
 
 
 def check_file_in_use(
