@@ -83,6 +83,22 @@ or scheduled purge was counted as purged and freed without checking the vault co
    vault path and reason and exits 1. If the source removal raised but the source is provably
    gone after the verified copy, the move completed and is recorded `done` with its `vault_path`.
 
+9. **Attempted-and-refused is FAILED, not skipped (round 3, N1).** Only the pre-delete handle
+   probe (nothing attempted) and the ADR-0036 changed-since-plan re-stat are skips. An `unlink`
+   or link removal that raised and left the entry present is recorded through `_record_failed`
+   with the OS error (winerror, else errno) in the reason and counted in `entries_failed`, so the
+   item reads `partial`/`failed`, never `cleaned`. The executor and purge already treated a
+   raised delete as a failed item.
+10. **Dot segments (round 3, N2).** `to_extended` collapses `.` and `..` lexically, per segment,
+    before adding the prefix (`\\?\` takes `..` literally; `abspath` would strip a trailing
+    dot/space, `ntpath.normpath` keeps it but silently clamps a `..` above the root). A `..`
+    above the root raises `PathEscapesRootError` (an `OSError`, fail closed). An already
+    prefixed path is returned unchanged.
+11. **Surfacing kept copies (round 3, N3).** `GET /api/recovery/status` returns `kept_copies`
+    and sets `has_needs_review` when any exist; the recovery banner in the dashboard shows an
+    extra sentence for them. The Recycle Bin length limit is 259 plain characters (MAX_PATH
+    minus the NUL), tested at exactly 259 and 260.
+
 ## Consequences
 
 - Open, not changed here: a deletion that is only delete-pending (a handle still open) can read as

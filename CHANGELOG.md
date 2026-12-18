@@ -152,7 +152,14 @@ nothing is tagged or published yet.
   move whose source cannot be removed keeps the vault copy and is flagged for review
   (`needs_review`) instead of counted as moved. Also fixes the same name lookup skipping the
   user-exclusion check for a folder whose name ends in a dot, and a purge that counted a vault copy
-  as freed without checking it was gone.
+  as freed without checking it was gone. A delete that was attempted and refused by Windows (a
+  file held open by another program) is failed too, with the Windows error code in the reason,
+  not "skipped in use"; only a file seen open before any delete was tried is skipped. A temp
+  folder given with `..` in its path is resolved before the `\\?\` form is built (it used to
+  report nothing to clean), and a `..` that would leave the drive root is refused. The Recycle Bin
+  method refuses a name Windows would resolve to a different file (`foo.` next to `foo`) or a path
+  over 259 characters, and says to use the vault method; `reclaim recover` and the dashboard
+  banner list vault copies kept next to a source that could not be removed.
 - uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
   `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
   (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning
