@@ -5,7 +5,7 @@
   "metrics": [
     {
       "id": "reclaim:honesty-arc",
-      "label": "Exact-duplicate reclaimable estimate, corrected as real safety bugs were found",
+      "label": "Exact-duplicate reclaimable estimate, corrected as real correctness bugs were found",
       "value": "~48GB → 23.09GB → 4.26GB → 3.92GB, never corrected upward",
       "source_file": "docs/CASE_STUDY.md",
       "source_line": 761,
