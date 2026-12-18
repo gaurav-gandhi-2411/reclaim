@@ -1,6 +1,6 @@
 """A third party (virus scanner, indexer) briefly holding a file under a folder makes Windows
 refuse the folder's rename with ERROR_ACCESS_DENIED; seen on this machine gone within ~50 ms
-(ADR-0047). `relocate._rename`
+(ADR-0048). `relocate._rename`
 waits such a hold out; one that persists still fails, so a real in-use folder is never hidden.
 
 The hold here is deterministic: a real open handle without FILE_SHARE_DELETE (the Python default),

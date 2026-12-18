@@ -1,4 +1,4 @@
-# ADR-0047: A folder rename waits out a brief third-party hold
+# ADR-0048: A folder rename waits out a brief third-party hold
 
 Status: accepted. Scope: `reclaim.relocate` (`_rename`, the junction open) only.
 

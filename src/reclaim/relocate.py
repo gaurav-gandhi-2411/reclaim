@@ -571,7 +571,7 @@ def _create_junction(link: str, target: str) -> None:
     os.mkdir(raw)  # noqa: PTH102
     try:
         # Exclusive open of the folder just made: a scanner looking at it for a moment gives
-        # ERROR_SHARING_VIOLATION. Nothing has changed yet, so opening again is safe (ADR-0047).
+        # ERROR_SHARING_VIOLATION. Nothing has changed yet, so opening again is safe (ADR-0048).
         for wait in (*_RENAME_HOLD_WAITS_S, None):
             handle = _kernel32.CreateFileW(
                 raw,
@@ -669,7 +669,7 @@ def _rename_once(src: str, dst: str) -> None:
 
 
 def _rename(src: str, dst: str) -> None:
-    """Rename, waiting out a brief third-party hold (ADR-0047). A rename either happens or
+    """Rename, waiting out a brief third-party hold (ADR-0048). A rename either happens or
     changes nothing, so trying it again cannot lose data, and it re-checks by itself that `src`
     exists and `dst` does not. Only a *Windows* access-denied / sharing-violation is retried
     (never an injected or other error, and never a missing source or an existing target); one
