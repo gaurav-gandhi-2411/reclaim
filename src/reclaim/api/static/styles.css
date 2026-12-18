@@ -1428,10 +1428,10 @@ html[data-mode="simple"] #simple-view {
   padding: var(--rc-space-4) var(--rc-space-7);
 }
 
-/* P0 fix (2026-08-22): the whole-drive-scan opt-in sits visually secondary to the default
+/* The idle view stacks its buttons centred under "Clean My Computer". The review button had a class
+   but no rule, so it sat inline at the left edge between two centred ones; it now shares this rule.
+   P0 fix (2026-08-22): the whole-drive-scan opt-in sits visually secondary to the default
    "Clean My Computer" action -- smaller, muted, never competing for the same primary attention. */
-/* The idle view stacks its three buttons centred; the review button had a class but no rule, so it
-   sat inline at the left edge between two centred ones. */
 .rc-simple-review-btn,
 .rc-simple-advanced-btn {
   display: block;
