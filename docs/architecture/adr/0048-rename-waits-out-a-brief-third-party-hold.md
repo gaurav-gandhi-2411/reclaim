@@ -1,6 +1,7 @@
 # ADR-0048: A folder rename waits out a brief third-party hold
 
-Status: accepted. Scope: `reclaim.relocate` (`_rename`, the junction open) only.
+Status: accepted. Scope: `reclaim.relocate` (`_rename`, the junction open) and the apply
+preflight's in-use probe (`reclaim.preflight.check_file_in_use`).
 
 ## Context
 
@@ -43,6 +44,16 @@ on every attempt that the source exists and the target does not, so a retry sees
 preconditions a first try does. Nothing else is retried: copies, removals and journal writes keep
 their existing handling.
 
+The apply preflight's in-use probe gets the same treatment. The full verify after the relocate
+fix failed one other test, `evals/test_apply_identity_reverify.py::test_entry_count_guard_downgraded_candidate_bytes_actually_freed`: the fixture it had just
+written was skipped as `file_in_use` (the 13 ms hold above, on a different test). About 120
+tests apply to fixtures they have just written, and a user applying right after a download or
+a build meets the same skip. `check_file_in_use` therefore reports a file held only if it is
+still held after rechecks at 0.05, 0.1, 0.15 and 0.25 s (0.55 s in all). Only a file the first
+probe finds held pays the wait. This changes only the early skip: the real move or delete
+after it keeps its own error handling and the postcondition of ADR-0047, so a file that is
+really in use still fails rather than reading as removed.
+
 A persistent hold (a program really using the folder) still ends in the callers' `InUseError`,
 after 1.55 s more than before. `_rename_back` keeps its own 5 x 0.2 s loop for any `OSError` on top
 of it (the probe's way back is the one place a failure leaves a folder renamed).
@@ -54,8 +65,9 @@ of it (the probe's way back is the one place a failure leaves a folder renamed).
 - An in-use probe of a folder that really is open takes ~1.6 s longer to refuse.
 - `executor._atomic_move`'s `os.rename` is not changed: a refused rename there falls back to a
   verified copy-then-delete (or, for agent artifacts, a refusal), and the apply preflight skips a
-  held file as `file_in_use`; a skipped item is re-run, which is the safe outcome. Task 2
-  (postconditions on the delete path) owns that side.
+  held file as `file_in_use` (now after the 0.55 s recheck); a skipped item is re-run, which is
+  the safe outcome. Task 2 (postconditions on the delete path) owns that side.
+- The apply preflight takes up to 0.55 s more per sampled file that is really held.
 - The hygiene test fixtures wait for a just-written file to be free before applying to it; a file
   still held after 5 s fails the test with its name.
 
