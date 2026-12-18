@@ -427,6 +427,28 @@ def test_copy_fallback_silent_noop_tree_delete_keeps_vault_copy_and_fails(
     assert read_manifest_entries(tmp_path / "manifest.jsonl")[-1].phase == "needs_review"
 
 
+@pytest.mark.parametrize("is_dir", [False, True])
+def test_atomic_move_raises_when_source_removal_silently_does_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_dir: bool
+) -> None:
+    """The move itself (used by apply AND restore) refuses to return normally while the source
+    is still there; the destination copy is kept."""
+    src = tmp_path / "src" / "moved."
+    if is_dir:
+        _make_file(src / "f ", 10)
+    else:
+        _make_file(src, 10)
+    dst = tmp_path / "vault" / "b" / "moved."
+    _force_copy_fallback(monkeypatch)
+    monkeypatch.setattr(executor_module, "unlink_clear_readonly", _noop_unlink)
+    monkeypatch.setattr(executor_module, "rmtree_reparse_point_safe", _noop_unlink)
+
+    with pytest.raises(SourceStillPresentError, match="still_present_after_delete"):
+        executor_module._atomic_move(src, dst, is_dir=is_dir)
+
+    assert _present(src) and _present(dst)
+
+
 def test_source_still_present_error_is_an_oserror() -> None:
     assert issubclass(SourceStillPresentError, OSError)
 
