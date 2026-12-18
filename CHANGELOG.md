@@ -160,6 +160,12 @@ nothing is tagged or published yet.
   method refuses a name Windows would resolve to a different file (`foo.` next to `foo`) or a path
   over 259 characters, and says to use the vault method; `reclaim recover` and the dashboard
   banner list vault copies kept next to a source that could not be removed.
+- **A junctioned browser cache or temp folder could have its target's contents deleted.** If a
+  browser `Cache` folder (or a temp / crash-dump / pytest-temp folder) was itself a junction or
+  symlink, for example a cache moved to another drive, auto-clean followed the link and deleted
+  what sat at the target. Such a folder is now skipped whole and reported as skipped with the
+  reason `refused_reparse_root`, never as "nothing to clean". Also: the Recycle Bin method refuses
+  a name ending in a dot or space even when a hardlinked twin makes it look like the same file.
 - uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
   `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
   (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning

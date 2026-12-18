@@ -99,6 +99,22 @@ or scheduled purge was counted as purged and freed without checking the vault co
     extra sentence for them. The Recycle Bin length limit is 259 plain characters (MAX_PATH
     minus the NUL), tested at exactly 259 and 260.
 
+12. **A junctioned root is skipped whole (round 4, S1; bug present on main).** A browser `Cache`
+    directory (or any root a tier empties) that is itself a junction or symlink was passed to
+    `_delete_tree_contents`; `scandir` follows it, so the contents of the junction's TARGET were
+    deleted (a user who moved a cache to another drive lost whatever sat there). Now every tier
+    refuses such a root before listing it: browser caches (`_run_browser`), temp and crash roots
+    (`_aged_children`) and the pytest-temp root (already did). Decision: skip the whole root and
+    report `skipped_not_present` with `refused_reparse_root: ... not followed` in the item detail
+    (never `nothing_to_clean`, which would read as "looked and found nothing"); skipping is safe
+    because the user can still clean the real target by hand. `_delete_tree_contents` also checks
+    its own top and records a failed entry as a backstop, so a future tier cannot reintroduce it.
+    A junction as a CHILD of a root is unchanged: the link entry is removed, its target never
+    touched. Dry-run sizes are not measured through a junctioned cache either.
+13. **Hardlink twins and the Recycle Bin (round 4, S2).** With `foo.` and `foo` hardlinked the
+    `(st_dev, st_ino)` comparison passes yet Win32 recycles the `foo` name. The gate now also
+    refuses any name ending in a dot or space, so those items always go through the vault.
+
 ## Consequences
 
 - Open, not changed here: a deletion that is only delete-pending (a handle still open) can read as
