@@ -140,6 +140,19 @@ nothing is tagged or published yet.
 
 ### Fixed
 
+- **Files left on disk while the item said "cleaned" (P1, ADR-0047).** Files whose names end in a
+  dot or a space, and paths over 260 characters (Windows long paths are off by default), were
+  looked up under a different name or failed, the miss was read as "already gone", and the item
+  still reported `cleaned`. Every delete (auto-clean, one-click, apply, vault moves, purge) now
+  works on the exact name through the `\\?\` form and is followed by a check that the entry is
+  really gone. Anything still present is reported as failed or partial with a reason
+  (`still_present_after_delete`), never as cleaned: its bytes are not counted, it is not listed as
+  deleted in `data/deletion_manifests/<run id>.jsonl` (it gets a `"kind": "failed"` line and the
+  footer an `entries_failed` count), and the dashboard, CLI and audit row show the count. A vault
+  move whose source cannot be removed keeps the vault copy and is flagged for review
+  (`needs_review`) instead of counted as moved. Also fixes the same name lookup skipping the
+  user-exclusion check for a folder whose name ends in a dot, and a purge that counted a vault copy
+  as freed without checking it was gone.
 - uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
   `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
   (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning
