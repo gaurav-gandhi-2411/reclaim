@@ -346,15 +346,15 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     - The first try failed in `uv sync` (PE resource update, os error -2147024786), and the retry passed. Evidence is in `D:\reclaim-build\failed\build15-e0e02a6\`.
     - The first build-15 growth snapshot (id 2) was taken 2026-12-18 18:24:18 IST, so **the 4-week clock runs 18 Dec 2026 to 15 Jan 2027**.
   - **Junction exposure check (GG, 18 Dec; read-only; output in `D:\reclaim-build\tmp\browser_reparse_check_20261218.txt`, `tree_reparse_20261218.txt`, `browser_lookback_20261218.txt`, `dotname_check_20261218.txt`):**
-    - No browser-cache path auto-clean empties is a reparse point: 29,544 paths, 9 Chrome profiles plus Edge Default. Brave and Firefox are absent.
+    - No browser-cache path auto-clean empties is a reparse point: 29,544 paths, 8 Chrome profiles plus Edge Default (27 cache folders). Brave and Firefox are absent.
     - `%TEMP%`, `C:\Windows\Temp`, CrashDumps and the WER roots are plain. The 830 junctions inside `%TEMP%` are test leftovers that all point inside `%TEMP%`.
     - Nothing was disabled; the next weekly run is 20 Dec 10:00.
     - Look-back over 8 applied browser cleans (16 Oct to 9 Dec): the audit records totals, not paths. Edge's and Chrome profiles 2/5/6/12/21's targets predate the first clean and are plain. 7 Chrome folders created later are unprovable.
-    - The Recycle Bin was never used: the manifest holds 5 applies, all with the vault method, and 1 restore from the vault. The 13 indexed names ending in a dot or space are scratch test fixtures.
+    - No Recycle Bin action is recorded: the vault manifest, which records every user-initiated apply (the only path with a Recycle Bin method; auto-clean deletes directly), holds 5 applies, all with the vault method, and 1 restore from the vault. The 13 indexed names ending in a dot or space are scratch test fixtures.
   - **Task 5 cause (VERIFIED mechanism, BELIEVED holder):** a third party holds just-written files for about 10-50 ms. A folder rename then fails with `WinError 5`, and the share-mode-0 probe fails. Restart Manager names no holder; it is BELIEVED to be Defender (not proven: needs admin).
     - Fixed in the product (#261), not with exclusions.
-    - Before: every local full run failed 4-5 tests. After: four consecutive green full runs (3809, 3813, 3821, 3913 passed).
-  - **uv (GG: measure only):** 26,850,784,428 bytes are freeable by Reclaim's link-aware estimator; 17.30 GB is shared with 86 venvs and 7.85 GB is unattributed. Output in `D:\reclaim-build\tmp\uvmeasure-20261218\result.json`. Nothing was deleted.
+    - Before: local full runs failed 1-5 tests each (for example 4 on `verify-259-bf563e1`, 5 on `verify-rel-4960cac`). After: four consecutive green full runs (3809, 3813, 3821, 3913 passed).
+  - **uv (GG: measure only):** 26,850,784,428 bytes are freeable by Reclaim's link-aware estimator; 17.30 GB is shared with 86 scanned venvs and 7.85 GB is unattributed. 15 of those 86 are fr-en-transformer worktree venvs that the first walk wrongly stat'ed (see the incident below); the numbers were not re-run after the filter fix. Output in `D:\reclaim-build\tmp\uvmeasure-20261218\result.json`. Nothing was deleted.
   - **Stray C:\c folders:** the gg-portfolio and swasarthi folders were deleted after the read-only checks, freeing 5,878,331 bytes. The empty parent chain under `C:\c` remains (GG's call).
   - **Incidents (low):**
     - The uv attribution walk stat'ed 15 `fr-en-wt-*` venvs (metadata only); the filter was fixed and the lesson recorded in memory.
