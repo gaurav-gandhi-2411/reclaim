@@ -1,6 +1,6 @@
 # ADR-0047: A folder rename waits out a brief third-party hold
 
-Status: accepted. Scope: `reclaim.relocate._rename` only.
+Status: accepted. Scope: `reclaim.relocate` (`_rename`, the junction open) only.
 
 ## Context
 
@@ -32,6 +32,11 @@ being moved or probed (a build, a download, an installer).
 `_rename` retries an `OSError` whose `winerror` is 5 or 32, after 0.05, 0.1, 0.2, 0.4 and 0.8 s
 (1.55 s in all), then tries once more and raises that error unchanged. Everything else is raised
 at once: a missing source, an existing target, an injected or other error.
+
+The same waits cover one more step of the same shape: `_create_junction`'s exclusive open of the
+folder it has just made (a second family failure, `[WinError 32]`, seen in the second verification
+run). Nothing has changed at that point but the empty folder, so opening it again is safe; a hold
+that persists still fails and the existing cleanup applies.
 
 Why this cannot lose data: a rename either happens or changes nothing, and the OS itself checks
 on every attempt that the source exists and the target does not, so a retry sees the same

@@ -570,17 +570,24 @@ def _create_junction(link: str, target: str) -> None:
     raw = long_path(Path(link))
     os.mkdir(raw)  # noqa: PTH102
     try:
-        handle = _kernel32.CreateFileW(
-            raw,
-            _GENERIC_WRITE,
-            0,
-            None,
-            _OPEN_EXISTING,
-            _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-        if handle in (None, _INVALID_HANDLE):
-            raise ctypes.WinError(ctypes.get_last_error())  # noqa: TRY301
+        # Exclusive open of the folder just made: a scanner looking at it for a moment gives
+        # ERROR_SHARING_VIOLATION. Nothing has changed yet, so opening again is safe (ADR-0047).
+        for wait in (*_RENAME_HOLD_WAITS_S, None):
+            handle = _kernel32.CreateFileW(
+                raw,
+                _GENERIC_WRITE,
+                0,
+                None,
+                _OPEN_EXISTING,
+                _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+            if handle not in (None, _INVALID_HANDLE):
+                break
+            error = ctypes.get_last_error()
+            if wait is None or error not in (_ERROR_ACCESS_DENIED, _ERROR_SHARING_VIOLATION):
+                raise ctypes.WinError(error)  # noqa: TRY301
+            time.sleep(wait)
         try:
             returned = wintypes.DWORD(0)
             data = ctypes.create_string_buffer(buffer, len(buffer))

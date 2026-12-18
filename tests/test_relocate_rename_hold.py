@@ -8,6 +8,7 @@ released from a thread at a chosen moment. No injected errors, no patched os.ren
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -104,3 +105,56 @@ def test_a_missing_source_or_existing_target_is_not_retried(
     with pytest.raises(FileExistsError):
         relocate._rename(str(folder), str(tmp_path / "taken"))
     assert sleeps == []
+
+
+def _hold_after_mkdir(monkeypatch: pytest.MonkeyPatch, release_after_s: float | None) -> list[int]:
+    """Right after `_create_junction` makes its folder, open it exclusively (share mode 0), the
+    way a scanner looking at a new folder does; release it after `release_after_s` (the caller
+    closes the returned handles when None). A real handle, not an injected error."""
+    real_mkdir = os.mkdir
+    handles: list[int] = []
+
+    def mkdir(path: str, *a: object, **k: object) -> None:
+        real_mkdir(path, *a, **k)  # type: ignore[arg-type]
+        handle = relocate._kernel32.CreateFileW(
+            path, 0x80000000, 0, None, 3, relocate._FILE_FLAG_BACKUP_SEMANTICS, None
+        )
+        assert handle not in (None, relocate._INVALID_HANDLE)
+        if release_after_s is None:
+            handles.append(handle)
+        else:
+            threading.Timer(release_after_s, relocate._kernel32.CloseHandle, [handle]).start()
+
+    monkeypatch.setattr(relocate.os, "mkdir", mkdir)
+    return handles
+
+
+def test_a_junction_waits_out_a_brief_hold_on_its_new_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "f.txt").write_text("kept")
+    _hold_after_mkdir(monkeypatch, 0.3)
+    relocate._create_junction(str(tmp_path / "link"), str(target))
+    assert (tmp_path / "link" / "f.txt").read_text() == "kept"
+    assert relocate._is_reparse(str(tmp_path / "link"))
+
+
+def test_a_junction_still_fails_on_a_persistent_hold_and_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(relocate, "_RENAME_HOLD_WAITS_S", (0.01, 0.02))
+    target = tmp_path / "target"
+    target.mkdir()
+    handles = _hold_after_mkdir(monkeypatch, None)
+    try:
+        with pytest.raises(OSError, match=r"WinError (32|5)"):
+            relocate._create_junction(str(tmp_path / "link"), str(target))
+    finally:
+        for handle in handles:
+            relocate._kernel32.CloseHandle(handle)
+    # While held the cleanup rmdir is refused too, which leaves the empty plain folder the
+    # journal's recovery already knows (test_relocate_review_b1): never a half-made junction.
+    assert not relocate._is_reparse(str(tmp_path / "link"))
+    assert list((tmp_path / "link").iterdir()) == []
