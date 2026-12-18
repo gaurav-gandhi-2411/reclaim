@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+import reclaim.preflight as preflight_module
 from reclaim.config import (
     CategoriesConfig,
     Config,
@@ -203,6 +206,57 @@ def test_check_file_in_use_true_while_a_handle_is_held_open_in_this_process(
 
     # Once released, the same path is no longer flagged.
     assert check_file_in_use(target, is_dir=False) is False
+
+
+def _hold_briefly(path: Path, seconds: float) -> threading.Thread:
+    """A real handle on `path`, opened before this returns and closed `seconds` later from a
+    thread: the shape of a virus scanner looking at a file just written (ADR-0048)."""
+    handle = open(path, "r+b")  # noqa: SIM115, PTH123 -- closed by the thread
+
+    def release() -> None:
+        time.sleep(seconds)
+        handle.close()
+
+    thread = threading.Thread(target=release)
+    thread.start()
+    return thread
+
+
+def test_check_file_in_use_waits_out_a_brief_hold(tmp_path: Path) -> None:
+    """A hold shorter than the recheck window is not "in use": the file is free by the last
+    probe. The elapsed time proves the probe really waited instead of missing the hold."""
+    target = tmp_path / "just_written.bin"
+    target.write_bytes(b"content")
+    thread = _hold_briefly(target, 0.12)
+    started = time.monotonic()
+    try:
+        assert check_file_in_use(target, is_dir=False) is False
+    finally:
+        thread.join()
+    assert time.monotonic() - started >= 0.1
+
+
+def test_check_file_in_use_directory_waits_out_a_brief_hold_on_a_sample(tmp_path: Path) -> None:
+    root = tmp_path / "some_cache_dir"
+    root.mkdir()
+    sample = root / "just_written.bin"
+    sample.write_bytes(b"x")
+    thread = _hold_briefly(sample, 0.12)
+    try:
+        assert check_file_in_use(root, is_dir=True) is False
+    finally:
+        thread.join()
+
+
+def test_check_file_in_use_a_hold_past_the_recheck_window_is_still_in_use(tmp_path: Path) -> None:
+    """The rechecks never hide a real holder: a hold that outlasts every wait is reported."""
+    target = tmp_path / "file.bin"
+    target.write_bytes(b"content")
+    thread = _hold_briefly(target, sum(preflight_module._IN_USE_RECHECK_WAITS_S) + 1.0)
+    try:
+        assert check_file_in_use(target, is_dir=False) is True
+    finally:
+        thread.join()
 
 
 def test_check_file_in_use_false_for_a_nonexistent_path(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes
 import os
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -140,6 +141,24 @@ def _top_level_file_probe_targets(path: Path, *, limit: int) -> list[Path]:
     return files[:limit]
 
 
+# A virus scanner or indexer opens a file it has just seen written for ~10-50 ms (measured on the
+# dev machine: a 13 ms hold with no Restart Manager holder, ADR-0048). One exclusive-open failure
+# inside that window is not "a program is using this file". A held file is probed again after
+# each of these waits (0.55 s in total) and reported in use only if the LAST probe still finds it
+# held, so a program that really keeps it open is still skipped. Only a held sample pays the wait.
+_IN_USE_RECHECK_WAITS_S = (0.05, 0.1, 0.15, 0.25)
+
+
+def _held_after_rechecks(path: str) -> bool:
+    if not _raw_probe_exclusive_open(path, is_dir=False):
+        return False
+    for wait in _IN_USE_RECHECK_WAITS_S:
+        time.sleep(wait)
+        if not _raw_probe_exclusive_open(path, is_dir=False):
+            return False
+    return True
+
+
 def check_file_in_use(
     path: Path, *, is_dir: bool, max_directory_samples: int = _MAX_DIRECTORY_TOP_LEVEL_PROBES
 ) -> bool:
@@ -155,9 +174,9 @@ def check_file_in_use(
     nothing here can cause a locked file to be silently reported as successfully removed.
     """
     if not is_dir:
-        return _raw_probe_exclusive_open(long_path(path), is_dir=False)
+        return _held_after_rechecks(long_path(path))
     return any(
-        _raw_probe_exclusive_open(long_path(candidate_file), is_dir=False)
+        _held_after_rechecks(long_path(candidate_file))
         for candidate_file in _top_level_file_probe_targets(path, limit=max_directory_samples)
     )
 
