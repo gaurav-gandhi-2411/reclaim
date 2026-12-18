@@ -684,15 +684,17 @@ def _rename(src: str, dst: str) -> None:
         try:
             _rename_once(src, dst)
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in (
-                _ERROR_ACCESS_DENIED,
-                _ERROR_SHARING_VIOLATION,
-            ):
+            if not _is_hold(exc):
                 raise
             time.sleep(wait)
         else:
             return
     _rename_once(src, dst)
+
+
+def _is_hold(exc: OSError) -> bool:
+    """A Windows access-denied / sharing-violation: what a brief third-party hold looks like."""
+    return getattr(exc, "winerror", None) in (_ERROR_ACCESS_DENIED, _ERROR_SHARING_VIOLATION)
 
 
 # ------------------------------------------------------------------ trees
@@ -1212,12 +1214,17 @@ def _rename_back(src: str, dst: str) -> None:
     """The second half of an in-use probe. A virus scanner or indexer opening the folder the
     moment it was renamed is a real, short hold, not only a racing writer; a few short retries
     keep it from leaving a dangling junction or a renamed folder (B12 M3). Still failing after
-    them, the caller's message names the way back."""
+    them, the caller's message names the way back.
+
+    A hold (winerror 5/32) is waited out once, by `_rename` itself (ADR-0048), and then raised:
+    retrying `_rename` here as well multiplied the waits, leaving the folder renamed for ~8.6 s
+    on a persistent hold instead of ~1.6 s (data-safety pass on #261). Other errors keep the
+    short retries."""
     for attempt in range(_RENAME_BACK_TRIES):
         try:
             _rename(src, dst)
-        except OSError:
-            if attempt == _RENAME_BACK_TRIES - 1:
+        except OSError as exc:
+            if attempt == _RENAME_BACK_TRIES - 1 or _is_hold(exc):
                 raise
             time.sleep(_RENAME_BACK_WAIT_S)
         else:

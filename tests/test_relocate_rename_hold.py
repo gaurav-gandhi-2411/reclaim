@@ -189,6 +189,43 @@ def test_a_junction_still_fails_on_a_persistent_hold_and_leaves_nothing(
     assert list((tmp_path / "link").iterdir()) == []
 
 
+def test_rename_back_waits_out_a_hold_once_not_once_per_try(tmp_path: Path) -> None:
+    """`_rename_back` used to retry `_rename` (which already waits out a hold) 5 times, so a
+    persistent hold left the folder renamed for ~8.6 s (data-safety pass on #261). The hold is
+    now waited out once: the error comes after about the hold window, and nothing moved."""
+    folder, held = _folder_with_file(tmp_path)
+    window = sum(relocate._RENAME_HOLD_WAITS_S)
+    started = time.monotonic()
+    with held.open("rb"), pytest.raises(OSError) as info:
+        relocate._rename_back(str(folder), str(tmp_path / "back"))
+    elapsed = time.monotonic() - started
+    assert relocate._is_hold(info.value)
+    # Lower bound with slack for Windows' ~15.6 ms timer (1.55 s of sleeps measured 1.547 s once);
+    # the upper bound is the point: not the 5x-multiplied ~8.6 s.
+    assert 0.8 * window <= elapsed < window + 1.0
+    assert folder.is_dir()
+    assert not (tmp_path / "back").exists()
+
+
+def test_rename_back_still_retries_an_error_that_is_not_a_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[str] = []
+
+    def once(src: str, dst: str) -> None:
+        attempts.append(src)
+        if len(attempts) < 3:
+            raise OSError(22, "transient")  # no winerror: not a hold
+        Path(src).rename(dst)
+
+    monkeypatch.setattr(relocate, "_rename_once", once)
+    monkeypatch.setattr(relocate.time, "sleep", lambda _s: None)
+    folder, _ = _folder_with_file(tmp_path)
+    relocate._rename_back(str(folder), str(tmp_path / "back"))
+    assert len(attempts) == 3
+    assert (tmp_path / "back" / "sub" / "held.bin").is_file()
+
+
 class _OpenFailsWith:
     """`relocate._kernel32` whose CreateFileW fails with a chosen Win32 error; everything else is
     the real kernel32. Windows gives no way to make a just-made folder's open fail with, say,
