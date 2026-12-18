@@ -64,8 +64,29 @@ or scheduled purge was counted as purged and freed without checking the vault co
    fields and meanings are unchanged; a reader that ignores unknown kinds and fields still sums
    exactly the entries that were removed.
 
+6. **The Recycle Bin gate (review finding F1).** `send2trash` accepts only a plain path, which
+   Win32 normalises: with `foo` and `foo.` both on disk, recycling `foo.` would recycle `foo`.
+   Before every `send2trash` call, `_require_recycle_safe_path` `lstat`s the plain string and the
+   `\\?\` form and requires equal, non-zero `(st_dev, st_ino)`, and a plain path of at most 259
+   characters. A plain path that is missing, unreadable, too long or a different entry fails the
+   item with `recycle_bin_unsupported_path` ("use the vault method instead"), before anything is
+   touched; the manifest closes the intent as `aborted`. This is the only `send2trash` call site.
+7. **Polarity of the two existence questions (review finding F2).** "Is the thing I deleted gone"
+   is answered by `still_present` (fail closed: gone only on a definitive not-found). "Does the
+   copy I must not lose exist" is answered by `definitely_exists` (only a definitive positive
+   `lstat`). Using the first for the second made an unreadable vault entry pass the postcondition;
+   every vault-copy check now uses `definitely_exists`.
+8. **Kept vault copies.** When a copy-based move leaves the source in place, the vault copy is
+   kept and the intent closes as `needs_review` with `vault_path` and `failure_reason`. Restore and
+   purge read only `done` entries, so these copies are never restored or auto-purged: they need a
+   person. `reclaim recover` (dry-run and `--apply`) lists each as `KEPT_VAULT_COPY` with its
+   vault path and reason and exits 1. If the source removal raised but the source is provably
+   gone after the verified copy, the move completed and is recorded `done` with its `vault_path`.
+
 ## Consequences
 
+- Open, not changed here: a deletion that is only delete-pending (a handle still open) can read as
+  failed (F4), and auto-clean's exit code does not yet reflect `partial`/`failed` (F5).
 - A run that leaves anything behind says so (`partial`/`failed`, counts, paths, reasons) instead of
   `cleaned`; `bytes_removed` counts only verified removals. A pre-existing item that used to read
   `cleaned` with a silently unreadable subtree now reads `partial`/`failed`.
