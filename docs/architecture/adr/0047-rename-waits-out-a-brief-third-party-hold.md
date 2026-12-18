@@ -1,0 +1,63 @@
+# ADR-0047: A folder rename waits out a brief third-party hold
+
+Status: accepted. Scope: `reclaim.relocate._rename` only.
+
+## Context
+
+On the owner's machine every full local test run failed 4-5 relocate tests (a different subset
+each time) that pass in GitHub CI. Each failure was `PermissionError: [WinError 5] Access is
+denied` on a *folder* rename shortly after files were written under it, surfacing as
+`InUseError: ... is in use (a program has a file open under it)`.
+
+Measured (2026-12-18, this machine, Defender real-time protection on, Windows Search running):
+
+- Windows answers a folder rename with ERROR_ACCESS_DENIED (5), not ERROR_SHARING_VIOLATION
+  (32), while any file under it is open (pinned by `tests/test_relocate_rename_hold.py`).
+- The failing rename in `test_a_kill_anywhere_in_the_new_rollback_loses_nothing` was retried by a
+  diagnostic wrapper: it failed with winerror 5 over a 7-file folder and succeeded on the retry
+  50 ms later. Restart Manager (`RmGetList` over every file in the folder) named no holder.
+- A share-mode-0 probe of a freshly written file (the executor's `file_has_open_handle`) was
+  refused for 13 ms once in 48 runs of `test_refusal_manifest_hygiene.py`, again with no holder
+  named, after the test's own handle was closed.
+
+So: another program opens just-written files for a few to some tens of milliseconds and then lets
+go. Restart Manager sees only registered-application handles, so the holder is not named; the
+timing, the lack of any other process of ours and the machine's configuration point at the
+real-time virus scanner, and an indexer would behave the same. Every Windows machine runs one, so
+a user can meet the same refusal, most likely right after a program has written into the folder
+being moved or probed (a build, a download, an installer).
+
+## Decision
+
+`_rename` retries an `OSError` whose `winerror` is 5 or 32, after 0.05, 0.1, 0.2, 0.4 and 0.8 s
+(1.55 s in all), then tries once more and raises that error unchanged. Everything else is raised
+at once: a missing source, an existing target, an injected or other error.
+
+Why this cannot lose data: a rename either happens or changes nothing, and the OS itself checks
+on every attempt that the source exists and the target does not, so a retry sees the same
+preconditions a first try does. Nothing else is retried: copies, removals and journal writes keep
+their existing handling.
+
+A persistent hold (a program really using the folder) still ends in the callers' `InUseError`,
+after 1.55 s more than before. `_rename_back` keeps its own 5 x 0.2 s loop for any `OSError` on top
+of it (the probe's way back is the one place a failure leaves a folder renamed).
+
+## Consequences
+
+- The relocate sweep and kill-anywhere tests, which move user data and pin the rollback and
+  recovery invariants, are unchanged; they stop failing on the hold.
+- An in-use probe of a folder that really is open takes ~1.6 s longer to refuse.
+- `executor._atomic_move`'s `os.rename` is not changed: a refused rename there falls back to a
+  verified copy-then-delete (or, for agent artifacts, a refusal), and the apply preflight skips a
+  held file as `file_in_use`; a skipped item is re-run, which is the safe outcome. Task 2
+  (postconditions on the delete path) owns that side.
+- The hygiene test fixtures wait for a just-written file to be free before applying to it; a file
+  still held after 5 s fails the test with its name.
+
+## Alternatives
+
+- Defender exclusions for the test directories: refused by the owner, and would not help users.
+- Retrying in the tests only: hides the same transient from users, and the sweeps call `_rename`
+  from inside the product.
+- Retrying every `OSError`: would retry injected faults the b9/b12 sweeps use to prove a single
+  error is reported, and genuine permission errors.

@@ -646,10 +646,40 @@ def _named_streams(path: str) -> list[str]:
     return sorted(names)
 
 
-def _rename(src: str, dst: str) -> None:
+_ERROR_ACCESS_DENIED = 5
+_ERROR_SHARING_VIOLATION = 32
+# Windows refuses to rename a folder (ERROR_ACCESS_DENIED) or a file (ERROR_SHARING_VIOLATION)
+# while another handle is open under it. A virus scanner or indexer opens what was just written
+# for a few ms to a few hundred ms; a rename that fails in that window succeeds moments later.
+# Seconds of waiting in total, so a program that really holds the folder is still reported.
+_RENAME_HOLD_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+def _rename_once(src: str, dst: str) -> None:
     assert_not_real_profile_under_pytest(src, operation="rename")
     assert_not_real_profile_under_pytest(dst, operation="rename onto")
     os.rename(long_path(Path(src)), long_path(Path(dst)))  # noqa: PTH104
+
+
+def _rename(src: str, dst: str) -> None:
+    """Rename, waiting out a brief third-party hold (ADR-0047). A rename either happens or
+    changes nothing, so trying it again cannot lose data, and it re-checks by itself that `src`
+    exists and `dst` does not. Only a *Windows* access-denied / sharing-violation is retried
+    (never an injected or other error, and never a missing source or an existing target); one
+    that persists past `_RENAME_HOLD_WAITS_S` is raised unchanged for the caller's InUseError."""
+    for wait in _RENAME_HOLD_WAITS_S:
+        try:
+            _rename_once(src, dst)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (
+                _ERROR_ACCESS_DENIED,
+                _ERROR_SHARING_VIOLATION,
+            ):
+                raise
+            time.sleep(wait)
+        else:
+            return
+    _rename_once(src, dst)
 
 
 # ------------------------------------------------------------------ trees
