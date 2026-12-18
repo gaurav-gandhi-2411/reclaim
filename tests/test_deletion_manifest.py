@@ -220,9 +220,14 @@ def test_failed_unlink_is_not_listed(machine: Machine, monkeypatch: pytest.Monke
     monkeypatch.setattr(rg.os, "chmod", lambda *a, **k: None)
     machine.run()
 
-    listed = {str(e["path"]) for e in _manifest(machine)[1:-1]}
+    body = _manifest(machine)[1:-1]
+    listed = {str(e["path"]) for e in body if e["kind"] != "failed"}
+    failed = {str(e["path"]) for e in body if e["kind"] == "failed"}
     assert stuck.exists() and not gone.exists()
     assert listed == {str(gone)}
+    # An attempted delete that left the file in place is FAILED, never listed as deleted
+    # and never a silent skip (owner rule, ADR-0047).
+    assert failed == {str(stuck)}
 
 
 def test_dry_run_writes_no_manifest(machine: Machine) -> None:

@@ -3269,18 +3269,31 @@ async function initRecoveryBanner() {
 
   try {
     const status = await api("/api/recovery/status");
-    if (status.pending.length === 0) {
+    const kept = status.kept_copies || [];
+    if (status.pending.length === 0 && kept.length === 0) {
       return;
     }
-    const reviewCount = status.pending.filter((item) => item.outcome === "needs_review").length;
-    const suffix = reviewCount > 0
-      ? ` — ${reviewCount} need manual review`
-      : " — will resolve automatically";
-    message.textContent = (
-      `${status.pending.length} quarantine operation(s) were interrupted by a crash or forced ` +
-      `shutdown and need reconciling${suffix}. Run "reclaim recover --apply" from a terminal ` +
-      "to reconcile them; nothing on disk is at risk in the meantime."
-    );
+    const parts = [];
+    if (status.pending.length > 0) {
+      const reviewCount = status.pending.filter((item) => item.outcome === "needs_review").length;
+      const suffix = reviewCount > 0
+        ? ` — ${reviewCount} need manual review`
+        : " — will resolve automatically";
+      parts.push(
+        `${status.pending.length} quarantine operation(s) were interrupted by a crash or forced ` +
+        `shutdown and need reconciling${suffix}. Run "reclaim recover --apply" from a terminal ` +
+        "to reconcile them; nothing on disk is at risk in the meantime."
+      );
+    }
+    if (kept.length > 0) {
+      parts.push(
+        `${kept.length} file(s) could not be removed after being copied to the vault. The ` +
+        "original is still in place and the vault copy is kept; neither is deleted " +
+        'automatically. Run "reclaim recover" from a terminal to see which, then remove one ' +
+        "of the two yourself."
+      );
+    }
+    message.textContent = parts.join(" ");
     banner.hidden = false;
   } catch {
     // Fail hidden: an unreachable/erroring status check must never itself read as "something

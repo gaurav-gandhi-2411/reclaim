@@ -574,6 +574,17 @@ class RecoveryItemOut(BaseModel):
     detail: str
 
 
+class KeptCopyOut(BaseModel):
+    """A vault copy kept next to a source that could not be removed (ADR-0047): never restored
+    or auto-purged, needs a person."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    original_path: str
+    vault_path: str
+    reason: str
+
+
 class RecoveryStatusResponse(BaseModel):
     """Read-only preview (`reclaim.recovery.compute_reconciliation`) — never writes anything;
     a genuine reconcile still requires `reclaim recover --apply` from the CLI. `needs_review`
@@ -586,6 +597,7 @@ class RecoveryStatusResponse(BaseModel):
     already_resolved: int
     pending: list[RecoveryItemOut]
     has_needs_review: bool
+    kept_copies: list[KeptCopyOut] = []
 
 
 class RestoreItemOut(BaseModel):

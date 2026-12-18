@@ -14,6 +14,7 @@ from __future__ import annotations
 #
 # `os.path.abspath` is deliberately NOT used to build the extended path: it calls
 # GetFullPathNameW, which strips the trailing dot/space this module exists to keep.
+import ntpath
 import os
 from pathlib import Path
 from typing import Literal
@@ -41,7 +42,32 @@ def to_extended(path: str | os.PathLike[str]) -> str:
     text = os.fspath(path)
     if text.startswith(EXTENDED_PREFIX):
         return text
-    return long_path(Path(text))
+    return long_path(Path(_collapse_dots(str(Path(text).absolute()))))
+
+
+class PathEscapesRootError(OSError):
+    """A `..` segment would climb above the drive/share root (fail closed, never guessed)."""
+
+
+def _collapse_dots(text: str) -> str:
+    r"""Lexically resolve `.` and `..` segments of an absolute, not-yet-prefixed path.
+
+    `\\?\` takes `..` literally, so they must go before the prefix is added. `os.path.abspath`
+    (GetFullPathNameW) would do it but also strips a trailing dot/space; `ntpath.normpath` keeps
+    those (measured) but silently drops a `..` that climbs past the root, so the collapse is done
+    per segment here and refuses that case."""
+    drive, rest = ntpath.splitdrive(text)
+    segments: list[str] = []
+    for part in rest.replace("/", "\\").split("\\"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not segments:
+                raise PathEscapesRootError(f"{text}: '..' climbs above the root; refusing")
+            segments.pop()
+            continue
+        segments.append(part)
+    return drive + "\\" + "\\".join(segments)
 
 
 def to_display(path: str) -> str:

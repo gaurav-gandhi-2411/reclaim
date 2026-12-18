@@ -711,8 +711,8 @@ def _remove_reparse_entry(
                 env, result, path, f"{STILL_PRESENT_REASON}: not-found yet present", kind
             )
         return
-    except OSError:
-        _record_skip(result, path)
+    except OSError as exc:
+        _record_attempted_delete_error(env, result, path, exc, kind, st)
         return
     if still_present(path):
         _record_failed(env, result, path, STILL_PRESENT_REASON, kind, st)
@@ -755,8 +755,10 @@ def _delete_one_file(
             reason = f"{STILL_PRESENT_REASON}: unlink reported not-found yet the entry is present"
             _record_failed(env, result, path, reason, "file", planned)
         return
-    except OSError:
-        _record_skip(result, path)
+    except OSError as exc:
+        # The unlink was ATTEMPTED (the pre-delete handle probe above is the "nothing tried" skip).
+        # Leaving the file in place is a failed delete, never a skip (owner rule, ADR-0047).
+        _record_attempted_delete_error(env, result, path, exc, "file", planned)
         return
     # Postcondition: a delete call that raised nothing is not proof. The entry is checked by
     # `lstat` on the same extended path; present (or unknowable) means FAILED, bytes not counted.
@@ -792,6 +794,24 @@ def _record_deleted(
 
 
 _MAX_SKIPPED_PATHS_RECORDED = 25
+
+
+def _record_attempted_delete_error(
+    env: RegenerableEnv,
+    result: RegenerableItemResult,
+    path: str,
+    exc: OSError,
+    kind: Literal["file", "dir"],
+    st: os.stat_result,
+) -> None:
+    """A delete call raised. If the entry is provably gone nothing is left to report (and no
+    bytes are counted: we did not remove it); otherwise it is FAILED with the OS error in the
+    reason (winerror on Windows, errno otherwise)."""
+    if not still_present(path):
+        return
+    code = getattr(exc, "winerror", None) or exc.errno
+    reason = f"{STILL_PRESENT_REASON}: delete raised {type(exc).__name__} (os error {code}): {exc}"
+    _record_failed(env, result, path, reason, kind, st)
 
 
 def _record_skip(result: RegenerableItemResult, path: str) -> None:

@@ -48,6 +48,7 @@ from reclaim.api.schemas import (
     FixedDrivesResponse,
     GrowthAlertSettingOut,
     ItemApplyResultOut,
+    KeptCopyOut,
     ModeStatusResponse,
     NotificationsSettingOut,
     OneClickCleanSummaryResponse,
@@ -2455,7 +2456,16 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
         scanned_intents=report.scanned_intents,
         already_resolved=report.already_resolved,
         pending=pending,
-        has_needs_review=any(item.outcome == "needs_review" for item in report.reconciled),
+        has_needs_review=bool(report.kept_copies)
+        or any(item.outcome == "needs_review" for item in report.reconciled),
+        kept_copies=[
+            KeptCopyOut(
+                original_path=str(kept.original_path),
+                vault_path=str(kept.vault_path),
+                reason=kept.reason,
+            )
+            for kept in report.kept_copies
+        ],
     )
 
 

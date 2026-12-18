@@ -662,18 +662,58 @@ def test_regenerable_unlink_not_found_while_present_is_failed(
     assert _present(target)
 
 
-def test_regenerable_held_file_is_skipped_never_cleaned(tmp_path: Path) -> None:
+def test_regenerable_probed_held_file_is_skipped_never_cleaned(tmp_path: Path) -> None:
+    """The pre-delete handle probe says in use: nothing was attempted, so it is a skip."""
+    held_name = "held "
+    env, temp = _regen_env(tmp_path, has_open_handle=lambda p: p.endswith(held_name))
+    target = _make_file(temp / held_name, 100, age_days=30)
+
+    report, lines = _clean(env, tmp_path)
+
+    item = _temp_item(report)
+    assert item.status != "cleaned"
+    assert item.bytes_removed == 0 and item.files_removed == 0
+    assert item.files_skipped_in_use == 1 and item.entries_failed == 0
+    assert _present(target)
+    assert [e for e in lines if e.get("kind") in ("file", "dir")] == []
+
+
+def test_regenerable_held_file_the_probe_missed_is_failed_never_cleaned(tmp_path: Path) -> None:
+    """The probe reports free but the OS refuses the delete (WinError 32): ATTEMPTED and left in
+    place, so FAILED with the OS error in the reason, not a skip."""
     env, temp = _regen_env(tmp_path)
     target = _make_file(temp / "held ", 100, age_days=30)
     with _held_open(target):
         report, lines = _clean(env, tmp_path)
 
     item = _temp_item(report)
-    assert item.status != "cleaned"
-    assert item.bytes_removed == 0 and item.files_removed == 0
-    assert item.files_skipped_in_use == 1
+    assert item.status == "failed" and item.entries_failed == 1
+    assert item.bytes_removed == 0 and item.files_removed == 0 and item.files_skipped_in_use == 0
     assert _present(target)
+    failed = [e for e in lines if e.get("kind") == "failed"]
+    assert len(failed) == 1 and "os error 32" in failed[0]["reason"]
     assert [e for e in lines if e.get("kind") in ("file", "dir")] == []
+
+
+def test_regenerable_mixed_tree_deleted_plus_held_is_partial_not_cleaned(tmp_path: Path) -> None:
+    """N1: a.bin deleted, b.bin held open past the probe -> partial, entries_failed=1, and only
+    a.bin is counted and manifested."""
+    env, temp = _regen_env(tmp_path)
+    top = temp / "mixed"
+    _make_file(top / "a.bin", 100)
+    held = _make_file(top / "b.bin", 200)
+    _age_tree(top, 30)
+    with _held_open(held):
+        report, lines = _clean(env, tmp_path)
+
+    item = _temp_item(report)
+    assert item.status == "partial"
+    assert item.entries_failed == 1 and item.files_removed == 1 and item.bytes_removed == 100
+    assert item.files_skipped_in_use == 0
+    assert not _present(top / "a.bin") and _present(held)
+    deleted = [e for e in lines if e.get("kind") == "file"]
+    assert [Path(e["path"]).name for e in deleted] == ["a.bin"]
+    assert [Path(e["path"]).name for e in lines if e.get("kind") == "failed"] == ["b.bin"]
 
 
 def test_regenerable_directory_that_will_not_go_is_failed(
@@ -1216,6 +1256,26 @@ def test_regenerable_junction_that_is_not_really_removed_is_failed(
     assert lines[-1]["links_deleted"] == 0 and lines[-1]["entries_failed"] == 1
 
 
+def test_regenerable_junction_whose_removal_raises_is_failed_not_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, link, keep = _link_env(tmp_path)
+
+    def refuse(_path: str, *a: Any, **k: Any) -> None:
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(rg.os, "rmdir", refuse)
+
+    report, lines = _clean(env, tmp_path)
+
+    item = _temp_item(report)
+    assert item.status == "failed" and item.entries_failed == 1
+    assert item.files_skipped_in_use == 0
+    assert _present(link) and _present(keep)
+    failed = next(e for e in lines if e.get("kind") == "failed")
+    assert "os error 5" in failed["reason"]
+
+
 def test_regenerable_junction_is_removed_and_listed_when_it_really_goes(tmp_path: Path) -> None:
     env, link, keep = _link_env(tmp_path)
     report, lines = _clean(env, tmp_path)
@@ -1246,12 +1306,124 @@ def test_regenerable_empty_directory_whose_rmdir_raises_is_failed(
 def test_regenerable_nonempty_directory_whose_rmdir_raises_is_explained_not_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A directory kept because a file inside is held is already accounted for as a skip."""
-    env, temp = _regen_env(tmp_path)
+    """A directory kept because a file inside was skipped (probe: in use) is already accounted
+    for as that skip."""
+    env, temp = _regen_env(tmp_path, has_open_handle=lambda p: p.endswith("held.bin"))
     held = _make_file(temp / "d" / "held.bin", 10, age_days=30)
     os.utime(_x(temp / "d"), (NOW - 30 * DAY, NOW - 30 * DAY))
-    with _held_open(held):
-        report, _ = _clean(env, tmp_path)
+    report, _ = _clean(env, tmp_path)
     item = _temp_item(report)
     assert item.entries_failed == 0 and item.files_skipped_in_use == 1
     assert _present(held)
+
+
+# --- review round 3 (PR #259): N2 dot segments, N3 API kept copies, M1 length boundary -----------
+
+
+def test_to_extended_collapses_dot_segments_and_keeps_trailing_dots_and_spaces() -> None:
+    prefix = "\\\\?\\"
+    assert fsverify.to_extended("C:\\a\\b.\\..\\c") == prefix + "C:\\a\\c"
+    assert fsverify.to_extended("C:\\a\\x.\\y ") == prefix + "C:\\a\\x.\\y "
+    assert fsverify.to_extended("C:\\a\\.\\foo.") == prefix + "C:\\a\\foo."
+    assert fsverify.to_extended("C:\\a\\..\\foo ") == prefix + "C:\\foo "
+    assert fsverify.to_extended("C:/a/./b../c") == prefix + "C:\\a\\b..\\c"
+    assert fsverify.to_extended("C:\\a\\...\\b") == prefix + "C:\\a\\...\\b"
+    assert fsverify.to_extended("\\\\srv\\share\\a\\..\\b.") == prefix + "UNC\\srv\\share\\b."
+
+
+def test_to_extended_leaves_an_already_prefixed_path_untouched() -> None:
+    text = "\\\\?\\C:\\a\\..\\b."
+    assert fsverify.to_extended(text) == text
+
+
+@pytest.mark.parametrize("text", ["C:\\..\\a", "C:\\a\\..\\..\\b", "\\\\srv\\share\\..\\x"])
+def test_to_extended_refuses_dotdot_above_the_root(text: str) -> None:
+    with pytest.raises(fsverify.PathEscapesRootError):
+        fsverify.to_extended(text)
+
+
+def test_regenerable_root_containing_dotdot_is_cleaned(tmp_path: Path) -> None:
+    env, temp = _regen_env(tmp_path)
+    old = _make_file(temp / "old.bin", 300, age_days=30)
+    indirect = tmp_path / "zzz" / ".." / temp.relative_to(tmp_path)
+    assert ".." in indirect.parts
+    env = _with_roots(env, indirect)
+
+    report, _ = _clean(env, tmp_path)
+
+    item = _temp_item(report)
+    assert item.status == "cleaned" and item.bytes_removed == 300
+    assert not _present(old)
+
+
+def _with_roots(env: RegenerableEnv, root: Path) -> RegenerableEnv:
+    import dataclasses
+
+    return dataclasses.replace(env, temp_roots=(root,))
+
+
+def test_api_recovery_status_surfaces_a_kept_vault_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_manifest_schema_versioning import _make_test_api_client
+
+    monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
+    target = _make_file(tmp_path / "src" / "av.", 100)
+    with _held_open(target):
+        report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+    kept_path = report.items[0].vault_path
+    assert kept_path is not None
+    client = _make_test_api_client(tmp_path, manifest_path=tmp_path / "manifest.jsonl")
+
+    body = client.get("/api/recovery/status").json()
+
+    assert body["pending"] == [] and body["has_needs_review"] is True
+    assert len(body["kept_copies"]) == 1
+    assert body["kept_copies"][0]["vault_path"] == str(kept_path)
+    assert body["kept_copies"][0]["original_path"] == str(target)
+    assert body["kept_copies"][0]["reason"].startswith("still_present_after_delete")
+
+
+def test_api_recovery_status_has_no_kept_copies_on_a_clean_manifest(tmp_path: Path) -> None:
+    from test_manifest_schema_versioning import _make_test_api_client
+
+    (tmp_path / "manifest.jsonl").write_text("", encoding="utf-8")
+    client = _make_test_api_client(tmp_path, manifest_path=tmp_path / "manifest.jsonl")
+    body = client.get("/api/recovery/status").json()
+    assert body["kept_copies"] == [] and body["has_needs_review"] is False
+
+
+def _path_of_length(base: Path, length: int) -> Path:
+    """`base/<name>` whose plain string is exactly `length` characters."""
+    pad = length - len(str(base)) - 1
+    assert 1 < pad <= 255
+    return base / ("p" * pad)
+
+
+def _lstat_without_the_260_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Models LongPathsEnabled=1: the plain-path lstat of a long path succeeds, so only the
+    explicit length gate can refuse."""
+    real = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: real(_x(p) if len(str(p)) > 259 else p))
+
+
+def test_recycle_bin_accepts_a_plain_path_of_exactly_259_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recycler(monkeypatch)
+    target = _make_file(_path_of_length(tmp_path / "src", 259), 10)
+    assert len(str(target)) == 259
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [str(target)] and report.items[0].succeeded is True
+
+
+def test_recycle_bin_refuses_a_plain_path_of_exactly_260_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recycler(monkeypatch)
+    target = _make_file(_path_of_length(tmp_path / "src", 260), 10)
+    assert len(str(target)) == 260
+    _lstat_without_the_260_limit(monkeypatch)
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [] and report.items[0].succeeded is False
+    assert report.items[0].error.startswith("recycle_bin_unsupported_path")  # type: ignore[union-attr]
