@@ -2,8 +2,11 @@ from __future__ import annotations
 
 # Per-run deletion manifest for the regenerable tier (ADR-0034): one JSON line for every path an
 # apply run actually removed (`path`, `size`, `mtime` UTC ISO, `rule`, `kind`), plus one line per
-# native-tool run (the tool deletes, Reclaim cannot enumerate its files). The manifest is an
-# AUDIT AID, not a gate: this module only ever RECORDS what the deleters in `reclaim.regenerable`
+# native-tool run (the tool deletes, Reclaim cannot enumerate its files), plus (ADR-0047) one
+# `"kind": "failed"` line (with `entry_kind` and `reason`) for every entry the run tried to remove
+# that is still on disk -- never a `file`/`dir` line -- and `entries_failed` in the footer. The
+# manifest is an AUDIT AID, not a gate: this module only ever RECORDS what the deleters in
+# `reclaim.regenerable`
 # already did, and recording must be incapable of affecting a deletion. So every method here that a
 # deleter or the run loop calls catches `Exception` (not just OSError: an odd mtime or a
 # filename that cannot be encoded is a ValueError/OverflowError, not an I/O error), logs once,
@@ -110,6 +113,7 @@ class DeletionManifest:
         self.name: str | None = candidate if RUN_FILE_RE.fullmatch(candidate) else None
         self.incomplete = False
         self.files = self.links = self.dirs = self.tool_runs = self.listed = self.unlisted = 0
+        self.failed = 0
         self.bytes_removed = 0
         self._written_bytes = 0
         self._pending_bytes = 0
@@ -247,6 +251,37 @@ class DeletionManifest:
             logger.warning("regenerable.manifest_entry_failed", run_id=self.run_id, exc_info=True)
             self.incomplete = True
 
+    def record_failed(
+        self,
+        path: str,
+        st: os.stat_result | None,
+        rule: str,
+        kind: EntryKind,
+        reason: str,
+    ) -> None:
+        """An entry the run tried to remove and that is STILL on disk (or could not be listed).
+        Written as its own line kind `"failed"` -- never as `file`/`dir`, so a reader summing the
+        deleted entries cannot count it -- and counted in the footer's `entries_failed`, never in
+        `files_deleted`/`dirs_deleted`/`bytes_deleted`. `entry_kind` says whether it was a file
+        or a directory; `st` (its lstat from before, when known) only supplies size and mtime.
+        Never raises."""
+        try:
+            self.failed += 1
+            entry: dict[str, object] = {
+                "path": path,
+                "rule": rule,
+                "kind": "failed",
+                "entry_kind": kind,
+                "reason": reason,
+            }
+            if st is not None:
+                entry["size"] = st.st_size if kind == "file" else 0
+                entry.update(_mtime_fields(st.st_mtime))
+            self._add(entry)
+        except Exception:
+            logger.warning("regenerable.manifest_entry_failed", run_id=self.run_id, exc_info=True)
+            self.incomplete = True
+
     def record_tool(
         self,
         rule: str,
@@ -288,6 +323,7 @@ class DeletionManifest:
                     "dirs_deleted": self.dirs,
                     "bytes_deleted": self.bytes_removed,
                     "tool_runs": self.tool_runs,
+                    "entries_failed": self.failed,
                     "listed": self.listed,
                     "truncated": self.truncated,
                     "unlisted": self.unlisted,

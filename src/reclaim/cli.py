@@ -1761,6 +1761,13 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
                 f"{item.status:<24} {item.bytes_removed_human:>9}  {item.label}"
                 + (f"  -- {item.detail}" if item.detail else "")
             )
+        for item in response.items:
+            for failed_entry in item.failed_paths:
+                print(f"still_on_disk: {failed_entry}")  # noqa: T201
+        if response.entries_failed:
+            print(  # noqa: T201
+                f"entries_failed: {response.entries_failed} (still on disk, not counted as freed)"
+            )
         for entry in response.excluded:
             print(f"skipped_excluded: {entry}")  # noqa: T201
         print(  # noqa: T201
@@ -2107,6 +2114,11 @@ def _run_recover(args: argparse.Namespace) -> int:
         print(  # noqa: T201
             f"  {item.outcome.upper()}: {item.operation} {item.original_path} — {item.detail}"
         )
+    for kept in report.kept_copies:
+        print(  # noqa: T201
+            f"  KEPT_VAULT_COPY: {kept.original_path} (source still on disk) -> vault copy "
+            f"{kept.vault_path} — {kept.reason}"
+        )
     needs_review = [item for item in report.reconciled if item.outcome == "needs_review"]
     if needs_review:
         print(  # noqa: T201
@@ -2114,7 +2126,13 @@ def _run_recover(args: argparse.Namespace) -> int:
             "lines above",
             file=sys.stderr,
         )
-    return 0 if not needs_review else 1
+    if report.kept_copies:
+        print(  # noqa: T201
+            f"reclaim recover: {len(report.kept_copies)} vault copy(ies) kept next to a source "
+            "that could not be removed; they are never auto-purged — see KEPT_VAULT_COPY lines",
+            file=sys.stderr,
+        )
+    return 0 if not needs_review and not report.kept_copies else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:

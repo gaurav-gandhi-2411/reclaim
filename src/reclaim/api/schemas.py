@@ -574,6 +574,17 @@ class RecoveryItemOut(BaseModel):
     detail: str
 
 
+class KeptCopyOut(BaseModel):
+    """A vault copy kept next to a source that could not be removed (ADR-0047): never restored
+    or auto-purged, needs a person."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    original_path: str
+    vault_path: str
+    reason: str
+
+
 class RecoveryStatusResponse(BaseModel):
     """Read-only preview (`reclaim.recovery.compute_reconciliation`) — never writes anything;
     a genuine reconcile still requires `reclaim recover --apply` from the CLI. `needs_review`
@@ -586,6 +597,7 @@ class RecoveryStatusResponse(BaseModel):
     already_resolved: int
     pending: list[RecoveryItemOut]
     has_needs_review: bool
+    kept_copies: list[KeptCopyOut] = []
 
 
 class RestoreItemOut(BaseModel):
@@ -1054,6 +1066,9 @@ class RegenerableItemOut(BaseModel):
     files_skipped_in_use: int
     detail: str
     skipped_paths: list[str]
+    # ADR-0047: entries that should be gone but are still on disk (never counted as removed).
+    entries_failed: int = 0
+    failed_paths: list[str] = Field(default_factory=list)
     # ADR-0039: `"<path> :: <pattern>"` per entry left alone because of a user exclusion.
     excluded: list[str] = Field(default_factory=list)
 
@@ -1069,6 +1084,7 @@ class RegenerableCleanResponse(BaseModel):
     bytes_removed: int
     bytes_removed_human: str
     files_skipped_in_use: int
+    entries_failed: int = 0
     disk_free_before_bytes: int | None
     disk_free_after_bytes: int | None
     disk_free_delta_bytes: int | None
