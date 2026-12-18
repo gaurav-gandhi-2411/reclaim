@@ -50,16 +50,24 @@ The apply preflight's in-use probe gets the same treatment. The full verify afte
 fix failed one other test, `evals/test_apply_identity_reverify.py::test_entry_count_guard_downgraded_candidate_bytes_actually_freed`: the fixture it had just
 written was skipped as `file_in_use` (the 13 ms hold above, on a different test). About 120
 tests apply to fixtures they have just written, and a user applying right after a download or
-a build meets the same skip. `check_file_in_use` therefore reports a file held only if it is
-still held after rechecks at 0.05, 0.1, 0.15 and 0.25 s (0.55 s in all). Only a file the first
+a build meets the same skip. `check_file_in_use` therefore rechecks a held file at 0.05, 0.1,
+0.15 and 0.25 s (0.55 s in all) and reports it free only if it is free from some recheck on
+through the last one; held again after being free is in use. The first version took the first
+free recheck as free, and the data-safety pass measured what that did to a program that opens
+and closes a file in a loop (40 checks each, main / first-free / stay-free): 60 ms held and
+20 ms free 29 / 12 / 28 in use, 30/30 ms 23 / 0 / 18, 200/10 ms 38 / 32 / 37. A one-off hold
+is what this lets through, not a program that keeps coming back. Only a file the first
 probe finds held pays the wait, and a directory's samples share one such budget, so one
 candidate adds at most ~0.55 s however many of its samples are held. This changes only the early skip: the real move or delete
 after it keeps its own error handling and the postcondition of ADR-0047, so a file that is
 really in use still fails rather than reading as removed.
 
 A persistent hold (a program really using the folder) still ends in the callers' `InUseError`,
-after 1.55 s more than before. `_rename_back` keeps its own 5 x 0.2 s loop for any `OSError` on top
-of it (the probe's way back is the one place a failure leaves a folder renamed).
+after about 1.55 s more than before (the waits, then one last attempt). `_rename_back` (the
+probe's way back, the one place a failure leaves a folder renamed) relies on `_rename` for a
+hold and raises it after that one window; its own 5 x 0.2 s loop is kept for other errors only.
+Retrying the waiting `_rename` 5 times left the folder renamed for ~8.6 s on a persistent hold
+(data-safety pass) against ~0.8 s on main; it is now ~1.6 s.
 
 ## Consequences
 
