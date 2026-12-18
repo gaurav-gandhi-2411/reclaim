@@ -1427,3 +1427,188 @@ def test_recycle_bin_refuses_a_plain_path_of_exactly_260_chars(
     report = _recycle(tmp_path, _candidate(target, retention_days=30))
     assert calls == [] and report.items[0].succeeded is False
     assert report.items[0].error.startswith("recycle_bin_unsupported_path")  # type: ignore[union-attr]
+
+
+# --- round 4 (PR #259): S1 junctioned roots, S2 hardlink twin ------------------------------------
+
+
+def _junction_to(link: Path, target: Path) -> None:
+    """A real NTFS junction. The target is the PLAIN path: an extended-form target makes a
+    dangling junction, so the junction is asserted to resolve."""
+    import _winapi
+
+    _make_dir(link.parent)
+    _winapi.CreateJunction(str(target), _x(link))
+    names = sorted(p.name for p in Path(_x(link)).iterdir())
+    assert names and names == sorted(p.name for p in Path(_x(target)).iterdir()), (
+        "junction does not resolve to its target"
+    )
+
+
+def _outside(tmp_path: Path) -> tuple[Path, Path]:
+    outside = tmp_path / "outside"
+    keep = _make_file(outside / "keep.bin", 100, age_days=90)
+    _make_file(outside / "sub" / "deep.bin", 100, age_days=90)
+    return outside, keep
+
+
+def test_browser_cache_dir_that_is_a_junction_is_refused_and_its_target_survives(
+    tmp_path: Path,
+) -> None:
+    env, _temp = _regen_env(tmp_path)
+    outside, keep = _outside(tmp_path)
+    profile = env.local_appdata / "Google" / "Chrome" / "User Data" / "Default"
+    _make_dir(profile)
+    _junction_to(profile / "Cache", outside)
+
+    report, _lines = _clean(env, tmp_path)
+
+    item = next(i for i in report.items if i.key == "chrome")
+    assert _present(keep) and _present(outside / "sub" / "deep.bin")
+    assert item.status == "skipped_not_present" and item.status != "nothing_to_clean"
+    assert rg.REPARSE_ROOT_REASON in item.detail and "Cache" in item.detail
+    assert item.files_removed == 0 and item.bytes_removed == 0
+
+
+def test_browser_junctioned_cache_does_not_stop_a_real_sibling_cache_being_cleaned(
+    tmp_path: Path,
+) -> None:
+    env, _temp = _regen_env(tmp_path)
+    outside, keep = _outside(tmp_path)
+    profile = env.local_appdata / "Google" / "Chrome" / "User Data" / "Default"
+    _junction_to(profile / "Cache", outside)
+    real = _make_file(profile / "Code Cache" / "js" / "x.bin", 50, age_days=30)
+
+    report, _lines = _clean(env, tmp_path)
+
+    item = next(i for i in report.items if i.key == "chrome")
+    assert _present(keep) and not _present(real)
+    assert item.files_removed == 1 and rg.REPARSE_ROOT_REASON in item.detail
+
+
+def test_browser_dry_run_does_not_measure_through_a_junctioned_cache(tmp_path: Path) -> None:
+    env, _temp = _regen_env(tmp_path)
+    outside, keep = _outside(tmp_path)
+    profile = env.local_appdata / "Google" / "Chrome" / "User Data" / "Default"
+    _junction_to(profile / "Cache", outside)
+    report = run_regenerable_clean(env, apply=False, audit_log_path=tmp_path / "audit" / "a.jsonl")
+    item = next(i for i in report.items if i.key == "chrome")
+    assert item.bytes_removed == 0 and _present(keep)
+
+
+@pytest.mark.parametrize("tier", ["temp0", "crash0"])
+def test_junctioned_temp_or_crash_root_is_skipped_whole_and_its_target_survives(
+    tmp_path: Path, tier: str
+) -> None:
+    env, _temp = _regen_env(tmp_path)
+    outside, keep = _outside(tmp_path)
+    link = tmp_path / "rootlink"
+    _junction_to(link, outside)
+    env = _with_roots(env, link) if tier == "temp0" else _with_crash_roots(env, link)
+
+    report, _lines = _clean(env, tmp_path)
+
+    item = next(i for i in report.items if i.key == tier)
+    assert _present(keep) and _present(outside / "sub" / "deep.bin")
+    assert item.status == "skipped_not_present" and item.status != "nothing_to_clean"
+    assert rg.REPARSE_ROOT_REASON in item.detail
+    assert item.files_removed == 0 and item.bytes_removed == 0
+
+
+def _with_crash_roots(env: RegenerableEnv, root: Path) -> RegenerableEnv:
+    import dataclasses
+
+    return dataclasses.replace(env, crash_dump_roots=(root,))
+
+
+def test_junctioned_pytest_temp_root_is_refused_and_its_target_survives(tmp_path: Path) -> None:
+    import dataclasses
+
+    env, _temp = _regen_env(tmp_path)
+    outside, keep = _outside(tmp_path)
+    _make_file(outside / "pytest-1" / "f.bin", 10, age_days=90)
+    link = tmp_path / "pytest-of-link"
+    _junction_to(link, outside)
+    env = dataclasses.replace(env, pytest_temp_roots=(link,), pytest_temp_mode="delete")
+
+    report, _lines = _clean(env, tmp_path)
+
+    item = next(i for i in report.items if i.key == "pytest0")
+    assert _present(keep) and _present(outside / "pytest-1" / "f.bin")
+    assert item.status == "skipped_not_present" and "not a plain directory" in item.detail
+
+
+def test_delete_tree_contents_backstop_refuses_a_junction_top_directly(tmp_path: Path) -> None:
+    """Whatever a tier does, `_delete_tree_contents` itself never descends a junction top."""
+    env, _temp = _regen_env(tmp_path)
+    outside, keep = _outside(tmp_path)
+    link = tmp_path / "toplink"
+    _junction_to(link, outside)
+    result = rg.RegenerableItemResult("browser_cache", "k", "label", "nothing_to_clean")
+
+    rg._delete_tree_contents(str(link), env=env, result=result, remove_top=False)
+
+    assert _present(keep) and _present(outside / "sub" / "deep.bin")
+    assert result.entries_failed == 1 and result.files_removed == 0
+    assert rg.REPARSE_ROOT_REASON in result.failed_paths[0]
+
+
+def test_browser_real_cache_directory_is_still_cleaned(tmp_path: Path) -> None:
+    """Control: the refusal is only for a reparse root, never for a plain cache directory."""
+    env, _temp = _regen_env(tmp_path)
+    profile = env.local_appdata / "Google" / "Chrome" / "User Data" / "Default"
+    target = _make_file(profile / "Cache" / "a" / "x.bin", 70, age_days=30)
+    report, _lines = _clean(env, tmp_path)
+    item = next(i for i in report.items if i.key == "chrome")
+    assert item.status == "cleaned" and item.bytes_removed == 70 and not _present(target)
+
+
+def test_recycle_bin_refuses_a_hardlink_twin_whose_name_ends_in_a_dot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S2: `foo.` and `foo` are one inode, so the identity matches, but Win32 would recycle the
+    `foo` name and leave `foo.`."""
+    calls = _recycler(monkeypatch)
+    target = _make_file(tmp_path / "src" / "foo.", 10)
+    twin = tmp_path / "src" / "foo"
+    os.link(_x(target), _x(twin))
+    assert os.lstat(_x(target)).st_ino == os.lstat(_x(twin)).st_ino
+
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+
+    assert calls == [], "send2trash must never be called for a dot-ending name"
+    assert report.items[0].succeeded is False
+    assert report.items[0].error.startswith("recycle_bin_unsupported_path")  # type: ignore[union-attr]
+    assert _present(target) and _present(twin)
+
+
+def test_recycle_bin_refuses_a_hardlink_twin_whose_name_ends_in_a_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recycler(monkeypatch)
+    target = _make_file(tmp_path / "src" / "bar ", 10)
+    os.link(_x(target), _x(tmp_path / "src" / "bar"))
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [] and report.items[0].succeeded is False
+    assert _present(target)
+
+
+def test_recycle_bin_refuses_when_the_plain_name_is_a_different_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The (st_dev, st_ino) comparison still matters for names that do not end in dot/space:
+    here the plain lstat is forced to answer for another file."""
+    calls = _recycler(monkeypatch)
+    target = _make_file(tmp_path / "src" / "real.txt", 10)
+    other = _make_file(tmp_path / "src" / "other.txt", 20)
+    real = os.lstat
+
+    def lstat(p: Any, *a: Any, **k: Any) -> Any:
+        if os.fspath(p) == str(target):
+            return real(_x(other))
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [] and report.items[0].succeeded is False
+    assert _present(target) and _present(other)

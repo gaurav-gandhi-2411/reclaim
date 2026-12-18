@@ -1701,6 +1701,12 @@ def _require_recycle_safe_path(path: Path) -> None:
         real_st = os.lstat(to_extended(path))
     except OSError as exc:
         raise refuse(f"it cannot be looked up by its plain name: {exc}") from exc
+    # S2: two names can share one inode (a hardlink twin `foo.` / `foo`): the identity then
+    # matches although Win32 would recycle the OTHER name. The final component the OS will
+    # resolve must be the exact string asked for, so a stripped trailing dot/space is refused.
+    wanted = Path(plain).name
+    if wanted != wanted.rstrip(" ."):
+        raise refuse("its name ends in a dot or space, which Windows strips from the plain path")
     plain_id = (plain_st.st_dev, plain_st.st_ino)
     if plain_id != (real_st.st_dev, real_st.st_ino) or plain_st.st_ino == 0:
         raise refuse("its plain name resolves to a different file")

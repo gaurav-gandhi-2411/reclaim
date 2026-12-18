@@ -484,6 +484,20 @@ def _is_reparse(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+REPARSE_ROOT_REASON = "refused_reparse_root"
+
+
+def _is_reparse_root(path: str | os.PathLike[str]) -> bool:
+    """True if `path` itself is a junction or symlink. A tier that empties a root must never be
+    pointed at one: scandir follows it, so the contents of its TARGET (another drive, another
+    project) would be deleted. Unstattable or missing is False; callers handle those apart."""
+    try:
+        st = os.lstat(to_extended(path))
+    except OSError:
+        return False
+    return _is_reparse(st) or stat.S_ISLNK(st.st_mode)
+
+
 def dir_size_bytes(root: Path) -> int:
     """Logical size of every regular file under `root`, never following reparse points. Uses the
     scandir DirEntry stat (served from the directory listing on Windows -- no per-file syscall)."""
@@ -587,6 +601,18 @@ def _delete_tree_contents(
     # Every I/O below goes through the `\\?\` form (ADR-0047): a plain path would miss a name with
     # a trailing dot/space and fail past MAX_PATH. Results and logs show the plain form again.
     ext_top = to_extended(top)
+    if _is_reparse_root(ext_top):
+        # Backstop for every tier (S1): the caller was supposed to refuse a junctioned root
+        # already; if one ever gets here, nothing is listed and nothing is deleted.
+        _record_failed(
+            env,
+            result,
+            ext_top,
+            f"{REPARSE_ROOT_REASON}: {to_display(ext_top)} is a junction or symlink; its target "
+            "was not touched",
+            "dir",
+        )
+        return
     dirs_to_try: list[str] = []
     stack = [ext_top]
     while stack:
@@ -1039,6 +1065,12 @@ def _aged_children(
         result.status = "skipped_not_present"
         result.detail = f"{root} does not exist"
         return result
+    if _is_reparse_root(root):
+        # S1: a junctioned temp/crash root is skipped whole (never walked, never reported as
+        # "nothing to clean"): walking it would list and delete the junction target's contents.
+        result.status = "skipped_not_present"
+        result.detail = f"{REPARSE_ROOT_REASON}: {root} is a junction or symlink; not followed"
+        return result
     root_hit = first_matching_pattern(root, env.excluded_patterns, is_dir=True)
     if root_hit is not None:
         result.status = "skipped_excluded"
@@ -1330,12 +1362,25 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
     profiles = _browser_profile_dirs(env.local_appdata, spec)
     targets = [p / name for p in profiles for name in spec.cache_dir_names if (p / name).is_dir()]
     kept: list[Path] = []
-    for target in targets:
+    refused: list[str] = []
+    for target in list(targets):
+        if _is_reparse_root(target):
+            # S1: a cache moved elsewhere through a junction: its target is not ours to empty.
+            refused.append(str(target))
+            targets.remove(target)
+            continue
         hit = first_matching_pattern(target, env.excluded_patterns, is_dir=True)
         if hit is None:
             kept.append(target)
         else:
             result.excluded.append(f"{target} :: {hit}")
+    refused_note = (
+        f"{REPARSE_ROOT_REASON}: {len(refused)} cache director"
+        f"{'y is a junction or symlink' if len(refused) == 1 else 'ies are junctions or symlinks'}"
+        f"; not followed: {refused[:3]}"
+        if refused
+        else ""
+    )
     if targets and not kept:
         result.status = "skipped_excluded"
         result.detail = f"every {spec.label} cache directory matches a user exclusion"
@@ -1343,8 +1388,9 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
     targets = kept
     if not targets:
         result.status = "skipped_not_present"
-        result.detail = f"no {spec.label} cache directories found"
+        result.detail = refused_note or f"no {spec.label} cache directories found"
         return result
+    result.detail = refused_note
     try:
         running = env.running_process_names()
     except OSError:
