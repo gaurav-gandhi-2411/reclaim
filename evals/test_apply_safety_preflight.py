@@ -248,6 +248,26 @@ def test_check_file_in_use_directory_waits_out_a_brief_hold_on_a_sample(tmp_path
         thread.join()
 
 
+def test_check_file_in_use_directory_samples_share_one_recheck_budget(tmp_path: Path) -> None:
+    """`a.bin` is held almost the whole window, `b.bin` throughout: `b.bin` is reported in use
+    without a second full wait, so one candidate adds ~0.55 s, never 0.55 s per sample."""
+    root = tmp_path / "some_cache_dir"
+    root.mkdir()
+    (root / "a.bin").write_bytes(b"x")
+    (root / "b.bin").write_bytes(b"y")
+    window = sum(preflight_module._IN_USE_RECHECK_WAITS_S)
+    first = _hold_briefly(root / "a.bin", window - 0.1)
+    second = _hold_briefly(root / "b.bin", 2 * window + 1.0)
+    started = time.monotonic()
+    try:
+        assert check_file_in_use(root, is_dir=True) is True
+        elapsed = time.monotonic() - started
+    finally:
+        first.join()
+        second.join()
+    assert elapsed < window + 0.35
+
+
 def test_check_file_in_use_a_hold_past_the_recheck_window_is_still_in_use(tmp_path: Path) -> None:
     """The rechecks never hide a real holder: a hold that outlasts every wait is reported."""
     target = tmp_path / "file.bin"

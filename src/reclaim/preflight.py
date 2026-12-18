@@ -145,15 +145,22 @@ def _top_level_file_probe_targets(path: Path, *, limit: int) -> list[Path]:
 # dev machine: a 13 ms hold with no Restart Manager holder, ADR-0048). One exclusive-open failure
 # inside that window is not "a program is using this file". A held file is probed again after
 # each of these waits (0.55 s in total) and reported in use only if the LAST probe still finds it
-# held, so a program that really keeps it open is still skipped. Only a held sample pays the wait.
+# held, so a program that really keeps it open is still skipped. Only a held sample pays the wait,
+# and a directory's samples share ONE budget of these waits: once it is spent, a held sample is
+# reported in use without further waiting, so one candidate never adds more than ~0.55 s.
 _IN_USE_RECHECK_WAITS_S = (0.05, 0.1, 0.15, 0.25)
 
 
-def _held_after_rechecks(path: str) -> bool:
+class _RecheckBudget:
+    def __init__(self) -> None:
+        self.waits = list(_IN_USE_RECHECK_WAITS_S)
+
+
+def _held_after_rechecks(path: str, budget: _RecheckBudget) -> bool:
     if not _raw_probe_exclusive_open(path, is_dir=False):
         return False
-    for wait in _IN_USE_RECHECK_WAITS_S:
-        time.sleep(wait)
+    while budget.waits:
+        time.sleep(budget.waits.pop(0))
         if not _raw_probe_exclusive_open(path, is_dir=False):
             return False
     return True
@@ -173,10 +180,11 @@ def check_file_in_use(
     filesystem error during the real move/delete as a failed (not silently succeeded) item --
     nothing here can cause a locked file to be silently reported as successfully removed.
     """
+    budget = _RecheckBudget()
     if not is_dir:
-        return _held_after_rechecks(long_path(path))
+        return _held_after_rechecks(long_path(path), budget)
     return any(
-        _held_after_rechecks(long_path(candidate_file))
+        _held_after_rechecks(long_path(candidate_file), budget)
         for candidate_file in _top_level_file_probe_targets(path, limit=max_directory_samples)
     )
 
