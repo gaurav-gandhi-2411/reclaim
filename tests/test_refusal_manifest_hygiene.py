@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from reclaim.executor import (
 )
 from reclaim.models import Candidate, Tier, Verdict
 from reclaim.purge import purge_expired
+from reclaim.regenerable import file_has_open_handle
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import RealProfileAccessError
 
@@ -76,7 +78,23 @@ def _two_files(tmp_path: Path) -> tuple[Path, Path]:
     first, second = tree / "a.bin", tree / "b.bin"
     first.write_bytes(b"a" * 10)
     second.write_bytes(b"b" * 10)
+    _wait_until_unheld(first, second)
     return first, second
+
+
+def _wait_until_unheld(*paths: Path, timeout_s: float = 5.0) -> None:
+    """The apply preflight skips a file another handle has open (`file_in_use`), which is right.
+    A virus scanner opens a file just written for ~10-50 ms, so a test that writes a fixture
+    and applies to it at once is skipped now and then (measured on this machine: 13 ms hold,
+    no Restart Manager holder, 3 failures in 48 runs of this module). Wait for the fixture to
+    be free first; a file still held after `timeout_s` fails here with its name, so a real
+    holder is reported rather than papered over."""
+    deadline = time.monotonic() + timeout_s
+    for path in paths:
+        while file_has_open_handle(str(path)):
+            if time.monotonic() > deadline:
+                pytest.fail(f"{path} is still held by another handle after {timeout_s} s")
+            time.sleep(0.005)
 
 
 @pytest.mark.parametrize(
