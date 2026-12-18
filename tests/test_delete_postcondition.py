@@ -384,6 +384,49 @@ def test_copy_fallback_dir_with_held_file_keeps_full_vault_copy(
     assert read_manifest_entries(tmp_path / "manifest.jsonl")[-1].phase == "needs_review"
 
 
+def _force_copy_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same-volume rename 'unusable' (e.g. cross-volume vault): `_atomic_move` must copy."""
+
+    def refuse(_src: str, _dst: str) -> None:
+        raise OSError("rename refused")
+
+    monkeypatch.setattr(executor_module.os, "rename", refuse)
+
+
+def test_copy_fallback_silent_noop_file_delete_keeps_vault_copy_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _make_file(tmp_path / "src" / "quiet.", 100)
+    _force_copy_fallback(monkeypatch)
+    monkeypatch.setattr(executor_module, "unlink_clear_readonly", _noop_unlink)
+
+    report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and report.bytes_moved == 0
+    assert item.error is not None and item.error.startswith("still_present_after_delete")
+    assert item.vault_path is not None and _present(item.vault_path)
+    assert _present(target)
+    assert read_manifest_entries(tmp_path / "manifest.jsonl")[-1].phase == "needs_review"
+
+
+def test_copy_fallback_silent_noop_tree_delete_keeps_vault_copy_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = tmp_path / "src" / "tree."
+    _make_file(top / "a ", 100)
+    _force_copy_fallback(monkeypatch)
+    monkeypatch.setattr(executor_module, "rmtree_reparse_point_safe", _noop_unlink)
+
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=100, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and report.bytes_moved == 0
+    assert item.vault_path is not None and _present(item.vault_path / "a ")
+    assert _present(top / "a ")
+    assert read_manifest_entries(tmp_path / "manifest.jsonl")[-1].phase == "needs_review"
+
+
 def test_source_still_present_error_is_an_oserror() -> None:
     assert issubclass(SourceStillPresentError, OSError)
 
