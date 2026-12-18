@@ -605,8 +605,14 @@ def _create_junction(link: str, target: str) -> None:
                 raise ctypes.WinError(ctypes.get_last_error())
         finally:
             _kernel32.CloseHandle(handle)
-    except BaseException:
-        os.rmdir(raw)  # noqa: PTH106 -- still an empty directory: the reparse data never landed
+    except BaseException as exc:
+        # Still an empty directory: the reparse data never landed. If removing it fails too (the
+        # same hold), the ORIGINAL error is the one raised; the cleanup failure rides along as a
+        # note, and the empty folder is what the b1 recovery already handles.
+        try:
+            os.rmdir(raw)  # noqa: PTH106
+        except OSError as cleanup:
+            exc.add_note(f"the empty folder {link} could not be removed either: {cleanup}")
         raise
 
 

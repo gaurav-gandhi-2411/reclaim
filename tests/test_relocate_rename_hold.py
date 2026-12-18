@@ -8,6 +8,7 @@ released from a thread at a chosen moment. No injected errors, no patched os.ren
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import threading
@@ -96,15 +97,40 @@ def test_probe_reports_in_use_only_when_the_hold_persists(
 def test_a_missing_source_or_existing_target_is_not_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sleeps: list[float] = []
-    monkeypatch.setattr(relocate.time, "sleep", sleeps.append)
+    """A missing source / existing target is raised by the FIRST attempt that meets it. The folder
+    here was just written, so a scanner may hold it for the first attempt (winerror 5, rightly
+    waited out): the assertion is therefore "every wait follows a hold and nothing is tried after
+    the 2/183", not "no waits at all", which failed 6 times in 25 local runs for exactly that."""
+    events: list[object] = []
+    real_once = relocate._rename_once
+
+    def once(src: str, dst: str) -> None:
+        try:
+            real_once(src, dst)
+        except OSError as exc:
+            events.append(getattr(exc, "winerror", None))
+            raise
+
+    monkeypatch.setattr(relocate, "_rename_once", once)
+    monkeypatch.setattr(relocate.time, "sleep", lambda s: events.append(("sleep", s)))
+    held = (relocate._ERROR_ACCESS_DENIED, relocate._ERROR_SHARING_VIOLATION)
+
     with pytest.raises(FileNotFoundError):
         relocate._rename(str(tmp_path / "nope"), str(tmp_path / "x"))
     folder, _ = _folder_with_file(tmp_path)
     (tmp_path / "taken").mkdir()
     with pytest.raises(FileExistsError):
         relocate._rename(str(folder), str(tmp_path / "taken"))
-    assert sleeps == []
+
+    errors = [e for e in events if not isinstance(e, tuple)]
+    assert [e for e in errors if e not in held] == [2, 183]
+    for i, event in enumerate(events):
+        if isinstance(event, tuple):  # a wait: only ever right after a hold
+            assert events[i - 1] in held
+        elif event not in held:  # a 2/183: raised at once, nothing after it in that call
+            assert i + 1 == len(events) or not isinstance(events[i + 1], tuple)
+    assert (tmp_path / "taken").is_dir()
+    assert list((tmp_path / "taken").iterdir()) == []
 
 
 def _hold_after_mkdir(monkeypatch: pytest.MonkeyPatch, release_after_s: float | None) -> list[int]:
@@ -149,12 +175,54 @@ def test_a_junction_still_fails_on_a_persistent_hold_and_leaves_nothing(
     target.mkdir()
     handles = _hold_after_mkdir(monkeypatch, None)
     try:
-        with pytest.raises(OSError, match=r"WinError (32|5)"):
+        with pytest.raises(OSError, match=r"WinError (32|5)") as info:
             relocate._create_junction(str(tmp_path / "link"), str(target))
     finally:
         for handle in handles:
             relocate._kernel32.CloseHandle(handle)
+    # The error raised is the open's own, not the cleanup's: the refused rmdir rides along as
+    # a note instead of replacing it.
+    assert any("could not be removed either" in n for n in getattr(info.value, "__notes__", []))
     # While held the cleanup rmdir is refused too, which leaves the empty plain folder the
     # journal's recovery already knows (test_relocate_review_b1): never a half-made junction.
     assert not relocate._is_reparse(str(tmp_path / "link"))
     assert list((tmp_path / "link").iterdir()) == []
+
+
+class _OpenFailsWith:
+    """`relocate._kernel32` whose CreateFileW fails with a chosen Win32 error; everything else is
+    the real kernel32. Windows gives no way to make a just-made folder's open fail with, say,
+    ERROR_FILE_NOT_FOUND on demand, so this one test injects the error code."""
+
+    def __init__(self, real: object, code: int) -> None:
+        self._real = real
+        self._code = code
+        self.calls = 0
+
+    def CreateFileW(self, *_args: object) -> int:
+        self.calls += 1
+        ctypes.set_last_error(self._code)
+        return relocate._INVALID_HANDLE  # type: ignore[no-any-return]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+
+@pytest.mark.parametrize("code", [2, 3, 1314])
+def test_a_junction_open_failing_for_another_reason_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """Only a hold (5/32) is waited out: any other failure of the open raises at once, with its
+    own code, and the empty folder is removed."""
+    fake = _OpenFailsWith(relocate._kernel32, code)
+    monkeypatch.setattr(relocate, "_kernel32", fake)
+    sleeps: list[float] = []
+    monkeypatch.setattr(relocate.time, "sleep", sleeps.append)
+    target = tmp_path / "target"
+    target.mkdir()
+    with pytest.raises(OSError) as info:
+        relocate._create_junction(str(tmp_path / "link"), str(target))
+    assert info.value.winerror == code
+    assert fake.calls == 1
+    assert sleeps == []
+    assert not (tmp_path / "link").exists()
