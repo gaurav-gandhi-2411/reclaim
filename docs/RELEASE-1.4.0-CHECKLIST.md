@@ -1,4 +1,159 @@
-# Reclaim 1.4.0 release-candidate checklist (build 14)
+# Reclaim 1.4.0 release-candidate checklist (build 15)
+
+Status: **prepared, nothing published.** No tag, no GitHub release, no announcement. Build 15 is the
+first build from `main` after the weekly release PR #256 (merged by GG, `e0e02a6`). It carries the
+fix for build 14's row-9b failure (#253: the growth snapshot is its own scheduled task). Build 14's
+record follows below for comparison. Recorded 18 Dec 2026 (IST); every number comes from a command
+run on this build, named next to it.
+
+## Summary (build 15, main `e0e02a6`)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Built from the release SHA on `main` | PASS (`e0e02a6`) |
+| 2 | Build completes; source-commit sidecar | PASS (second attempt; first failed in venv setup) |
+| 3 | `--version` prints 1.4.0 | PASS |
+| 4 | Bundled models are real files, sizes match the README | PASS |
+| 5 | SHA-256 sidecar format and hash | PASS |
+| 6 | Packaged safe-mode smoke | PASS (14/14) |
+| 7 | Packaged serve smoke | PASS (13/13) |
+| 8 | Frozen smoke suite on the installed build | PASS (12 PASS / 3 BLOCKED / 0 FAIL) |
+| 9 | In-place upgrade from build 14 preserves state | PASS |
+| 9a | Growth alert off by default on the owner's machine, collection on | PASS |
+| 9b | The 4-hourly disk-space task completes | PASS (on demand and unattended) |
+| 10 | Full-profile scan on the installed build | PASS (822.12 s) |
+| 11 | Candidates warm-up on the installed build | PASS (806 s, peak RSS 1,124 MB) |
+| 12 | Two-hour soak of the installed exe | PASS (0.32 MB/h) |
+| 13 | Clean machine or VM install, first run, uninstall | NOT RUN (owner; steps in RESUME.md) |
+| 14 | README and CHANGELOG numbers re-measured | Deferred to build 16 (the release build) |
+
+**Verdict: releasable as built for rows 1-12.** It is not the release build: the delete-path fix
+(#259), the brief-hold fix (#261, release PR #260) and the button fix (#262, on main) go into
+build 16, and the draft 1.4.0 release is made from build 16.
+
+## 1-2. Source and build — PASS
+
+- First attempt, job `build15-e0e02a6`: `END state=failed rc=1` 8 s in, during `uv sync`
+  (`error: Failed to update Windows PE resources: ...\uv-trampoline-31252.exe`, os error
+  -2147024786). Before any compile. Evidence kept by #252 in `D:\reclaim-build\failed\build15-e0e02a6\`.
+  uv was the same 0.11.14 that built build 14. BELIEVED cause: real-time scanning briefly held the new
+  trampoline (Defender event 2010, cloud lookup, 3 s later; the event names no file).
+- Second attempt, job `build15-e0e02a6-r2`: `END state=done rc=0` at 18:19:50 (started 12:43:19:
+  **5 h 36 min**; build 14 took 4 h 31 min). Defender exclusions skipped (no admin).
+- `Built from commit: e0e02a645fa85f73d0e852e42c227a92fd35608c` (sidecar `reclaim-setup.exe.buildsha`).
+- Dist folder 836,057,369 bytes; installer **307,520,955 bytes**.
+- Nuitka logs and telemetry kept in `D:\reclaim-build\logs\build15-e0e02a6\`.
+
+## 3. `--version` — PASS
+
+`reclaim.exe --version` on the installed build (captured with `Start-Process -RedirectStandardOutput`;
+the exe has no console, so a plain call prints nothing): `reclaim 1.4.0`, exit 0
+(`D:\reclaim-build\tmp\ver15.txt`); file ProductVersion 1.4.0.0.
+
+## 4. Bundled models — PASS
+
+`clip_vision_fp16.onnx` 175,784,030 bytes; `minilm_int8.onnx` 23,643,136 bytes. Equal to build 14's.
+
+## 5. SHA-256 sidecar — PASS
+
+`d5466de5d273b644c23ea77266ddf66da37cd22a0fecd1fd625581243780a836`, equal to `Get-FileHash` of the
+installer and of the kept copy `D:\reclaim-build\installers\e0e02a6\reclaim-setup.exe`. Sidecar 84 bytes,
+last byte LF, no CR.
+
+## 6-7. Packaged smokes — PASS
+
+- `test_packaged_safe_mode.ps1`: exit 0, **14 PASS / 0 FAIL** (`D:\reclaim-build\tmp\smoke15_safe.log`).
+- `test_packaged_serve.ps1`: exit 0, **13 PASS / 0 FAIL** (`D:\reclaim-build\tmp\smoke15_serve.log`);
+  tracks run: near_identical_image, semantic_image, near_dup_document_and_version_chain,
+  screenshot_burst; no ImportError.
+
+## 8. Frozen smoke suite — PASS
+
+Suite from `e0e02a6`: **12 PASS / 3 BLOCKED / 0 FAIL** (`D:\reclaim-build\tmp\frozen15.log`,
+`frozen15_results.json`). New in this suite (#254): 5a disk check ran (LastTaskResult 0, 0.1 h ago) and
+5b growth snapshot ran (LastTaskResult 0, 0.1 h ago), both PASS. Still BLOCKED as documented: 3b
+(human-seen toast), 1d (hardlink seed data), 1e (8.3 username).
+
+## 9. In-place upgrade from build 14 — PASS
+
+- Build 14's installer kept first: `D:\reclaim-build\installers\e14a42e\reclaim-setup.exe`
+  (SHA-256 `B8BD52DA...9097`, equal to the original).
+- No Reclaim process running. `reclaim-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` exit 0;
+  `D:\reclaim-build\install15.log` "Installation process succeeded" at 18:23:14.
+- `install_snapshot.ps1` before/after (`D:\reclaim-build\tmp\snap_before15`, `snap_after15`): the only
+  differences are `reclaim.exe` (SHA-256 `853B6313...` -> `A1370FF3...`) and the new task
+  `Reclaim Growth Snapshot (gaura)` (`reclaim.exe growth snapshot --scheduled`, limit PT15M).
+  `config.toml` byte-identical (SHA-256 `1A3081AE...E063`, 11,008 bytes); `index_dir`
+  (`D:\reclaim-index`), the three excluded projects, the AUMID and the `reclaim-notify` handler unchanged;
+  all three Reclaim tasks Ready.
+- The disk task's limit is PT2M by design: #253 restored it (the check alone takes under 1 s).
+- Install folder after the upgrade: 863,591,568 bytes (of which `data\` 22,494,715).
+
+## 9a. Growth alert default — PASS
+
+Installed `reclaim.exe serve --port 8437` (stopped by PID afterwards):
+`GET /api/settings/growth-alert` = `{"enabled":false,"collection_enabled":true}`;
+`GET /api/settings/notifications` = `{"enabled":true,"disk_threshold_percent":80.0}`.
+
+## 9b. The 4-hourly disk-space task completes — PASS
+
+- Before the upgrade, build 14's 17:00 run had ended `0x41306` (killed by the limit), as every due run
+  since 3 Nov.
+- On demand under Task Scheduler (`Start-ScheduledTask`), 18:24:06: **LastTaskResult 0x0** in about
+  4 s; log line `notifications.check_no_notify reason=below_threshold percent_used=74.86`.
+- Unattended, 21:00:01: **0x0**; log line at 15:30:02Z, 75.2 % used.
+- Growth snapshot task on demand, 18:24:17: **0x0 after 177.7 s** (limit PT15M). First build-15 snapshot:
+  id 2, `taken_at` 2026-12-18 18:24:18 IST, 1,229 size rows, `complete=0` (the 120 s walk budget was
+  reached, as on 3 Nov). Unattended 20:30:01: 0x0, `not_due`.
+- **The growth alert's 4-week evaluation clock starts 18 Dec 2026 (ends 15 Jan 2027).**
+- Health line on the installed dashboard (DOM text): "Last disk check: 18/12/2026, 6:24:06 pm, disk
+  space is fine, 75% used" / "Last growth snapshot: 18/12/2026, 6:27:09 pm, snapshot taken";
+  `GET /api/health/scheduled-tasks` `any_stale: false`, so the warning banner is hidden.
+
+## 10. Full-profile scan — PASS
+
+Job `scan15`, `reclaim.exe scan C:\Users\gaura --workers 4`, `END state=done rc=0`: "2439806 entries
+under C:\Users\gaura (388947 dirs visited, 567321 written, 1872485 unchanged, 375200 pruned, 269
+skipped/unreadable, 362 guarded-path stat, 2439444 fast-path stat) in **822.12s**". The 269 unreadable
+paths were under `gg-portfolio-wt-work\node_modules`, which another session was changing.
+
+| Build | Scan time | Written | Source |
+|---|---:|---:|---|
+| 13 (1 Nov) | 628.03 s | 194,524 | job `scan13` |
+| **15** | **822.12 s** | 567,321 | job `scan15` |
+
+Not like for like (2.9x the rows written); one run each.
+
+## 11. Candidates warm-up — PASS
+
+Job `warm15` (`D:\reclaim-build\tools\warm_installed15.py`), `END state=done rc=0`,
+log `D:\reclaim-build\warm_installed15.log`: **ready in 806 s, peak RSS 1,124 MB**; then
+`/api/summary` in 0.05 s, 0.06 s, 0.05 s. The script stopped its own server by PID.
+
+| Build | Warm-up | Peak RSS | Index entries |
+|---|---:|---:|---:|
+| 13 | 699 s | 958 MB | 2,303,858 |
+| **15** | **806 s** | **1,124 MB** | 2,439,806 |
+
++6 % entries, +15 % time, +17 % memory; one run each, so no trend is claimed.
+
+## 12. Two-hour soak — PASS
+
+Job `soak15-2h` (`packaging/smoke/soak_serve.py --duration-minutes 120 --out-dir
+D:\reclaim-build\soak15`), 19:00-21:01, `END state=done rc=0`; report `D:\reclaim-build\soak15\soak_report.md`:
+**Verdict: PASS**. 12 cycles, 132 samples (108 post-warm-up idle); server never exited. Private bytes
+slope **0.32 MB/h** (95 % CI 0.20..0.44; fail > 5); handles -0.9/h; threads -0.0/h. Non-200 counts
+during scans match build 13's pattern (summary 12 vs 12, treemap 10 vs 9, candidates 10 vs 7,
+one-click 7 vs 2).
+
+## 13. Clean machine — NOT RUN
+
+Owner only; steps after build 16 in RESUME.md (WHEN GG HAS TIME).
+
+---
+
+
+## Build 14 record (3 Nov 2026, main `e14a42e`), kept for comparison
 
 Status: **prepared, nothing published.** No tag, no GitHub release, no announcement. This file
 records each RC-gate check as PASS / FAIL / NOT RUN with its evidence. Build 14 is the first build
@@ -7,7 +162,7 @@ record is kept below the build 14 table for comparison.
 
 Recorded 3 Nov 2026 (IST). Every number comes from a command run on this build, named next to it.
 
-## Summary (build 14, main `e14a42e`)
+### Summary (build 14, main `e14a42e`)
 
 | # | Check | Result |
 |---|---|---|
@@ -34,19 +189,19 @@ Recorded 3 Nov 2026 (IST). Every number comes from a command run on this build, 
 is due, Task Scheduler kills the run before the low-disk check. #248 fixes it; build 15
 from main after #248 (and #249) must repeat rows 1-9b and run 10-12. Row 13 is the owner's.
 
-## 1-2. Source and build — PASS
+### 1-2. Source and build — PASS
 
 - Job `build14-e14a42e`, `END state=done rc=0` at 06:46:34 (started 02:15:34: **4 h 31 min**).
   Defender exclusions skipped (no admin).
 - `Built from commit: e14a42e3410063bdda3bff0e82e4bf7e4b75b4f5` (sidecar `reclaim-setup.exe.buildsha`).
 - Dist folder 835,562,470 bytes (796.9 MiB); installer **307,382,826 bytes** (293.1 MiB).
 
-## 3. `--version` — PASS
+### 3. `--version` — PASS
 
 `reclaim.exe --version` on the installed build: `reclaim 1.4.0` (`D:\reclaim-build\tmp\ver14.txt`);
 file ProductVersion 1.4.0.0 (`install_snapshot.ps1`).
 
-## 4. Bundled models — PASS
+### 4. Bundled models — PASS
 
 | File | Bytes |
 |---|---:|
@@ -55,19 +210,19 @@ file ProductVersion 1.4.0.0 (`install_snapshot.ps1`).
 
 Equal to build 13's and to the README; real files, not LFS pointers.
 
-## 5. SHA-256 sidecar — PASS
+### 5. SHA-256 sidecar — PASS
 
 `b8bd52dab4ea2b880c59cddaf5399c833d5a19e5a6fd605806799941967f9097`, equal to `Get-FileHash` of the
 installer and of the kept copy `D:\reclaim-build\installer-e14a42e.exe`. Sidecar 84 bytes, lowercase
 hex, two spaces, bare filename, LF (`od -c`).
 
-## 6-7. Packaged smokes — PASS
+### 6-7. Packaged smokes — PASS
 
 - `test_packaged_safe_mode.ps1`: exit 0, **14 PASS / 0 FAIL** (`D:\reclaim-build\tmp\smoke14_safe.log`).
 - `test_packaged_serve.ps1`: exit 0, **13 PASS / 0 FAIL** (`D:\reclaim-build\tmp\smoke14_serve.log`);
   semantic_image, near_identical_image and near_dup_document_and_version_chain ran; no ImportError.
 
-## 8. Frozen smoke suite — PASS with #249
+### 8. Frozen smoke suite — PASS with #249
 
 | Suite | Result | Log |
 |---|---|---|
@@ -79,7 +234,7 @@ hex, two spaces, bare filename, LF (`od -c`).
   check's scratch; without it the snapshot went to the installed app's real growth store.
 - Still BLOCKED as documented: 3b (human-seen toast), 1d (hardlink seed data), 1e (8.3 username).
 
-## 9. In-place upgrade from build 13 — PASS
+### 9. In-place upgrade from build 13 — PASS
 
 - No Reclaim process running (`tasklist`). `installer-e14a42e.exe /VERYSILENT /SUPPRESSMSGBOXES
   /NORESTART` exit 0; `D:\reclaim-build\install14.log` ends at 06:50:26.
@@ -89,14 +244,14 @@ hex, two spaces, bare filename, LF (`od -c`).
   projects, both Reclaim tasks (Ready), the AUMID and the `reclaim-notify` handler.
 - Install folder after the upgrade: 862,331,738 bytes (of which `data\` 21,810,105).
 
-## 9a. Growth alert default on the owner's machine — PASS
+### 9a. Growth alert default on the owner's machine — PASS
 
 Installed `reclaim.exe serve --port 8437`, then stopped by PID: `GET /api/settings/growth-alert` =
 `{"enabled":false,"collection_enabled":true}`; `GET /api/settings/notifications` =
 `{"enabled":true,"disk_threshold_percent":80.0}`. `config.toml` has no `[growth]` section, so the
 defaults apply (alert off, collection on), as the owner decided on 2 Nov.
 
-## 9b. The 4-hourly disk-space task completes — FAIL (fix in #248)
+### 9b. The 4-hourly disk-space task completes — FAIL (fix in #248)
 
 - The installer registers `Reclaim Disk Space Check (gaura)` with `ExecutionTimeLimit` **PT2M**
   (`packaging/reclaim.iss:375`). 1.4.0's `check-disk-space` takes the growth snapshot (budget 120 s,
@@ -116,16 +271,16 @@ defaults apply (alert off, collection on), as the owner decided on 2 Nov.
 - #248: the check and its toast run first, the limit is PT10M (re-registered on every install), and a
   test pins the limit at least 5 min above the snapshot budget. Verifier: no defect.
 
-## 10-12. Scan, warm-up, soak — NOT RUN (deferred)
+### 10-12. Scan, warm-up, soak — NOT RUN (deferred)
 
 Build 14 cannot ship (9b), so the hours these take go to build 15, the build that can. Build 13's
 figures (628 s scan, 699 s warm-up, -0.02 MB/h soak) are the baseline.
 
-## 14. README and CHANGELOG numbers
+### 14. README and CHANGELOG numbers
 
 Model sizes re-measured (row 4): PASS. Nothing else measurable changed since build 13's row 14.
 
-## 15. Agent Leftovers apply through the CLI by path — PASS (dry run)
+### 15. Agent Leftovers apply through the CLI by path — PASS (dry run)
 
 - Listing (`aa14-dry`, `reclaim.exe agent-artifacts --all`): 43 proposals.
 - `reclaim.exe apply C:\Users\gaura\stylemaitri-wt-migration-drift-gate --tier B --include-categories
@@ -138,12 +293,12 @@ Model sizes re-measured (row 4): PASS. Nothing else measurable changed since bui
 - The owner's real mode stayed safe throughout (`data\mode_log.jsonl` unchanged); the worktree is in
   place (`Test-Path` True).
 
-## 16. Apply and restore — PASS (frozen suite check 7)
+### 16. Apply and restore — PASS (frozen suite check 7)
 
 Check 7 (`Scan -> apply (vault) -> undo end-to-end`) PASS in both suite runs. The by-path apply of a
 real agent artifact was not repeated this round (row 15 is its dry run).
 
-## 13. Clean machine — NOT RUN
+### 13. Clean machine — NOT RUN
 
 Owner only; exact steps, including the reset of `ReclaimSmokeTest`'s old state, are in RESUME.md
 under WHEN GG HAS TIME. Installers in `C:\Users\Public\Downloads\`.

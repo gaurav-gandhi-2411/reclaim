@@ -331,6 +331,41 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     - Removed 7 finished `ReclaimJob-*` tasks, later 4 more (all launched by this session), and 32 merged local branches (counts from this session's command output).
   - **Incident (low):** a commit `260a494` appeared in `reclaim-wt-work` with #253's first commit message (`317f80c`) but containing only the #247 executor's three staged files. The executor reset it 22 s later (20:05:51 to 20:06:13) and recommitted them as `d97ecea`; both trees are identical. `260a494` was never pushed. Its author is unknown: the reflog shows nothing else, and no other Reclaim session was listed. BELIEVED to be a reused message (`-C`/`-c`), not proven.
   - **Next:** GG merges the release PR. Then build 15 from main, rows 1-9b, install in place (build 14's installer copied to `installers\e14a42e\` first), the post-install checks and the first snapshot (that date starts the 4-week clock), rows 10-12, then the draft 1.4.0 release.
+- 18-19 Dec checkpoint 30 (GG's 18 Dec queue: build 15, task 2 delete postcondition, task 5 local flakes, task 6 button; the junction exposure check).
+  - **MERGE LOG:**
+    - #258 `.portfolio/metrics.json`, merge commit `18ff8c0`, merged by GG 2026-12-18T07:35Z.
+    - #262 (button), merge commit `65e05d5`, self-merged 2026-12-19 after a design-review pass and `merge_gate.py` eligible (5 reviewable lines). Main CI on `65e05d5` was running at the time of writing.
+    - #254 closed (superseded by #256). `docs/relocate-spec` deleted locally and on the remote; both were ancestors of main.
+  - **Weekly release PR #260 (`release/2026-12-18`, head `48fc905`, for GG to merge with a merge commit):**
+    - #259 `749a570`: delete postcondition. It includes the junction data-loss fix (a junctioned browser-cache or temp root had its target's contents deleted), placed first in the PR body.
+    - #261 `7457b6c`: brief third-party hold (ADR-0048).
+    - The CHANGELOG and ADR-index conflicts were independent additions; both sides were kept.
+    - Full local verify of `48fc905`: 3913 passed, 0 failed (job `verify-rel-48fc905`).
+  - **Build 15 installed (VERIFIED, `docs/RELEASE-1.4.0-CHECKLIST.md`):**
+    - Rows 1-12 pass, from main `e0e02a6`. Installer SHA-256 is `d5466de5...0a836`, kept in `D:\reclaim-build\installers\e0e02a6\`. Build 14's installer is kept in `installers\e14a42e\`.
+    - The first try failed in `uv sync` (PE resource update, os error -2147024786), and the retry passed. Evidence is in `D:\reclaim-build\failed\build15-e0e02a6\`.
+    - The first build-15 growth snapshot (id 2) was taken 2026-12-18 18:24:18 IST, so **the 4-week clock runs 18 Dec 2026 to 15 Jan 2027**.
+  - **Junction exposure check (GG, 18 Dec; read-only; output in `D:\reclaim-build\tmp\browser_reparse_check_20261218.txt`, `tree_reparse_20261218.txt`, `browser_lookback_20261218.txt`, `dotname_check_20261218.txt`):**
+    - No browser-cache path auto-clean empties is a reparse point: 29,544 paths, 8 Chrome profiles plus Edge Default (27 cache folders). Brave and Firefox are absent.
+    - `%TEMP%`, `C:\Windows\Temp`, CrashDumps and the WER roots are plain. The 830 junctions inside `%TEMP%` are test leftovers that all point inside `%TEMP%`.
+    - Nothing was disabled; the next weekly run is 20 Dec 10:00.
+    - Look-back over 8 applied browser cleans (16 Oct to 9 Dec): the audit records totals, not paths. Edge's and Chrome profiles 2/5/6/12/21's targets predate the first clean and are plain. 7 Chrome folders created later are unprovable.
+    - No Recycle Bin action is recorded: the vault manifest, which records every user-initiated apply (the only path with a Recycle Bin method; auto-clean deletes directly), holds 5 applies, all with the vault method, and 1 restore from the vault. The 13 indexed names ending in a dot or space are scratch test fixtures.
+  - **Task 5 cause (VERIFIED mechanism, BELIEVED holder):** a third party holds just-written files for about 10-50 ms. A folder rename then fails with `WinError 5`, and the share-mode-0 probe fails. Restart Manager names no holder; it is BELIEVED to be Defender (not proven: needs admin).
+    - Fixed in the product (#261), not with exclusions.
+    - Before: local full runs failed 1-5 tests each (for example 4 on `verify-259-bf563e1`, 5 on `verify-rel-4960cac`). After: four consecutive green full runs (3809, 3813, 3821, 3913 passed).
+  - **uv (GG: measure only):** 26,850,784,428 bytes are freeable by Reclaim's link-aware estimator; 17.30 GB is shared with 86 scanned venvs and 7.85 GB is unattributed. 15 of those 86 are fr-en-transformer worktree venvs that the first walk wrongly stat'ed (see the incident below); the numbers were not re-run after the filter fix. Output in `D:\reclaim-build\tmp\uvmeasure-20261218\result.json`. Nothing was deleted.
+  - **Stray C:\c folders:** the gg-portfolio and swasarthi folders were deleted after the read-only checks, freeing 5,878,331 bytes. The empty parent chain under `C:\c` remains (GG's call).
+  - **Incidents (low):**
+    - The uv attribution walk stat'ed 15 `fr-en-wt-*` venvs (metadata only); the filter was fixed and the lesson recorded in memory.
+    - An executor ran `git checkout <file>` to undo a mutation, which discarded its own uncommitted edit. It re-applied the edit; nothing committed was lost.
+  - **Footprint (18-19 Dec):** install dir 863,732,786 bytes; index dir `D:\reclaim-index` 2,113,593,463 bytes; C: 232.22 GB free; D: 1,343.88 GB free.
+  - **Next:**
+    1. GG merges #260.
+    2. Build 16 from main, rows 1-12, install in place (rollback: build 15's installer).
+    3. Re-measure every number in the README and CHANGELOG on build 16.
+    4. Draft 1.4.0 GitHub release with the installer and SHA-256 (publish nothing). Its URL, text and publish steps go on GG's list.
+    5. Row 13 steps for GG.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
