@@ -20,6 +20,7 @@ from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
+    definitely_exists,
     still_present,
     still_present_message,
     to_extended,
@@ -710,7 +711,13 @@ def _remove_source_after_copy(src: Path, dst: Path, long_src: str, *, is_dir: bo
             unlink_clear_readonly(long_src)
     except OSError as exc:
         if not still_present(long_src):
-            raise  # the removal raised but finished its job: not the case this error is for
+            # The removal raised but finished its job: the copy was verified before the removal
+            # and the source is provably gone, so the move DID complete. Re-raising would record
+            # an aborted item with no vault_path while the vault copy holds the data (F3).
+            logger.warning(
+                "executor.vault_source_removal_raised_but_gone", path=str(src), error=str(exc)
+            )
+            return
         raise SourceStillPresentError(
             still_present_message(src, f"the copy to {dst} was verified, but removing it failed")
             + f" ({exc})"
@@ -1662,6 +1669,43 @@ def _preflight_skip_reason(
     return None
 
 
+RECYCLE_UNSUPPORTED_REASON = "recycle_bin_unsupported_path"
+_MAX_PLAIN_PATH_CHARS = 259  # MAX_PATH (260) includes the terminating NUL
+
+
+class RecycleBinUnsupportedPathError(OSError):
+    """The Recycle Bin cannot be used safely for this path (ADR-0047, F1). Nothing was touched."""
+
+
+def _require_recycle_safe_path(path: Path) -> None:
+    """Raises `RecycleBinUnsupportedPathError` unless the PLAIN path (the only form
+    `send2trash` accepts) names the same filesystem entry as the extended-length path.
+
+    Win32 strips a trailing dot/space from the plain path, so with `foo` and `foo.` both on disk
+    a recycle of `foo.` would recycle `foo`, the wrong file; past MAX_PATH the plain path is not
+    usable at all. The entry identity `(st_dev, st_ino)` of an `lstat` of each form must be equal
+    and non-zero; a plain path that is missing, unreadable, over MAX_PATH or a different entry
+    refuses the item (the vault method handles every such name)."""
+    plain = str(path)
+
+    def refuse(why: str) -> RecycleBinUnsupportedPathError:
+        return RecycleBinUnsupportedPathError(
+            f"{RECYCLE_UNSUPPORTED_REASON}: {plain} cannot be sent to the Recycle Bin safely "
+            f"({why}); nothing was touched. Use the vault method instead"
+        )
+
+    if len(plain) > _MAX_PLAIN_PATH_CHARS:
+        raise refuse("the path is longer than Windows' 260-character limit")
+    try:
+        plain_st = os.lstat(plain)
+        real_st = os.lstat(to_extended(path))
+    except OSError as exc:
+        raise refuse(f"it cannot be looked up by its plain name: {exc}") from exc
+    plain_id = (plain_st.st_dev, plain_st.st_ino)
+    if plain_id != (real_st.st_dev, real_st.st_ino) or plain_st.st_ino == 0:
+        raise refuse("its plain name resolves to a different file")
+
+
 def _failed_manifest_entry(
     intent_entry: QuarantineManifestEntry, reason: str, *, keep_vault_copy: bool
 ) -> QuarantineManifestEntry:
@@ -1702,7 +1746,10 @@ def _verify_apply_postcondition(
     if item_method == "vault":
         if vault_path is None:  # unreachable: apply_batch always computes vault_path for "vault"
             return f"{original_path}: vault method with no vault_path to verify against"
-        if not _path_exists_no_follow(long_path(vault_path)):
+        # Polarity (F2): the vault copy exists only on a DEFINITIVE positive lstat. An entry
+        # that cannot be read must not pass as "the copy is there" (the opposite of the
+        # source check above, where unknown counts as "still present").
+        if not definitely_exists(long_path(vault_path)):
             return (
                 f"{original_path}: original path is gone, but nothing exists at the recorded "
                 f"vault_path {vault_path} -- the item is neither at its original location nor "
@@ -2074,6 +2121,9 @@ def apply_batch(
                     assert_not_real_profile_under_pytest(
                         candidate.path, operation="send to the Recycle Bin"
                     )
+                    # F1: send2trash only takes the plain path, which Win32 normalises. Refuse
+                    # unless that plain path provably names the SAME entry as the extended one.
+                    _require_recycle_safe_path(candidate.path)
                     send2trash.send2trash(str(candidate.path))
                 else:  # direct_delete: permanent, no vault, no Recycle Bin (ADR-0001)
                     if candidate.is_dir:
@@ -2095,10 +2145,11 @@ def apply_batch(
                 # nothing for `reclaim.recovery` to reconcile about this item.
                 # ADR-0047: a copy-based vault move whose SOURCE could not be removed leaves both
                 # copies; the vault copy is kept and the item is flagged `needs_review`.
+                # `SourceStillPresentError` is raised only after the copy was verified, so the
+                # copy exists by construction; no re-stat is needed (and an unreadable vault
+                # entry must not be read as "exists" -- see `definitely_exists`).
                 keep_vault_copy = (
-                    isinstance(exc, SourceStillPresentError)
-                    and vault_path is not None
-                    and still_present(vault_path)
+                    isinstance(exc, SourceStillPresentError) and vault_path is not None
                 )
                 _append_and_sync(
                     manifest_fh,
@@ -2147,7 +2198,9 @@ def apply_batch(
                 # ADR-0047: a vault move that left the source in place while the vault copy exists
                 # keeps that copy and is flagged `needs_review` (both copies exist).
                 keep_vault_copy = (
-                    item_method == "vault" and vault_path is not None and still_present(vault_path)
+                    item_method == "vault"
+                    and vault_path is not None
+                    and definitely_exists(vault_path)
                 )
                 _append_and_sync(
                     manifest_fh,

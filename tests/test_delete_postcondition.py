@@ -882,3 +882,376 @@ def test_purge_held_vault_file_is_failed_by_the_os(tmp_path: Path) -> None:
         report = _purge(tmp_path)
     assert report.items[0].succeeded is False and report.bytes_freed == 0
     assert _present(vault_file)
+
+
+# --- review round (PR #259): F1 Recycle Bin identity, F2 polarity, F3 kept copies, F7 -----------
+
+
+def _recycler(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replaces `send2trash.send2trash` (the real one is never called): records the exact string
+    it would receive and removes that entry via the extended path, like a working recycler."""
+    calls: list[str] = []
+
+    def fake(path: str) -> None:
+        calls.append(path)
+        os.unlink(_x(path))  # noqa: PTH108
+
+    monkeypatch.setattr(executor_module.send2trash, "send2trash", fake)
+    return calls
+
+
+def _recycle(tmp_path: Path, candidate: Candidate) -> Any:
+    return apply_batch(
+        [candidate],
+        safety=_safety(),
+        apply=True,
+        method="recycle_bin",
+        vault_dir=tmp_path / "vault",
+        manifest_path=tmp_path / "manifest.jsonl",
+    )
+
+
+@pytest.mark.parametrize(
+    ("target_name", "sibling_name"), [("foo.", "foo"), ("bar ", "bar"), ("baz.. ", "baz")]
+)
+def test_recycle_bin_refuses_a_name_whose_plain_form_is_another_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_name: str, sibling_name: str
+) -> None:
+    calls = _recycler(monkeypatch)
+    target = _make_file(tmp_path / "src" / target_name, 10)
+    sibling = _make_file(tmp_path / "src" / sibling_name, 20)
+
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+
+    item = report.items[0]
+    assert calls == [], "send2trash must never be called for an ambiguous name"
+    assert item.succeeded is False and report.bytes_freed == 0 and report.bytes_moved == 0
+    assert item.error is not None and item.error.startswith("recycle_bin_unsupported_path")
+    assert "vault" in item.error
+    assert _present(sibling) and _present(target)
+    assert [e.phase for e in read_manifest_entries(tmp_path / "manifest.jsonl")] == [
+        "intent",
+        "aborted",
+    ]
+
+
+def test_recycle_bin_refuses_a_trailing_space_name_whose_plain_form_does_not_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recycler(monkeypatch)
+    target = _make_file(tmp_path / "src" / "lonely ", 10)
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [] and report.items[0].succeeded is False
+    assert report.items[0].error.startswith("recycle_bin_unsupported_path")  # type: ignore[union-attr]
+    assert _present(target)
+
+
+def test_recycle_bin_refuses_a_path_over_260_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recycler(monkeypatch)
+    target = _make_file(_long_leaf_dir(tmp_path / "src") / "deep.bin", 10)
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [] and report.items[0].succeeded is False
+    assert report.items[0].error.startswith("recycle_bin_unsupported_path")  # type: ignore[union-attr]
+    assert _present(target)
+
+
+def test_recycle_bin_length_limit_applies_even_when_the_plain_path_resolves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With LongPathsEnabled=1 the plain lstat of a long path succeeds and the identity matches;
+    the explicit MAX_PATH limit must still refuse (send2trash is not long-path safe)."""
+    calls = _recycler(monkeypatch)
+    target = _make_file(tmp_path / "src" / "plain.txt", 10)
+    monkeypatch.setattr(executor_module, "_MAX_PLAIN_PATH_CHARS", len(str(target)) - 1)
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [] and report.items[0].succeeded is False
+    assert _present(target)
+
+
+def test_recycle_bin_still_receives_a_normal_plain_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _recycler(monkeypatch)
+    target = _make_file(tmp_path / "src" / "plain.txt", 10)
+    report = _recycle(tmp_path, _candidate(target, retention_days=30))
+    assert calls == [str(target)]
+    assert report.items[0].succeeded is True and not _present(target)
+
+
+def _unreadable_lstat(monkeypatch: pytest.MonkeyPatch, marker: str) -> None:
+    """`os.lstat` raises PermissionError for any path containing `marker` (state unknowable)."""
+    real = os.lstat
+
+    def lstat(path: Any, *a: Any, **k: Any) -> Any:
+        if marker in os.fspath(path):
+            raise PermissionError("denied")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+def test_postcondition_unreadable_source_counts_as_still_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Source polarity: 'gone' only on a definitive not-found."""
+    _unreadable_lstat(monkeypatch, "srcmark")
+    message = executor_module._verify_apply_postcondition(
+        tmp_path / "srcmark", item_method="direct_delete", vault_path=None
+    )
+    assert message is not None and message.startswith("still_present_after_delete")
+
+
+def test_postcondition_unreadable_vault_copy_does_not_count_as_existing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vault polarity (F2): the copy exists only on a definitive positive lstat."""
+    vault_copy = _make_file(tmp_path / "vaultmark" / "copy.bin", 10)
+    _unreadable_lstat(monkeypatch, "vaultmark")
+    message = executor_module._verify_apply_postcondition(
+        tmp_path / "gone.bin", item_method="vault", vault_path=vault_copy
+    )
+    assert message is not None and "neither at its original location" in message
+
+
+def test_unreadable_vault_copy_is_not_claimed_kept_after_a_leaving_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _make_file(tmp_path / "src" / "both ", 100)
+
+    def copy_only(src: Path, dst: Path, **_k: object) -> None:
+        os.makedirs(os.path.dirname(_x(dst)), exist_ok=True)  # noqa: PTH103, PTH120
+        with open(_x(src), "rb") as fin, open(_x(dst), "wb") as fout:  # noqa: PTH123
+            fout.write(fin.read())
+
+    monkeypatch.setattr(executor_module, "_atomic_move", copy_only)
+    _unreadable_lstat(monkeypatch, "vault")
+
+    report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+
+    assert report.items[0].succeeded is False and report.items[0].vault_path is None
+    phases = [e.phase for e in read_manifest_entries(tmp_path / "manifest.jsonl")]
+    assert phases == ["intent", "aborted"], "unknowable vault copy must not be flagged as kept"
+
+
+def test_copy_fallback_unreadable_source_after_noop_delete_is_still_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _make_file(tmp_path / "src" / "quiet.", 100)
+    _force_copy_fallback(monkeypatch)
+    monkeypatch.setattr(executor_module, "unlink_clear_readonly", _noop_unlink)
+    real = os.lstat
+
+    def lstat(path: Any, *a: Any, **k: Any) -> Any:  # only the SOURCE becomes unreadable
+        if os.fspath(path).endswith("quiet."):
+            raise PermissionError("denied")
+        return real(path, *a, **k)
+
+    dst = tmp_path / "vault" / "b" / "quiet."
+    monkeypatch.setattr(os, "lstat", lstat)
+    with pytest.raises(SourceStillPresentError):
+        executor_module._atomic_move(target, dst, is_dir=False)
+
+
+def _unlink_then_unreadable(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """The real unlink runs; afterwards `os.lstat` of `name` is unreadable (state unknowable)."""
+    state = {"after": False}
+    real_unlink = os.unlink
+    real_lstat = os.lstat
+
+    def unlink(path: Any, *a: Any, **k: Any) -> None:
+        real_unlink(path, *a, **k)
+        if os.fspath(path).endswith(name):
+            state["after"] = True
+
+    def lstat(path: Any, *a: Any, **k: Any) -> Any:
+        if state["after"] and os.fspath(path).endswith(name):
+            raise PermissionError("denied")
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+def test_regenerable_unreadable_entry_after_delete_is_failed_not_cleaned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, temp = _regen_env(tmp_path)
+    _make_file(temp / "unknowable.", 100, age_days=30)
+    _unlink_then_unreadable(monkeypatch, "unknowable.")
+
+    report, _ = _clean(env, tmp_path)
+
+    item = _temp_item(report)
+    assert item.status == "failed" and item.bytes_removed == 0 and item.entries_failed == 1
+
+
+def test_purge_unreadable_vault_entry_after_delete_is_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault_file = _make_file(tmp_path / "vault" / "batch_test" / "abc_unknowable.", 42)
+    append_manifest_entries(
+        tmp_path / "manifest.jsonl", [_vault_entry(tmp_path, vault_file, size_bytes=42)]
+    )
+    _unlink_then_unreadable(monkeypatch, "abc_unknowable.")
+
+    report = _purge(tmp_path)
+
+    assert report.items[0].succeeded is False and report.bytes_freed == 0
+
+
+def test_source_removal_that_raises_after_removing_is_a_completed_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F3 edge: the delete raised but the source is gone and the copy was verified: the move
+    completed, so the item is vaulted (with its vault_path), not an aborted item with no path."""
+    target = _make_file(tmp_path / "src" / "late.", 100)
+    _force_copy_fallback(monkeypatch)
+
+    def remove_then_raise(path: str) -> None:
+        os.unlink(path)  # noqa: PTH108
+        raise PermissionError("antivirus noise after the delete")
+
+    monkeypatch.setattr(executor_module, "unlink_clear_readonly", remove_then_raise)
+
+    report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is True and item.vault_path is not None and _present(item.vault_path)
+    assert not _present(target)
+    assert read_manifest_entries(tmp_path / "manifest.jsonl")[-1].phase == "done"
+
+
+def test_recover_lists_a_kept_vault_copy_with_path_and_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from reclaim import cli
+    from reclaim.recovery import compute_reconciliation
+
+    monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
+    target = _make_file(tmp_path / "src" / "av.", 100)
+    with _held_open(target):
+        report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+    kept_path = report.items[0].vault_path
+    assert kept_path is not None
+
+    preview = compute_reconciliation(tmp_path / "manifest.jsonl", tmp_path / "vault")
+    assert len(preview.kept_copies) == 1
+    kept = preview.kept_copies[0]
+    assert kept.vault_path == kept_path and kept.original_path == target
+    assert kept.reason.startswith("still_present_after_delete")
+
+    code = cli.main(
+        [
+            "recover",
+            "--manifest",
+            str(tmp_path / "manifest.jsonl"),
+            "--vault-dir",
+            str(tmp_path / "vault"),
+        ]
+    )
+    out = capsys.readouterr()
+    assert code == 1
+    assert "KEPT_VAULT_COPY" in out.out and str(kept_path) in out.out
+    assert "never auto-purged" in out.err
+    # Never offered to purge or restore: both read only `done` entries.
+    assert list(fold_latest_manifest_entries(tmp_path / "manifest.jsonl")) == []
+
+
+def test_recover_does_not_list_a_kept_copy_that_is_gone_or_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reclaim.recovery import kept_vault_copies
+
+    monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
+    target = _make_file(tmp_path / "src" / "av.", 100)
+    with _held_open(target):
+        report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+    kept_path = report.items[0].vault_path
+    assert kept_path is not None
+    manifest = tmp_path / "manifest.jsonl"
+    assert len(kept_vault_copies(manifest)) == 1
+
+    _unreadable_lstat(monkeypatch, "vault")
+    assert kept_vault_copies(manifest) == (), "an unknowable copy is not claimed to exist"
+    monkeypatch.undo()
+    os.unlink(_x(kept_path))  # noqa: PTH108 -- test-owned fixture under tmp_path
+    assert kept_vault_copies(manifest) == ()
+
+
+# --- F7: regenerable surviving mutants ----------------------------------------------------------
+
+
+def _link_env(tmp_path: Path) -> tuple[RegenerableEnv, Path, Path]:
+    import subprocess
+    import time
+
+    env, temp = _regen_env(tmp_path, now=lambda: time.time() + 30 * DAY)
+    outside = tmp_path / "precious"
+    keep = _make_file(outside / "keep.txt", 50)
+    link = temp / "link"
+    result = subprocess.run(  # noqa: S603
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],  # noqa: S607
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        pytest.skip("could not create an NTFS junction")
+    return env, link, keep
+
+
+def test_regenerable_junction_that_is_not_really_removed_is_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, link, keep = _link_env(tmp_path)
+    monkeypatch.setattr(rg.os, "rmdir", _noop_unlink)  # the removal "succeeds" and does nothing
+
+    report, lines = _clean(env, tmp_path)
+
+    item = _temp_item(report)
+    assert item.status == "failed" and item.entries_failed == 1
+    assert _present(link) and _present(keep), "the junction stays and its target is untouched"
+    assert [e for e in lines if e.get("link")] == [], "never listed as a deleted link"
+    assert lines[-1]["links_deleted"] == 0 and lines[-1]["entries_failed"] == 1
+
+
+def test_regenerable_junction_is_removed_and_listed_when_it_really_goes(tmp_path: Path) -> None:
+    env, link, keep = _link_env(tmp_path)
+    report, lines = _clean(env, tmp_path)
+    assert _temp_item(report).entries_failed == 0
+    assert not _present(link) and _present(keep)
+    assert lines[-1]["links_deleted"] == 1
+
+
+def test_regenerable_empty_directory_whose_rmdir_raises_is_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, temp = _regen_env(tmp_path)
+    empty = _make_dir(temp / "empty.")
+    os.utime(_x(empty), (NOW - 30 * DAY, NOW - 30 * DAY))
+
+    def refuse(_path: str, *a: Any, **k: Any) -> None:
+        raise PermissionError("in use as a working directory")
+
+    monkeypatch.setattr(rg.os, "rmdir", refuse)
+
+    report, _ = _clean(env, tmp_path)
+
+    item = _temp_item(report)
+    assert item.status == "failed" and item.entries_failed == 1
+    assert _present(empty)
+
+
+def test_regenerable_nonempty_directory_whose_rmdir_raises_is_explained_not_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory kept because a file inside is held is already accounted for as a skip."""
+    env, temp = _regen_env(tmp_path)
+    held = _make_file(temp / "d" / "held.bin", 10, age_days=30)
+    os.utime(_x(temp / "d"), (NOW - 30 * DAY, NOW - 30 * DAY))
+    with _held_open(held):
+        report, _ = _clean(env, tmp_path)
+    item = _temp_item(report)
+    assert item.entries_failed == 0 and item.files_skipped_in_use == 1
+    assert _present(held)

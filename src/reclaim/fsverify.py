@@ -72,6 +72,14 @@ def still_present(path: str | os.PathLike[str]) -> bool:
     return entry_state(path) != "absent"
 
 
+def definitely_exists(path: str | os.PathLike[str]) -> bool:
+    """True only on a definitive positive `lstat`. The OPPOSITE polarity of `still_present`: use
+    this when the question is "does the copy I must not lose exist" (a vault copy), where an
+    unreadable or unknowable entry must NOT count as existing. Use `still_present` when the
+    question is "is the thing I deleted really gone" (unknown counts as not gone)."""
+    return entry_state(path) == "present"
+
+
 def still_present_message(path: str | os.PathLike[str], what: str) -> str:
     """The one wording for a postcondition failure: starts with `STILL_PRESENT_REASON`."""
     return (
