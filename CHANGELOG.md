@@ -166,6 +166,13 @@ nothing is tagged or published yet.
   what sat at the target. Such a folder is now skipped whole and reported as skipped with the
   reason `refused_reparse_root`, never as "nothing to clean". Also: the Recycle Bin method refuses
   a name ending in a dot or space even when a hardlinked twin makes it look like the same file.
+- Relocate: a virus scanner or indexer briefly opening files just written into a folder made
+  Windows refuse the folder's rename with "Access is denied", which was reported as "in use"
+  (and failed 4-5 relocate tests on every local run). The rename now waits out a hold of up to
+  about 1.5 s and still fails as "in use" when a program really holds the folder (ADR-0048).
+- Apply: the same brief hold on a file just written made the in-use check skip it as
+  `file_in_use`. A held file is now checked again for up to 0.55 s and skipped only if it is
+  still held (ADR-0048).
 - uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
   `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
   (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning

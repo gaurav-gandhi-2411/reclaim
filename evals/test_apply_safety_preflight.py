@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+import reclaim.preflight as preflight_module
 from reclaim.config import (
     CategoriesConfig,
     Config,
@@ -203,6 +206,111 @@ def test_check_file_in_use_true_while_a_handle_is_held_open_in_this_process(
 
     # Once released, the same path is no longer flagged.
     assert check_file_in_use(target, is_dir=False) is False
+
+
+def _hold_briefly(path: Path, seconds: float) -> threading.Thread:
+    """A real handle on `path`, opened before this returns and closed `seconds` later from a
+    thread: the shape of a virus scanner looking at a file just written (ADR-0048)."""
+    handle = open(path, "r+b")  # noqa: SIM115, PTH123 -- closed by the thread
+
+    def release() -> None:
+        time.sleep(seconds)
+        handle.close()
+
+    thread = threading.Thread(target=release)
+    thread.start()
+    return thread
+
+
+def test_check_file_in_use_waits_out_a_brief_hold(tmp_path: Path) -> None:
+    """A hold shorter than the recheck window is not "in use": the file is free by the last
+    probe. The elapsed time proves the probe really waited instead of missing the hold."""
+    target = tmp_path / "just_written.bin"
+    target.write_bytes(b"content")
+    thread = _hold_briefly(target, 0.12)
+    started = time.monotonic()
+    try:
+        assert check_file_in_use(target, is_dir=False) is False
+    finally:
+        thread.join()
+    assert time.monotonic() - started >= 0.1
+
+
+def test_check_file_in_use_directory_waits_out_a_brief_hold_on_a_sample(tmp_path: Path) -> None:
+    root = tmp_path / "some_cache_dir"
+    root.mkdir()
+    sample = root / "just_written.bin"
+    sample.write_bytes(b"x")
+    thread = _hold_briefly(sample, 0.12)
+    try:
+        assert check_file_in_use(root, is_dir=True) is False
+    finally:
+        thread.join()
+
+
+def test_check_file_in_use_directory_samples_share_one_recheck_budget(tmp_path: Path) -> None:
+    """`a.bin` is held almost the whole window, `b.bin` throughout: `b.bin` is reported in use
+    without a second full wait, so one candidate adds ~0.55 s, never 0.55 s per sample."""
+    root = tmp_path / "some_cache_dir"
+    root.mkdir()
+    (root / "a.bin").write_bytes(b"x")
+    (root / "b.bin").write_bytes(b"y")
+    window = sum(preflight_module._IN_USE_RECHECK_WAITS_S)
+    first = _hold_briefly(root / "a.bin", window - 0.1)
+    second = _hold_briefly(root / "b.bin", 2 * window + 1.0)
+    started = time.monotonic()
+    try:
+        assert check_file_in_use(root, is_dir=True) is True
+        elapsed = time.monotonic() - started
+    finally:
+        first.join()
+        second.join()
+    assert elapsed < window + 0.35
+
+
+@pytest.mark.parametrize(
+    ("probes", "in_use"),
+    [
+        ("HFFFF", False),  # a scanner: held once, then free through the window
+        ("HHHHF", False),  # a longer one-off hold, gone by the last probe
+        ("HFHFF", True),  # held, free, held again: a program opening and closing it
+        ("HFFFH", True),  # caught again at the very end
+        ("HHHHH", True),  # held throughout
+        ("F", False),  # free at once: no recheck at all
+    ],
+)
+def test_check_file_in_use_free_means_staying_free_after_a_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probes: str, in_use: bool
+) -> None:
+    """The recheck lets through only a file that, once free, stays free for the rest of the
+    window. A real program that keeps re-opening the file (data-safety pass on #261: 30 ms
+    held / 30 ms free read as free 40 of 40 times under "first free probe wins") is in use.
+    Probe results are scripted here: no real timing to race."""
+    target = tmp_path / "file.bin"
+    target.write_bytes(b"content")
+    answers = iter(p == "H" for p in probes)
+    calls: list[str] = []
+
+    def probe(path: str, *, is_dir: bool) -> bool:
+        calls.append(path)
+        return next(answers)
+
+    monkeypatch.setattr(preflight_module, "_raw_probe_exclusive_open", probe)
+    monkeypatch.setattr(preflight_module.time, "sleep", lambda _s: None)
+    assert check_file_in_use(target, is_dir=False) is in_use
+    stopped_early = probes.startswith("HFH")
+    assert len(calls) == (3 if stopped_early else len(probes))
+
+
+def test_check_file_in_use_a_hold_past_the_recheck_window_is_still_in_use(tmp_path: Path) -> None:
+    """The rechecks never hide a real holder: a hold that outlasts every wait is reported."""
+    target = tmp_path / "file.bin"
+    target.write_bytes(b"content")
+    thread = _hold_briefly(target, sum(preflight_module._IN_USE_RECHECK_WAITS_S) + 1.0)
+    try:
+        assert check_file_in_use(target, is_dir=False) is True
+    finally:
+        thread.join()
 
 
 def test_check_file_in_use_false_for_a_nonexistent_path(tmp_path: Path) -> None:
