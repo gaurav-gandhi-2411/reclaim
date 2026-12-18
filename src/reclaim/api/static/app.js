@@ -1317,6 +1317,7 @@ const REGENERABLE_STATUS_TEXT = {
   skipped_in_use: "Skipped — in use right now",
   skipped_browser_running: "Skipped — browser is open",
   skipped_no_access: "Skipped — needs administrator rights",
+  partial: "Partly cleaned — some files could not be removed",
   failed: "Failed",
 };
 
@@ -1475,6 +1476,15 @@ function renderSimpleOneClickResult(report) {
     note.textContent =
       `${report.files_skipped_in_use.toLocaleString()} file(s) were in use and left alone — ` +
       "run it again after closing those programs.";
+    container.appendChild(note);
+  }
+
+  if (report.entries_failed > 0) {
+    const note = document.createElement("p");
+    note.className = "rc-scan-status";
+    note.textContent =
+      `${report.entries_failed.toLocaleString()} item(s) could not be removed and are still on ` +
+      "your disk — they are not counted as cleaned.";
     container.appendChild(note);
   }
 

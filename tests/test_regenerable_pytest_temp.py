@@ -311,7 +311,8 @@ def test_empty_skeleton_left_by_process_cwd_is_reported_not_cleaned(
     real_rmdir = os.rmdir
 
     def rmdir_refuses_top(path: str, *a: object, **k: object) -> None:
-        if str(path) == str(base):
+        # The deleters pass the `\\?\` form now (ADR-0047); compare the logical path.
+        if str(path).removeprefix("\\\\?\\") == str(base):
             raise PermissionError("in use as a working directory")
         real_rmdir(path, *a, **k)
 

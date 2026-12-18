@@ -3021,6 +3021,8 @@ def _regenerable_item_out(item: regenerable.RegenerableItemResult) -> Regenerabl
         files_skipped_in_use=item.files_skipped_in_use,
         detail=item.detail,
         skipped_paths=item.skipped_paths,
+        entries_failed=item.entries_failed,
+        failed_paths=item.failed_paths,
         excluded=item.excluded,
     )
 
@@ -3069,6 +3071,7 @@ def _execute_regenerable_clean(
         bytes_removed=report.bytes_removed,
         bytes_removed_human=format_bytes(report.bytes_removed),
         files_skipped_in_use=report.files_skipped_in_use,
+        entries_failed=report.entries_failed,
         disk_free_before_bytes=report.disk_free_before_bytes,
         disk_free_after_bytes=report.disk_free_after_bytes,
         disk_free_delta_bytes=report.disk_free_delta_bytes,

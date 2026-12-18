@@ -1761,6 +1761,13 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
                 f"{item.status:<24} {item.bytes_removed_human:>9}  {item.label}"
                 + (f"  -- {item.detail}" if item.detail else "")
             )
+        for item in response.items:
+            for failed_entry in item.failed_paths:
+                print(f"still_on_disk: {failed_entry}")  # noqa: T201
+        if response.entries_failed:
+            print(  # noqa: T201
+                f"entries_failed: {response.entries_failed} (still on disk, not counted as freed)"
+            )
         for entry in response.excluded:
             print(f"skipped_excluded: {entry}")  # noqa: T201
         print(  # noqa: T201

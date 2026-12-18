@@ -1054,6 +1054,9 @@ class RegenerableItemOut(BaseModel):
     files_skipped_in_use: int
     detail: str
     skipped_paths: list[str]
+    # ADR-0047: entries that should be gone but are still on disk (never counted as removed).
+    entries_failed: int = 0
+    failed_paths: list[str] = Field(default_factory=list)
     # ADR-0039: `"<path> :: <pattern>"` per entry left alone because of a user exclusion.
     excluded: list[str] = Field(default_factory=list)
 
@@ -1069,6 +1072,7 @@ class RegenerableCleanResponse(BaseModel):
     bytes_removed: int
     bytes_removed_human: str
     files_skipped_in_use: int
+    entries_failed: int = 0
     disk_free_before_bytes: int | None
     disk_free_after_bytes: int | None
     disk_free_delta_bytes: int | None

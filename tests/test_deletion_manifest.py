@@ -211,7 +211,8 @@ def test_failed_unlink_is_not_listed(machine: Machine, monkeypatch: pytest.Monke
     real_unlink = os.unlink
 
     def flaky(path: str | os.PathLike[str], *a: object, **k: object) -> None:
-        if str(path) == str(stuck):
+        # The deleters pass the `\\?\` form now (ADR-0047); compare the logical path.
+        if str(path).removeprefix("\\\\?\\") == str(stuck):
             raise PermissionError("denied")
         real_unlink(path, *a, **k)  # type: ignore[arg-type]
 
