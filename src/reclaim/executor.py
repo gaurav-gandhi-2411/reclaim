@@ -18,6 +18,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
+from reclaim.fsverify import (
+    STILL_PRESENT_REASON,
+    still_present,
+    still_present_message,
+    to_extended,
+    verify_removed,
+)
 from reclaim.index import ScanIndex
 from reclaim.models import (
     FILE_ATTRIBUTE_REPARSE_POINT,
@@ -186,6 +193,14 @@ class VaultIntegrityError(RuntimeError):
     other filesystem error — one item's integrity failure is recorded as a failed item, it never
     aborts the rest of the batch.
     """
+
+
+class SourceStillPresentError(OSError):
+    """Raised by `_atomic_move` when a copy-based move's destination is complete and verified but
+    the SOURCE could not be fully removed afterwards (an antivirus or another process holds it, a
+    delete that silently did nothing). Both copies now exist. The destination is deliberately kept
+    (never lost); `apply_batch` records the item as FAILED with `phase="needs_review"` instead of
+    vaulted-and-cleaned (ADR-0047). Subclasses OSError so restore/purge handlers record it too."""
 
 
 class RestoreIntegrityError(RuntimeError):
@@ -585,6 +600,7 @@ def unlink_clear_readonly(path: str) -> None:
     handler off of the way `shutil.rmtree` does — so this wraps the retry manually instead.
     """
     assert_not_real_profile_under_pytest(path, operation="delete the file")
+    path = to_extended(path)  # idempotent; keeps a trailing dot/space (ADR-0047)
     try:
         os.unlink(path)  # noqa: PTH108 -- \\?\ str, not Path; see module note above
     except PermissionError:
@@ -646,11 +662,9 @@ def _path_exists_no_follow(path: str) -> bool:
     not "does whatever this entry currently resolves to still exist". Same
     `os.stat(..., follow_symlinks=False)` primitive as `_is_reparse_point`, for the same reason.
     """
-    try:
-        os.stat(path, follow_symlinks=False)  # noqa: PTH116 -- \\?\ str, not Path; see above
-    except OSError:
-        return False
-    return True
+    # Fail closed (ADR-0047): only a definitive not-found means "absent". An access error or an
+    # invalid-name error cannot prove the entry is gone, so it counts as present.
+    return still_present(path)
 
 
 def rmtree_reparse_point_safe(path: str) -> None:
@@ -673,6 +687,7 @@ def rmtree_reparse_point_safe(path: str) -> None:
     handled correctly by `shutil.rmtree` on its own; see this section's module comment).
     """
     assert_not_real_profile_under_pytest(path, operation="remove the tree")
+    path = to_extended(path)  # idempotent; keeps a trailing dot/space (ADR-0047)
     if _is_reparse_point(path):
         try:
             os.rmdir(path)  # noqa: PTH106 -- \\?\ str, not Path; see module note above
@@ -681,6 +696,29 @@ def rmtree_reparse_point_safe(path: str) -> None:
             os.rmdir(path)  # noqa: PTH106
         return
     shutil.rmtree(path, onexc=rmtree_clear_readonly)
+
+
+def _remove_source_after_copy(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
+    """Removes the source of a verified copy-based move and PROVES it is gone (ADR-0047). A
+    removal that raises part-way, or returns normally while the source is still on disk, leaves
+    both copies: that is `SourceStillPresentError` (the destination is kept, never rolled back)
+    rather than a move reported as done."""
+    try:
+        if is_dir:
+            rmtree_reparse_point_safe(long_src)
+        else:
+            unlink_clear_readonly(long_src)
+    except OSError as exc:
+        if not still_present(long_src):
+            raise  # the removal raised but finished its job: not the case this error is for
+        raise SourceStillPresentError(
+            still_present_message(src, f"the copy to {dst} was verified, but removing it failed")
+            + f" ({exc})"
+        ) from exc
+    if still_present(long_src):
+        raise SourceStillPresentError(
+            still_present_message(src, f"the copy to {dst} was verified and the removal returned")
+        )
 
 
 def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: bool = True) -> None:
@@ -768,7 +806,7 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
         # junction candidate routed to `vault` rather than `direct_delete`, then hitting this
         # cross-volume copy fallback). Plain `shutil.rmtree` would silently no-op on that case
         # (see this module's K2b section comment above `rmtree_reparse_point_safe`).
-        rmtree_reparse_point_safe(long_src)
+        _remove_source_after_copy(src, dst, long_src, is_dir=True)
     else:
         pre_size = os.path.getsize(long_src)  # noqa: PTH202
         try:
@@ -783,7 +821,7 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
                 f"copy size mismatch moving {src} -> {dst}: source {pre_size} bytes, "
                 f"destination {post_size} bytes"
             )
-        unlink_clear_readonly(long_src)
+        _remove_source_after_copy(src, dst, long_src, is_dir=False)
 
 
 def _rename_only(category_group: str, category: str = "") -> dict[str, bool]:
@@ -1624,6 +1662,18 @@ def _preflight_skip_reason(
     return None
 
 
+def _failed_manifest_entry(
+    intent_entry: QuarantineManifestEntry, reason: str, *, keep_vault_copy: bool
+) -> QuarantineManifestEntry:
+    """The closing entry of an intent whose mutation did not (fully) happen (ADR-0047). `aborted`
+    when nothing of the item moved; `needs_review` when a vault copy exists next to a source that
+    is still on disk (neither is lost; `reclaim recover` / a human decides). Either way it is
+    never `done`, so the item can never fold into "quarantined", and `failure_reason` -- an extra
+    field on this entry only, absent from every other line -- says why."""
+    phase: ManifestPhase = "needs_review" if keep_vault_copy else "aborted"
+    return intent_entry.model_copy(update={"phase": phase, "failure_reason": reason})
+
+
 def _verify_apply_postcondition(
     original_path: Path, *, item_method: QuarantineMethod, vault_path: Path | None
 ) -> str | None:
@@ -1645,8 +1695,9 @@ def _verify_apply_postcondition(
     """
     if _path_exists_no_follow(long_path(original_path)):
         return (
-            f"{original_path}: still exists on disk after a {item_method} operation that raised "
-            "no error -- the operation silently did not remove it"
+            f"{STILL_PRESENT_REASON}: {original_path}: still exists on disk after a "
+            f"{item_method} operation that raised no error -- the operation silently did not "
+            "remove it; it is not counted as freed"
         )
     if item_method == "vault":
         if vault_path is None:  # unreachable: apply_batch always computes vault_path for "vault"
@@ -2042,7 +2093,17 @@ def apply_batch(
                 # ADR-0026, phase 2 (failure path): close out the intent explicitly rather than
                 # leaving it dangling — a caught, handled failure is not a crash, so there is
                 # nothing for `reclaim.recovery` to reconcile about this item.
-                _append_and_sync(manifest_fh, intent_entry.model_copy(update={"phase": "aborted"}))
+                # ADR-0047: a copy-based vault move whose SOURCE could not be removed leaves both
+                # copies; the vault copy is kept and the item is flagged `needs_review`.
+                keep_vault_copy = (
+                    isinstance(exc, SourceStillPresentError)
+                    and vault_path is not None
+                    and still_present(vault_path)
+                )
+                _append_and_sync(
+                    manifest_fh,
+                    _failed_manifest_entry(intent_entry, str(exc), keep_vault_copy=keep_vault_copy),
+                )
                 items.append(
                     ItemApplyResult(
                         path=candidate.path,
@@ -2053,7 +2114,7 @@ def apply_batch(
                         method=item_method,
                         succeeded=False,
                         error=str(exc),
-                        vault_path=None,
+                        vault_path=vault_path if keep_vault_copy else None,
                     )
                 )
                 continue
@@ -2083,7 +2144,17 @@ def apply_batch(
                 )
                 # Same "caught, handled failure -- not a crash" shape as the except block above:
                 # close out the intent as aborted, never leave it dangling for `reclaim.recovery`.
-                _append_and_sync(manifest_fh, intent_entry.model_copy(update={"phase": "aborted"}))
+                # ADR-0047: a vault move that left the source in place while the vault copy exists
+                # keeps that copy and is flagged `needs_review` (both copies exist).
+                keep_vault_copy = (
+                    item_method == "vault" and vault_path is not None and still_present(vault_path)
+                )
+                _append_and_sync(
+                    manifest_fh,
+                    _failed_manifest_entry(
+                        intent_entry, postcondition_error, keep_vault_copy=keep_vault_copy
+                    ),
+                )
                 items.append(
                     ItemApplyResult(
                         path=candidate.path,
@@ -2094,7 +2165,7 @@ def apply_batch(
                         method=item_method,
                         succeeded=False,
                         error=postcondition_error,
-                        vault_path=None,
+                        vault_path=vault_path if keep_vault_copy else None,
                         postcondition_verification_failed=True,
                     )
                 )
@@ -2172,6 +2243,8 @@ def apply_batch(
                         rmtree_reparse_point_safe(long_path(purge_vault_path))
                     else:
                         unlink_clear_readonly(long_path(purge_vault_path))
+                    # ADR-0047: purged only if the vault copy is provably gone.
+                    verify_removed(long_path(purge_vault_path), "the synchronous vault purge")
                 except OSError as exc:
                     # Not a failure of the apply itself -- the item is still validly vaulted and
                     # restorable; it simply stays a normal, retention_days=0 vault entry,
