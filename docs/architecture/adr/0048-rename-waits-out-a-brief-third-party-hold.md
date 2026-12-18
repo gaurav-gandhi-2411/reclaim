@@ -37,7 +37,9 @@ at once: a missing source, an existing target, an injected or other error.
 The same waits cover one more step of the same shape: `_create_junction`'s exclusive open of the
 folder it has just made (a second family failure, `[WinError 32]`, seen in the second verification
 run). Nothing has changed at that point but the empty folder, so opening it again is safe; a hold
-that persists still fails and the existing cleanup applies.
+that persists still fails and the existing cleanup applies. When that cleanup's `rmdir` is
+refused by the same hold, the open's own error is still the one raised (the cleanup failure is
+attached as a note); before, the `rmdir` error replaced it.
 
 Why this cannot lose data: a rename either happens or changes nothing, and the OS itself checks
 on every attempt that the source exists and the target does not, so a retry sees the same
@@ -50,7 +52,8 @@ written was skipped as `file_in_use` (the 13 ms hold above, on a different test)
 tests apply to fixtures they have just written, and a user applying right after a download or
 a build meets the same skip. `check_file_in_use` therefore reports a file held only if it is
 still held after rechecks at 0.05, 0.1, 0.15 and 0.25 s (0.55 s in all). Only a file the first
-probe finds held pays the wait. This changes only the early skip: the real move or delete
+probe finds held pays the wait, and a directory's samples share one such budget, so one
+candidate adds at most ~0.55 s however many of its samples are held. This changes only the early skip: the real move or delete
 after it keeps its own error handling and the postcondition of ADR-0047, so a file that is
 really in use still fails rather than reading as removed.
 
