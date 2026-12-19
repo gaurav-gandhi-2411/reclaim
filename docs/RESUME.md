@@ -366,6 +366,11 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     3. Re-measure every number in the README and CHANGELOG on build 16.
     4. Draft 1.4.0 GitHub release with the installer and SHA-256 (publish nothing). Its URL, text and publish steps go on GG's list.
     5. Row 13 steps for GG.
+- 19 Dec checkpoint 31 (GG's 19 Dec queue).
+  - **MERGE LOG:**
+    - #263 (checkpoint 30 docs), merge commit `9b28b8c`, self-merged 2026-12-18T22:41:48Z under the gate.
+    - #260 (weekly release `release/2026-12-18`), merge commit `4cceeda`, merged by GG 2026-12-19T06:38:19Z. Main CI on `4cceeda`: ci, eval, scale-nightly, pages all success.
+  - **Commit email changed (GG, 19 Dec):** GitHub rejected pushes with GH007 (private email). New commits use `231772129+gaurav-gandhi-2411@users.noreply.github.com` (repo-local `user.email`; CLAUDE.md rule 8 updated). History already on origin is unchanged. The three unpushed branches (`fix/jobs-cancel-no-toast`, `fix/hard-exclusion-path-guard`, `fix/vault-no-orphan-copy`, 9 commits) were re-authored with `--reset-author`; `git diff <old tip> <new tip>` is empty for each, and all three were then pushed.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
