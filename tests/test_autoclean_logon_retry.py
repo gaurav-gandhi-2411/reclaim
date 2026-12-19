@@ -255,7 +255,7 @@ class ToastRecorder:
     def __init__(self) -> None:
         self.calls: list[tuple[int, float | None, int]] = []
 
-    def __call__(self, freed: int, pct: float | None, skipped: int) -> bool:
+    def __call__(self, freed: int, pct: float | None, skipped: int, failed: int = 0) -> bool:
         self.calls.append((freed, pct, skipped))
         return True
 
