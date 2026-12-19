@@ -10,7 +10,7 @@ import inspect
 import statistics
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from evals.forecast import heldout, synthetic
 from evals.forecast.backtest import HORIZON_DAYS, OriginResult
@@ -67,6 +67,7 @@ class GateRun:
     verdict: Verdict
     reference: ReferenceInterval | None
     per_seed: list[dict[str, object]]  # one row per held-out seed: candidate + baselines
+    results: Results = field(default_factory=dict)  # every forecaster's backtest, for the report
 
 
 def _row(results: list[OriginResult], is_candidate: bool) -> dict[str, object]:
@@ -146,4 +147,5 @@ def evaluate_candidate(
     )
     results[candidate.name] = heldout.backtest_forecaster(candidate, series, frac)
     verdict = ship_gate(candidate.name, [b.name for b in bases], results, ref)
-    return GateRun(base_seed, seeds, verdict, ref, per_seed_table(candidate.name, results, seeds))
+    table = per_seed_table(candidate.name, results, seeds)
+    return GateRun(base_seed, seeds, verdict, ref, table, results)
