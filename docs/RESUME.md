@@ -371,6 +371,20 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     - #263 (checkpoint 30 docs), merge commit `9b28b8c`, self-merged 2026-12-18T22:41:48Z under the gate.
     - #260 (weekly release `release/2026-12-18`), merge commit `4cceeda`, merged by GG 2026-12-19T06:38:19Z. Main CI on `4cceeda`: ci, eval, scale-nightly, pages all success.
   - **Commit email changed (GG, 19 Dec):** GitHub rejected pushes with GH007 (private email). New commits use `231772129+gaurav-gandhi-2411@users.noreply.github.com` (repo-local `user.email`; CLAUDE.md rule 8 updated). History already on origin is unchanged. The three unpushed branches (`fix/jobs-cancel-no-toast`, `fix/hard-exclusion-path-guard`, `fix/vault-no-orphan-copy`, 9 commits) were re-authored with `--reset-author`; `git diff <old tip> <new tip>` is empty for each, and all three were then pushed.
+- 20 Dec checkpoint 32 (GG's 19 Dec queue, continued).
+  - **MERGE LOG:**
+    - #264 (noreply commit email docs), merge commit `4c1cac7`, self-merged 2026-12-19T10:57:01Z under the gate. Main CI: ci, eval, scale-nightly, pages all success.
+    - #266 (durable uv-sync retry in the build), merge commit `bd0202e`, self-merged 2026-12-19T11:43:00Z under the gate. Main CI: ci, eval, scale-nightly, pages all success.
+  - **Weekly release PR #269 (`release/2026-12-20`, for GG):** #268 vault no-orphan (delete path), #267 exclusion guard (exclusion), #265 jobs cancel / toast kinds (size). Full isolated verify of the release head `e9ba9fe`: 4,184 passed, 47 skipped. Each PR also passed its own full verify (#268 4,000; #267 4,064; #265 3,946) and CI.
+  - **Vault fix design change (GG to accept or overrule):** the brief's "hash once, check size + mtime + file ID on load" was built twice (the second time adding the USN) and both failed hostile review. A write through a held-open handle or mapped view, with mtime frozen by `SetFileTime(-1)`, leaves size, mtime, file ID and USN unchanged, so the listing said "matches". Both commits are reverted. The dashboard API now lists kept copies without comparing (`not_compared`), and only `reclaim recover` compares, every time. See ADR-0047 point 15.
+  - **Exclusion guard:** four hostile rounds; rounds 1-3 each found a path-namespace bypass (8.3 names with `:stream`, subst drives, colon-less DefineDosDevice names), which led to the allowlist (`X:\` on a local HarddiskVolume only). The real-machine dry run then walked a venv inside `C:\Users\gaura\backup-fr-en-transformer-20261004-110527` (read-only: listing and `pyvenv.cfg`). Fixed in `5267233`: a component containing a full project name is excluded. Re-run clean, 145 entries skipped.
+  - **Build 16 (`4cceeda`) installed in place, rows 1-12 PASS**, no rollback. Record in `docs/RELEASE-1.4.0-CHECKLIST.md`. Flagged, one run each: warm-up 852 s against 806 s (per entry 0.46 ms against 0.33 ms), and a first `/api/summary` of 0.20-0.25 s against 0.05 s. Build 16 does not carry #268.
+  - **C: drop:** 270.55 GB (19 Dec, after the uv clean) fell to 225.90 GB. 18.6 GB was this session's own: fingerprint-review scratch `vfp2`/`vfp3`/`vfp4` (11.25 GB) and the b15/b16 build clones (3.67 GB each), all deleted after link checks. C: is now 244.52 GB. About 26 GB is unattributed: Docker (67.6 GB) and WSL (27.4 GB) are the largest non-Reclaim folders, with no earlier baseline to compare.
+  - **Next:**
+    1. GG merges #269.
+    2. Redeploy `packaging/detached_job.py` to `D:\reclaim-build\tools\`.
+    3. GG decides: 1.4.0 from build 16 (no #268), or build 17 after #269 (recommended).
+    4. Draft 1.4.0 release, F5 toast PR and the F4 note in ADR-0047 (after #269, which touches ADR-0047 and `executor.py`).
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
