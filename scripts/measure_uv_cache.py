@@ -136,6 +136,7 @@ def measure(cache: str, out_dir: Path, home: str) -> dict[str, Any]:
             k: dict(v) for k, v in sorted(per_venv.items(), key=lambda kv: -kv[1]["bytes_linked"])
         },
         "excluded_prefixes": list(hx.EXCLUDED_PREFIXES),
+        "excluded_names_anywhere": list(hx.EXCLUDED_NAMES),
         "excluded_entries_skipped": skipped,
         "elapsed_s": round(time.monotonic() - t0, 1),
     }

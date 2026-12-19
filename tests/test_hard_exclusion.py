@@ -43,6 +43,11 @@ REAL_PREFIXES = hx.EXCLUDED_PREFIXES
         r"\\?\C:\Users\gaura\ml-projects\fr-en-wt-x\venv" + "\\",
         "C:/Users/gaura/ml-projects/FR-EN-WT-1/",
         r"D:\anything\deep\shipdoc-extract-old",
+        # copies and backups contain the full project name anywhere in a component
+        r"C:\Users\gaura\backup-fr-en-transformer-20261004-110527\x\.venv",
+        r"C:\Users\gaura\UsersgauraAppDataLocalTempclaudeC--Users-gaura-ml-projects-fr-en-transformerc050",
+        r"D:\old\copy_of_Intent-Router\venv",
+        r"D:\old\x.shipdoc-extract.bak",
     ],
 )
 def test_is_excluded_true(path: str) -> None:
@@ -58,11 +63,31 @@ def test_is_excluded_true(path: str) -> None:
         r"C:\Users\gaura\ml-projects\frontend",
         r"\\?\C:\Users\gaura\AppData\Local\uv\cache",
         r"C:\Users\gaura\ml-projects\my-fr-en-notes",  # prefix must start a component
+        r"C:\x\transformer-fr",
+        r"C:\x\router-intent",
         "",
     ],
 )
 def test_is_excluded_false(path: str) -> None:
     assert not hx.is_excluded(path)
+
+
+def test_backup_named_after_a_project_is_skipped_by_the_walk_and_venv_search(
+    tmp_path: Path,
+) -> None:
+    """The 19 Dec real-machine dry run walked `backup-fr-en-transformer-<date>`: a component that
+    contains a full project name must be skipped before anything under it is touched."""
+    _mk(tmp_path / "keep" / ".venv" / "pyvenv.cfg", "home = x")
+    backup = tmp_path / "backup-intent-router-20261004"
+    _mk(backup / "copy" / ".venv" / "pyvenv.cfg", "home = x")
+    counters: hx.Counters = defaultdict(int)
+    with _instrument() as rec:
+        venvs = hx.find_venvs(str(tmp_path), counters=counters)
+        walked = [e.path for e in hx.guarded_walk(str(tmp_path))]
+    assert [Path(v).parent.name for v in venvs] == ["keep"]
+    assert not any("backup-intent-router" in p for p in walked)
+    assert counters["excluded_entries_skipped"] >= 1
+    assert rec.excluded(hx.is_excluded) == []
 
 
 def test_is_excluded_checks_every_component_not_only_the_last() -> None:

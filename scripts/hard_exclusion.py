@@ -32,6 +32,10 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 EXCLUDED_PREFIXES: tuple[str, ...] = ("fr-en-", "intent-router", "shipdoc-extract")
+# A component that CONTAINS a full project name is excluded too: copies and backups of a project
+# (`backup-fr-en-transformer-20261004-110527`, a session scratch dir named after the project)
+# hold its data. Found by the 19 Dec real-machine dry run, which walked such a backup.
+EXCLUDED_NAMES: tuple[str, ...] = ("fr-en-transformer", "intent-router", "shipdoc-extract")
 
 _DEFAULT_SKIP_NAMES = frozenset({".git", "node_modules", "__pycache__"})
 _VENV_MARKER = "pyvenv.cfg"
@@ -51,16 +55,18 @@ class ExcludedPathError(ValueError):
 
 
 def is_excluded(path: str | os.PathLike[str]) -> bool:
-    """True if any component of `path` starts (case-insensitively) with an excluded prefix.
+    """True if any component of `path` starts (case-insensitively) with an excluded prefix, or
+    contains a full excluded project name anywhere (a backup or copy of the project).
 
     Pure string logic: no filesystem call of any kind. Handles `\\\\?\\` / `\\\\.\\` prefixes,
     forward and back slashes, trailing separators and mixed case.
     """
     text = os.fspath(path).replace("/", "\\")
     prefixes = tuple(p.lower() for p in EXCLUDED_PREFIXES)
+    names = tuple(n.lower() for n in EXCLUDED_NAMES)
     for part in text.split("\\"):
         low = part.lower()
-        if low and low.startswith(prefixes):
+        if low and (low.startswith(prefixes) or any(n in low for n in names)):
             return True
     return False
 
