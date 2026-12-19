@@ -103,7 +103,7 @@ def test_min_history_means_continuous_history_for_both_baselines() -> None:
 
 def test_history_carries_only_t_used_total_and_an_opaque_key() -> None:
     # S1: a candidate must not be able to read the generator's params or the series name.
-    assert {f.name for f in dataclasses.fields(History)} == {"key", "t", "used", "total"}
+    assert {f.name for f in dataclasses.fields(History)} == {"key", "as_of", "t", "used", "total"}
     seen: list[History] = []
 
     class Spy:
@@ -203,3 +203,38 @@ def test_loader_requires_an_existing_file(tmp_path: Path) -> None:
     with pytest.raises(sqlite3.OperationalError):
         load_real_series(tmp_path / "missing.sqlite3")  # mode=ro never creates the file
     assert not (tmp_path / "missing.sqlite3").exists()
+
+
+def test_history_as_of_is_the_origin_and_staleness_is_strictly_more_than_12_hours() -> None:
+    s = at("a", [0.0, 1.0, 2.0], [1, 2, 3])
+    assert s.upto(2.5 * DAY_S).as_of == 2.5 * DAY_S  # the origin, not the last sample
+    assert s.upto(2.5 * DAY_S).is_stale() is False  # exactly 12 h old: still continuous
+    assert s.upto(2.5 * DAY_S + 1.0).is_stale() is True  # 12 h + 1 s
+    assert s.upto(2.0 * DAY_S).is_stale() is False
+    assert s.upto(-1.0).is_stale() is True  # no samples at all
+    assert s.upto(2.5 * DAY_S).upto(1.2 * DAY_S).as_of == 1.2 * DAY_S
+
+
+def test_a_29_day_hole_makes_both_baselines_abstain_instead_of_using_a_stale_anchor() -> None:
+    # Review 2 M1: noiseless 4 GB/day, samples every 4 h, nothing between day 21 and day 50. An
+    # origin in the hole used to be answered from the day-20.8 anchor (25-day-old state).
+    days = [i / 6 for i in range(121 * 6) if not 21 <= i / 6 < 50]
+    s = at("hole", days, [500 + 4.0 * d for d in days])
+    for f in (LinearTrend7d(), LastWeekDelta()):
+        by_day = {round(r.origin_t / DAY_S): r.forecast for r in backtest(s, f)}
+        assert isinstance(by_day[20], Estimate)  # data up to the origin: answered
+        for d in (22, 30, 45, 49):
+            assert isinstance(by_day[d], Unclear), (f.name, d)
+        for d in (50, 53, 56):  # data resumed, but < 7 continuous days
+            assert isinstance(by_day[d], Unclear), (f.name, d)
+        assert isinstance(by_day[58], Estimate)  # 8 continuous days again
+
+
+def test_a_truth_exactly_at_the_horizon_is_an_observed_crossing_not_censored() -> None:
+    # Review 2 M6.5: crossing on day 97, first origin day 7: truth = 90.0 = the horizon, observed.
+    s = daily("edge", [500.0] * 97 + [900.0])
+    first = backtest(s, LinearTrend7d())[0]
+    assert first.truth_days == 90.0 and first.window_days == 90.0
+    assert backtest(s, LinearTrend7d())[1].truth_days == 89.0
+    s2 = daily("edge2", [500.0] * 98 + [900.0])  # day 98: 91 d away from the first origin
+    assert backtest(s2, LinearTrend7d())[0].truth_days is None
