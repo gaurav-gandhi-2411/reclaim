@@ -390,14 +390,26 @@ def test_send_autoclean_toast_says_how_many_files_could_not_be_removed(
 
     notifications.send_autoclean_toast(8_589_934_592, 61.4, 0, 1)
     notifications.send_autoclean_toast(2048, None, 0, 7)
+    notifications.send_autoclean_toast(0, 61.4, 0, 1234)
 
     assert shown == [
         [
             "Reclaim cleaned your disk",
-            "Freed 8.0 GB, C: now 61% used. 1 file could not be removed.",
+            "Freed 8.0 GB, C: now 61% used. 1 item could not be removed.",
         ],
-        ["Reclaim cleaned your disk", "Freed 2.0 KB. 7 files could not be removed."],
+        ["Reclaim cleaned your disk", "Freed 2.0 KB. 7 items could not be removed."],
+        # nothing freed: the title must not claim a clean; counts get thousands separators
+        [
+            "Reclaim could not clean some items",
+            "Freed 0 B, C: now 61% used. 1,234 items could not be removed.",
+        ],
     ]
+
+
+def test_autoclean_toast_title_only_changes_when_nothing_was_freed_and_items_failed() -> None:
+    assert notifications.autoclean_toast_title(1, 5) == "Reclaim cleaned your disk"
+    assert notifications.autoclean_toast_title(0, 0) == "Reclaim cleaned your disk"
+    assert notifications.autoclean_toast_title(0, 1) == "Reclaim could not clean some items"
 
 
 def test_autoclean_toast_body_has_no_count_when_nothing_failed() -> None:

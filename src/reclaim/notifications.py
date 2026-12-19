@@ -443,17 +443,25 @@ def autoclean_toast_body(
     freed_bytes: int, percent_used: float | None, entries_failed: int = 0
 ) -> str:
     """`Freed X, C: now Y% used.` -- the second half is omitted when usage is unknown. When
-    entries failed, ` N file(s) could not be removed.` is appended (F5, ADR-0047: the exit code
+    entries failed, ` N item(s) could not be removed.` is appended (F5, ADR-0047: the exit code
     stays tied to run health, so an unattended partial clean is made visible here instead).
+    "item", not "file": `entries_failed` also counts folders (the dashboard says "item(s)" too).
     Pure, so the exact user-facing text is unit-testable without any toast stack."""
     from reclaim.api.schemas import format_bytes  # deferred: keep this module's import light
 
     freed = f"Freed {format_bytes(freed_bytes)}"
     body = f"{freed}." if percent_used is None else f"{freed}, C: now {percent_used:.0f}% used."
     if entries_failed > 0:
-        noun = "file" if entries_failed == 1 else "files"
-        body += f" {entries_failed} {noun} could not be removed."
+        noun = "item" if entries_failed == 1 else "items"
+        body += f" {entries_failed:,} {noun} could not be removed."
     return body
+
+
+def autoclean_toast_title(freed_bytes: int, entries_failed: int = 0) -> str:
+    """ "Reclaim cleaned your disk" is false when nothing was freed and items failed: say so."""
+    if freed_bytes <= 0 and entries_failed > 0:
+        return "Reclaim could not clean some items"
+    return "Reclaim cleaned your disk"
 
 
 def send_autoclean_toast(
@@ -483,7 +491,7 @@ def send_autoclean_toast(
         toaster = InteractableWindowsToaster("Reclaim", TOAST_AUMID)
         toast = Toast(
             [
-                "Reclaim cleaned your disk",
+                autoclean_toast_title(freed_bytes, entries_failed),
                 autoclean_toast_body(freed_bytes, percent_used, entries_failed),
             ]
         )
