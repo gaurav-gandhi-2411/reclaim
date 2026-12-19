@@ -156,7 +156,7 @@ or scheduled purge was counted as purged and freed without checking the vault co
     content-identical to its counterpart, the original may hold MORE than the vault copy: the
     vault copy is the redundant one, so delete that one, never the original), or `missing` /
     `differs` / `unknown` (the vault copy may be the ONLY copy: never delete it blindly). The
-    check no longer hashes on every listing: see point 15. Exit code 1 is kept for every kept
+    check hashes the files of each kept copy when listed. Exit code 1 is kept for every kept
     copy and is correct: each needs a person, and `recover` never deletes anything. The restore
     path was NOT safe on the base, contrary to what this point said before the third review: if
     the original path gained an occupant after restore's pre-check and before the move, the base
@@ -243,55 +243,14 @@ or scheduled purge was counted as purged and freed without checking the vault co
     - Directory alternate data streams are dropped by the cross-volume copy fallback
       (`shutil.copytree` does not carry them). Pre-existing on the base, and the same blind spot
       as `_tree_stats` parity.
+    - Content hashing cost (measured by the reviewer): about 4 s per GiB of kept copy on every
+      `reclaim recover` and `GET /api/recovery/status` (the dashboard banner calls it on load);
+      a 20,000-file tree took 48 s warm and 439 s cold, inline in `apply_batch` after a
+      `SourceStillPresentError`. Candidate fixes: cache by file ID and mtime; cap the size, above
+      which the state is "not compared"; move the work off the request path.
     - A cross-volume restore whose vault copy is held is recorded `aborted` although the file is
       back at its original path. Pre-existing.
     - The `failure_reason` wording "tree is still on disk" is wrong when every child was removed.
-
-15. **Addendum: a kept copy is hashed once, listing reads fingerprints (replaces the hashing
-    follow-up of the third review).** The content check of point 14 hashed every file of every
-    kept copy, and of its original, on each `reclaim recover` and `GET /api/recovery/status` (the
-    dashboard banner calls it on load); the reviewer measured about 4 s per GiB, and 48 s warm /
-    439 s cold for a 20,000-file tree. Now:
-    - **Hash once.** When `apply_batch` keeps a vault copy (`needs_review`), it fingerprints the
-      vault copy and the original: per regular file the relative path, size, `mtime_ns`, file ID
-      (`st_dev` volume serial + `st_ino` file index from `lstat`) and SHA-256, plus the
-      keep-time alternate-stream result per side (`streams_clean`, informational). They go into a
-      sidecar `kept-fingerprints/<intent_id>.json` next to the manifest, named by the extra field
-      `fingerprint_sidecar` on the `needs_review` line. A sidecar rather than an inline field
-      because a 20,000-file tree would otherwise make a multi-megabyte manifest line that every
-      manifest reader parses. Like `failure_reason`, it is an extra field on that one kind of
-      line (`extra="allow"`): `QUARANTINE_MANIFEST_SCHEMA_VERSION` is NOT bumped, older readers
-      ignore it, and every older line (no field) keeps working.
-    - **Listing trusts a stored hash only while the file is provably the same.**
-      `kept_vault_copies` / `compute_reconciliation` reuse a file's hash without reading it only
-      when its current `lstat` size, `mtime_ns`, volume serial and file index all equal the
-      fingerprint (and the file index is non-zero). Any mismatch, missing or malformed
-      fingerprint, stat error, a missing/unreadable/foreign sidecar (its recorded original and
-      vault paths must equal the manifest line's, its name must be a bare file name) or an older
-      line hashes the file for real. The tree listings, the kind/size comparison and the
-      alternate-stream check still run live on every listing (they read metadata, not content), so
-      only the SHA-256 reads are skipped. Fail closed is unchanged: no hash valid for the current
-      file means no `matches`.
-    - **Explicit verify.** `reclaim recover --verify` (`verify=True` on `kept_vault_copies`,
-      `compute_reconciliation`, `reconcile_manifest`) ignores every fingerprint and hashes
-      everything, i.e. exactly the point 14 behaviour. The dashboard endpoint uses fingerprints
-      only.
-    - **Apply time.** The discard rule of point 14 is unchanged and still hashes both sides in
-      full. The new keep-time pass reuses the hashes that comparison just read (`record=`), so a
-      kept copy is not read a second time within one settle; a copy kept without that comparison
-      (the rename and postcondition paths, an unknown state) is read once for the fingerprints.
-    - **Measured** (commit that introduces this point; scratch test, pytest tmp dir, one 1.00 GiB
-      kept copy of 4 x 256 MiB random files with a 1.00 GiB original, warm OS cache, this
-      machine; reviewer's cold/large figures above were not re-measured): `kept_vault_copies`
-      with full hashing (`verify=True`, the cost every listing paid before) 2.142 s and 2.094 s;
-      with fingerprints 0.003 s on the first listing after the keep and 0.002 s on the 2nd and
-      3rd. `apply_batch` including the copy and the keep-time fingerprints: 3.0 s.
-    - Tests: `tests/test_kept_fingerprints.py` (no hashing on an unchanged first and second
-      listing, a modified file is re-hashed and `differs`, a replaced file with a forged mtime and
-      another file ID is re-hashed and `differs`, an older line and every kind of damaged sidecar
-      fall back to the full comparison, `--verify` forces hashing). Mutants checked and killed:
-      mtime ignored, file ID ignored, stored hash reused on mismatch, a match without any hash,
-      `--verify` ignored.
 
 ## Consequences
 

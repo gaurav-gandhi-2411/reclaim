@@ -14,16 +14,9 @@ from reclaim.executor import (
     QuarantineManifestEntry,
     append_manifest_entries,
     long_path,
-    read_kept_fingerprints,
     read_manifest_entries,
 )
-from reclaim.fsverify import (
-    KeptFingerprints,
-    copy_is_redundant,
-    definitely_exists,
-    entry_state,
-    to_extended,
-)
+from reclaim.fsverify import copy_is_redundant, definitely_exists, entry_state, to_extended
 
 logger = structlog.get_logger(__name__)
 
@@ -70,26 +63,15 @@ class KeptVaultCopy:
     original_state: KeptOriginalState = "unknown"
 
 
-def _kept_original_state(
-    original_path: Path,
-    vault_path: Path,
-    fingerprints: KeptFingerprints | None = None,
-    *,
-    verify: bool = False,
-) -> KeptOriginalState:
+def _kept_original_state(original_path: Path, vault_path: Path) -> KeptOriginalState:
     """Fresh state of the original next to a kept vault copy; fail closed ("unknown"/"differs"
-    never read as "matches"). `fingerprints` (taken when the copy was kept) let a file whose size,
-    mtime and file ID are unchanged skip its content hash; `verify` ignores them and hashes
-    everything."""
+    never read as "matches")."""
     state = entry_state(to_extended(original_path))
     if state == "absent":
         return "missing"
     if state == "unknown":
         return "unknown"
-    redundant = copy_is_redundant(
-        original_path, vault_path, exact=False, known=fingerprints, verify=verify
-    )
-    return "matches" if redundant else "differs"
+    return "matches" if copy_is_redundant(original_path, vault_path, exact=False) else "differs"
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,14 +82,9 @@ class ReconciliationReport:
     kept_copies: tuple[KeptVaultCopy, ...] = ()
 
 
-def kept_vault_copies(manifest_path: Path, *, verify: bool = False) -> tuple[KeptVaultCopy, ...]:
+def kept_vault_copies(manifest_path: Path) -> tuple[KeptVaultCopy, ...]:
     """Every `apply` `needs_review` line that records a `failure_reason` (so not the ones
-    `reclaim recover` itself writes) whose vault copy is still definitely on disk.
-
-    Content hashes are not recomputed on each call: a kept copy carries fingerprints taken when
-    it was kept, and a file whose size, mtime and file ID still match is not read again. A
-    mismatch, a missing fingerprint (an older manifest line) or `verify=True` (the explicit
-    `reclaim recover --verify`) hashes the file for real."""
+    `reclaim recover` itself writes) whose vault copy is still definitely on disk."""
     kept: list[KeptVaultCopy] = []
     for entry in read_manifest_entries(manifest_path):
         extra = entry.model_extra or {}
@@ -125,12 +102,7 @@ def kept_vault_copies(manifest_path: Path, *, verify: bool = False) -> tuple[Kep
                     entry.original_path,
                     entry.vault_path,
                     str(reason),
-                    _kept_original_state(
-                        entry.original_path,
-                        entry.vault_path,
-                        read_kept_fingerprints(manifest_path, entry),
-                        verify=verify,
-                    ),
+                    _kept_original_state(entry.original_path, entry.vault_path),
                 )
             )
     return tuple(kept)
@@ -272,8 +244,6 @@ def _scan(
 def compute_reconciliation(
     manifest_path: Path | None = None,
     vault_dir: Path | None = None,
-    *,
-    verify: bool = False,
 ) -> ReconciliationReport:
     """Read-only preview: classifies every orphaned intent against real on-disk state, but
     writes nothing. Safe to call from the dashboard on every page load — pure `os.stat` reads,
@@ -307,7 +277,7 @@ def compute_reconciliation(
         scanned_intents=scanned,
         already_resolved=already_resolved,
         reconciled=tuple(reconciled),
-        kept_copies=kept_vault_copies(resolved_manifest_path, verify=verify),
+        kept_copies=kept_vault_copies(resolved_manifest_path),
     )
 
 
@@ -316,7 +286,6 @@ def reconcile_manifest(
     vault_dir: Path | None = None,
     *,
     now: float | None = None,
-    verify: bool = False,
 ) -> ReconciliationReport:
     """Same classification as `compute_reconciliation`, but appends a resolving manifest entry
     (fsynced, one per orphaned intent) for every item it reconciles — `phase="done"` for a
@@ -328,7 +297,7 @@ def reconcile_manifest(
     for a human rather than being re-classified automatically on every run."""
     resolved_manifest_path = manifest_path if manifest_path is not None else DEFAULT_MANIFEST_PATH
     now_ts = now if now is not None else time.time()
-    preview = compute_reconciliation(resolved_manifest_path, vault_dir, verify=verify)
+    preview = compute_reconciliation(resolved_manifest_path, vault_dir)
 
     for item in preview.reconciled:
         logger.info(
