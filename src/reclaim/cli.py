@@ -2117,8 +2117,9 @@ def _run_recover(args: argparse.Namespace) -> int:
     for kept in report.kept_copies:
         if kept.original_state == "matches":
             situation = (
-                "original still there and holds everything the vault copy holds (both copies "
-                "exist): compare them, then delete one by hand"
+                "original still there and holds everything the vault copy holds, so the vault "
+                "copy is redundant (the original may hold more): if you delete one by hand, "
+                "delete the VAULT copy, never the original"
             )
         else:
             situation = {

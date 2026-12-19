@@ -24,6 +24,7 @@ from test_delete_postcondition import (
     _held_open,
     _make_file,
     _present,
+    _safety,
     _vault_files,
     _x,
 )
@@ -31,7 +32,7 @@ from test_delete_postcondition import (
 import reclaim.executor as executor_module
 import reclaim.recovery as recovery_module
 from reclaim import cli, fsverify
-from reclaim.executor import SourceStillPresentError, read_manifest_entries
+from reclaim.executor import SourceStillPresentError, read_manifest_entries, restore_batch
 from reclaim.recovery import kept_vault_copies
 
 _NAMES = ["a.bin", "held.bin", "sub/b.bin", "sub/deep/c.txt", "d.bin", "e.bin", "f.bin"]
@@ -431,7 +432,8 @@ def test_recover_reports_original_present_and_identical_as_two_copies(
     out = capsys.readouterr()
     assert code == 1
     assert "KEPT_VAULT_COPY [matches]" in out.out
-    assert "compare them, then delete one by hand" in out.out
+    assert "the vault copy is redundant" in out.out
+    assert "delete the VAULT copy, never the original" in out.out
     assert _hashes(top) == before, "recover deletes nothing from the original"
     assert _present(item.vault_path), "recover deletes nothing from the vault"
 
@@ -1297,7 +1299,125 @@ def test_a_refused_rename_never_removes_a_destination_this_call_did_not_create(
     assert Path(_x(existing)).read_bytes() == b"PRE-EXISTING"
 
 
-def test_a_directory_that_appeared_at_the_destination_is_never_cleaned_up(
+def _raise_cross_volume(*_a: Any, **_k: Any) -> None:
+    raise OSError(17, "simulated cross-volume rename")
+
+
+def _snapshot(path: Path, *, is_dir: bool) -> Any:
+    if is_dir:
+        return _hashes(path)
+    return hashlib.sha256(Path(_x(path)).read_bytes()).hexdigest()
+
+
+def test_a_directory_that_appeared_at_a_directory_destination_is_never_merged_or_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Directory twin of the file test below. `dst` is a directory that shows up after the
+    absent check: the exclusive `os.mkdir` must fail, not merge into it (`makedirs(exist_ok=True)`
+    would copy the source in and the cleanup would then remove the lot)."""
+    src = _make_file(tmp_path / "src" / "tree" / "a.bin", 100).parent
+    dst = tmp_path / "vault" / "b1" / "tree"
+    precious = _make_file(dst / "precious.bin", 5)
+    with open(_x(precious), "wb") as fh:  # noqa: PTH123
+        fh.write(b"PRE-EXISTING")
+    monkeypatch.setattr(executor_module, "entry_state", lambda _p: "absent")  # a stale check
+    monkeypatch.setattr(executor_module.os, "rename", _raise_cross_volume)
+    with pytest.raises(OSError) as refused:
+        _REAL_ATOMIC_MOVE(src, dst, is_dir=True)
+    monkeypatch.undo()
+    assert not executor_module.vault_copy_was_made(refused.value)
+    assert Path(_x(precious)).read_bytes() == b"PRE-EXISTING"
+    assert not _present(dst / "a.bin"), "the source was merged into a directory that is not ours"
+    assert _present(src / "a.bin"), "the source is untouched"
+
+
+def test_a_copy_that_fails_midway_with_a_truncated_file_leaves_no_vault_debris(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only `_atomic_move`'s own copy-failure cleanup can remove a TRUNCATED partial file (the
+    subset discard compares content and keeps it), so skipping that cleanup leaves debris."""
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "tree"
+    for name in ("a.bin", "b.bin", "c.bin"):
+        _make_file(top / name, 4000)
+    real_copytree = shutil.copytree
+    calls = {"n": 0}
+
+    def truncating_copy2(s: Any, d: Any, *a: Any, **k: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            with open(d, "wb") as fh:  # noqa: PTH123
+                fh.write(b"partial")
+            raise OSError(112, "There is not enough space on the disk (simulated)")
+        return shutil.copy2(s, d, *a, **k)
+
+    monkeypatch.setattr(executor_module.os, "rename", _raise_cross_volume)
+    monkeypatch.setattr(
+        executor_module.shutil,
+        "copytree",
+        lambda s, d, *a, **k: real_copytree(s, d, *a, copy_function=truncating_copy2, **k),
+    )
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=12000, retention_days=30)])
+    monkeypatch.undo()
+    assert _manifest_phases(tmp_path) == ["intent", "aborted"]
+    assert _vault_files(tmp_path) == []
+    assert report.items[0].vault_path is None
+    assert all(_present(top / name) for name in ("a.bin", "b.bin", "c.bin"))
+
+
+@pytest.mark.parametrize("rename_fails", [False, True], ids=["same_volume", "copy_fallback"])
+@pytest.mark.parametrize("is_dir", [False, True], ids=["file", "dir"])
+def test_restore_never_overwrites_an_occupant_that_appears_after_its_precheck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_dir: bool, rename_fails: bool
+) -> None:
+    """The original path is free at restore's pre-check and occupied by the time of the move.
+    The occupant and the vault copy must both survive and the restore must not be `done`
+    (on the base it overwrote a file and recorded `done`, or `rmtree`d a directory)."""
+    _skip_preflight(monkeypatch)
+    item = tmp_path / "src" / "item"
+    if is_dir:
+        _make_file(item / "a.bin", 700)
+        _make_file(item / "sub" / "b.bin", 700)
+    else:
+        _make_file(item, 700)
+    vaulted_before = _snapshot(item, is_dir=is_dir)
+    report = _apply(tmp_path, [_candidate(item, is_dir=is_dir, size_bytes=700, retention_days=30)])
+    assert report.items[0].succeeded, report.items[0].error
+    vault_path = report.items[0].vault_path
+    assert vault_path is not None
+
+    occupant = b"OCCUPANT" * 10
+    occupant_path = item / "occupant.bin" if is_dir else item
+    real_rename = os.rename
+
+    def rename(a: Any, b: Any, *x: Any, **k: Any) -> None:
+        if not _present(occupant_path):  # the occupant appears after the restore pre-check
+            os.makedirs(os.path.dirname(_x(occupant_path)), exist_ok=True)  # noqa: PTH103, PTH120
+            with open(_x(occupant_path), "wb") as fh:  # noqa: PTH123
+                fh.write(occupant)
+        if rename_fails:
+            raise OSError(17, "simulated cross-volume rename")
+        real_rename(a, b, *x, **k)
+
+    monkeypatch.setattr(executor_module.os, "rename", rename)
+    restored = restore_batch(
+        report.batch_id,
+        manifest_path=tmp_path / "manifest.jsonl",
+        vault_dir=tmp_path / "vault",
+        safety=_safety(),
+    )
+    monkeypatch.setattr(executor_module.os, "rename", real_rename)
+
+    assert Path(_x(occupant_path)).read_bytes() == occupant, "the occupant was overwritten"
+    if is_dir:
+        names = sorted(p.name for p in Path(_x(item)).iterdir())
+        assert names == ["occupant.bin"], "the occupant tree was changed"
+    assert _snapshot(vault_path, is_dir=is_dir) == vaulted_before, "the vault copy was damaged"
+    assert not restored.items[0].succeeded
+    assert "done" not in _manifest_phases(tmp_path)[2:], "the restore was recorded as done"
+
+
+def test_a_file_that_appeared_at_the_destination_is_never_cleaned_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Even if `dst` shows up between the absent check and the copy, the exclusive creation

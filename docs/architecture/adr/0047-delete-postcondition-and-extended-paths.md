@@ -153,11 +153,18 @@ or scheduled purge was counted as purged and freed without checking the vault co
       with a reason that says so, so `reclaim recover` lists it: no silent debris.
     `reclaim recover` / `GET /api/recovery/status` state, per kept copy and from a fresh check,
     `original_state`: `matches` (the original is still there and every vault file is
-    content-identical to its counterpart: two copies, compare and delete one), or `missing` /
+    content-identical to its counterpart, the original may hold MORE than the vault copy: the
+    vault copy is the redundant one, so delete that one, never the original), or `missing` /
     `differs` / `unknown` (the vault copy may be the ONLY copy: never delete it blindly). The
     check hashes the files of each kept copy when listed. Exit code 1 is kept for every kept
     copy and is correct: each needs a person, and `recover` never deletes anything. The restore
-    path is unchanged (it never discards a destination).
+    path was NOT safe on the base, contrary to what this point said before the third review: if
+    the original path gained an occupant after restore's pre-check and before the move, the base
+    copy fallback overwrote a file (and recorded `done`) or `rmtree`d a directory. The same
+    exclusive-create / `dst_is_ours` rule in `_atomic_move` now fixes both (restore refuses,
+    records `aborted`, and leaves the occupant and the vault copy intact). Test:
+    `test_restore_never_overwrites_an_occupant_that_appears_after_its_precheck` (file and dir,
+    real rename and forced copy fallback; it fails on `4cceeda`).
 
     Review findings of the second hostile review, all reproduced by executed probes against the
     first version (the base passed each probe), and fixed as above:
@@ -231,6 +238,19 @@ or scheduled purge was counted as purged and freed without checking the vault co
     in the reaching set. The reviewer's gate probes confirmed each on the base as well as here.
     The behavioural tests and `tests/test_all_mutating_sites_guarded.py` are the other controls on
     those shapes; the gate does not cover them.
+
+    **Follow-ups from the third review, documented and NOT fixed here:**
+    - Directory alternate data streams are dropped by the cross-volume copy fallback
+      (`shutil.copytree` does not carry them). Pre-existing on the base, and the same blind spot
+      as `_tree_stats` parity.
+    - Content hashing cost (measured by the reviewer): about 4 s per GiB of kept copy on every
+      `reclaim recover` and `GET /api/recovery/status` (the dashboard banner calls it on load);
+      a 20,000-file tree took 48 s warm and 439 s cold, inline in `apply_batch` after a
+      `SourceStillPresentError`. Candidate fixes: cache by file ID and mtime; cap the size, above
+      which the state is "not compared"; move the work off the request path.
+    - A cross-volume restore whose vault copy is held is recorded `aborted` although the file is
+      back at its original path. Pre-existing.
+    - The `failure_reason` wording "tree is still on disk" is wrong when every child was removed.
 
 ## Consequences
 
