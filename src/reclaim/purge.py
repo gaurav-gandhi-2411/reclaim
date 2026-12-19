@@ -28,6 +28,7 @@ from reclaim.executor import (
     rmtree_reparse_point_safe,
     unlink_clear_readonly,
 )
+from reclaim.fsverify import verify_removed
 from reclaim.models import REBUILDABLE_CATEGORY_GROUPS, FileRecord, Mode, Verdict
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import RealProfileAccessError
@@ -367,9 +368,17 @@ def purge_expired(
                     rmtree_reparse_point_safe(long_path(vault_path))
                 else:
                     unlink_clear_readonly(long_path(vault_path))
+                # ADR-0047: purged only if the vault copy is provably gone. A delete that raised
+                # nothing but left the entry is a FAILED item: intent aborted, bytes not freed.
+                verify_removed(long_path(vault_path), "the vault purge")
             except OSError as exc:
                 logger.warning("purge.item_failed", path=str(vault_path), error=str(exc))
-                _append_and_sync(manifest_fh, intent_entry.model_copy(update={"phase": "aborted"}))
+                _append_and_sync(
+                    manifest_fh,
+                    intent_entry.model_copy(
+                        update={"phase": "aborted", "failure_reason": str(exc)}
+                    ),
+                )
                 items.append(
                     PurgeItemResult(
                         original_path=entry.original_path,

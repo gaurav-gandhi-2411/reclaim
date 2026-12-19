@@ -140,6 +140,39 @@ nothing is tagged or published yet.
 
 ### Fixed
 
+- **Files left on disk while the item said "cleaned" (P1, ADR-0047).** Files whose names end in a
+  dot or a space, and paths over 260 characters (Windows long paths are off by default), were
+  looked up under a different name or failed, the miss was read as "already gone", and the item
+  still reported `cleaned`. Every delete (auto-clean, one-click, apply, vault moves, purge) now
+  works on the exact name through the `\\?\` form and is followed by a check that the entry is
+  really gone. Anything still present is reported as failed or partial with a reason
+  (`still_present_after_delete`), never as cleaned: its bytes are not counted, it is not listed as
+  deleted in `data/deletion_manifests/<run id>.jsonl` (it gets a `"kind": "failed"` line and the
+  footer an `entries_failed` count), and the dashboard, CLI and audit row show the count. A vault
+  move whose source cannot be removed keeps the vault copy and is flagged for review
+  (`needs_review`) instead of counted as moved. Also fixes the same name lookup skipping the
+  user-exclusion check for a folder whose name ends in a dot, and a purge that counted a vault copy
+  as freed without checking it was gone. A delete that was attempted and refused by Windows (a
+  file held open by another program) is failed too, with the Windows error code in the reason,
+  not "skipped in use"; only a file seen open before any delete was tried is skipped. A temp
+  folder given with `..` in its path is resolved before the `\\?\` form is built (it used to
+  report nothing to clean), and a `..` that would leave the drive root is refused. The Recycle Bin
+  method refuses a name Windows would resolve to a different file (`foo.` next to `foo`) or a path
+  over 259 characters, and says to use the vault method; `reclaim recover` and the dashboard
+  banner list vault copies kept next to a source that could not be removed.
+- **A junctioned browser cache or temp folder could have its target's contents deleted.** If a
+  browser `Cache` folder (or a temp / crash-dump / pytest-temp folder) was itself a junction or
+  symlink, for example a cache moved to another drive, auto-clean followed the link and deleted
+  what sat at the target. Such a folder is now skipped whole and reported as skipped with the
+  reason `refused_reparse_root`, never as "nothing to clean". Also: the Recycle Bin method refuses
+  a name ending in a dot or space even when a hardlinked twin makes it look like the same file.
+- Relocate: a virus scanner or indexer briefly opening files just written into a folder made
+  Windows refuse the folder's rename with "Access is denied", which was reported as "in use"
+  (and failed 4-5 relocate tests on every local run). The rename now waits out a hold of up to
+  about 1.5 s and still fails as "in use" when a program really holds the folder (ADR-0048).
+- Apply: the same brief hold on a file just written made the in-use check skip it as
+  `file_in_use`. A held file is now checked again for up to 0.55 s and skipped only if it is
+  still held (ADR-0048).
 - uv's "Cache is currently in-use, waiting for other uv processes to finish" exit was recorded
   `failed`, so the scheduled logon retry (which retries only `skipped_in_use`) never re-ran uv
   (seen on the 5 Nov run). It is now `skipped_in_use`, unless uv's output also says "Pruning

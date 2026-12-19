@@ -121,7 +121,9 @@ tiny (see ADR-0034):
 By hand: `reclaim auto-clean` previews (a dry run); `reclaim auto-clean --apply` really cleans.
 Every item is recorded in `data/regenerable_audit.jsonl`. A run that really deleted also writes
 `data/deletion_manifests/<run id>.jsonl`: one line per removed path (path, size, modified time,
-rule), capped per run and rotated (newest 100 runs, 256 MiB). Package-manager tools delete their
+rule), capped per run and rotated (newest 100 runs, 256 MiB). A path that was still on disk after
+the delete is never listed as removed: it gets a `"kind": "failed"` line with the reason, and the
+footer counts `entries_failed`. Package-manager tools delete their
 own files, so they get one line each (command, cache size before and after) and are not listed
 file by file. A dry run writes no manifest.
 With `--json`, every path of a run that starts executing the command prints exactly one JSON

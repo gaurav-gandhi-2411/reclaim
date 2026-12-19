@@ -48,6 +48,7 @@ from reclaim.api.schemas import (
     FixedDrivesResponse,
     GrowthAlertSettingOut,
     ItemApplyResultOut,
+    KeptCopyOut,
     ModeStatusResponse,
     NotificationsSettingOut,
     OneClickCleanSummaryResponse,
@@ -2455,7 +2456,16 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
         scanned_intents=report.scanned_intents,
         already_resolved=report.already_resolved,
         pending=pending,
-        has_needs_review=any(item.outcome == "needs_review" for item in report.reconciled),
+        has_needs_review=bool(report.kept_copies)
+        or any(item.outcome == "needs_review" for item in report.reconciled),
+        kept_copies=[
+            KeptCopyOut(
+                original_path=str(kept.original_path),
+                vault_path=str(kept.vault_path),
+                reason=kept.reason,
+            )
+            for kept in report.kept_copies
+        ],
     )
 
 
@@ -3021,6 +3031,8 @@ def _regenerable_item_out(item: regenerable.RegenerableItemResult) -> Regenerabl
         files_skipped_in_use=item.files_skipped_in_use,
         detail=item.detail,
         skipped_paths=item.skipped_paths,
+        entries_failed=item.entries_failed,
+        failed_paths=item.failed_paths,
         excluded=item.excluded,
     )
 
@@ -3069,6 +3081,7 @@ def _execute_regenerable_clean(
         bytes_removed=report.bytes_removed,
         bytes_removed_human=format_bytes(report.bytes_removed),
         files_skipped_in_use=report.files_skipped_in_use,
+        entries_failed=report.entries_failed,
         disk_free_before_bytes=report.disk_free_before_bytes,
         disk_free_after_bytes=report.disk_free_after_bytes,
         disk_free_delta_bytes=report.disk_free_delta_bytes,

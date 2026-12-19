@@ -16,6 +16,7 @@ from reclaim.executor import (
     long_path,
     read_manifest_entries,
 )
+from reclaim.fsverify import definitely_exists
 
 logger = structlog.get_logger(__name__)
 
@@ -38,10 +39,44 @@ class ReconciledItem:
 
 
 @dataclass(frozen=True, slots=True)
+class KeptVaultCopy:
+    """A vault copy kept next to a source that could not be removed (ADR-0047). Written by
+    `apply_batch` as a `phase="needs_review"` line with a `failure_reason`. Restore and purge read
+    only `done` entries, so nothing else will ever touch it: it is never auto-purged and needs a
+    person (compare it with `original_path`, then delete one of the two by hand)."""
+
+    batch_id: str
+    original_path: Path
+    vault_path: Path
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReconciliationReport:
     scanned_intents: int
     already_resolved: int
     reconciled: tuple[ReconciledItem, ...]
+    kept_copies: tuple[KeptVaultCopy, ...] = ()
+
+
+def kept_vault_copies(manifest_path: Path) -> tuple[KeptVaultCopy, ...]:
+    """Every `apply` `needs_review` line that records a `failure_reason` (so not the ones
+    `reclaim recover` itself writes) whose vault copy is still definitely on disk."""
+    kept: list[KeptVaultCopy] = []
+    for entry in read_manifest_entries(manifest_path):
+        extra = entry.model_extra or {}
+        reason = extra.get("failure_reason")
+        if (
+            entry.phase == "needs_review"
+            and entry.operation == "apply"
+            and reason
+            and entry.vault_path is not None
+            and definitely_exists(long_path(entry.vault_path))
+        ):
+            kept.append(
+                KeptVaultCopy(entry.batch_id, entry.original_path, entry.vault_path, str(reason))
+            )
+    return tuple(kept)
 
 
 def _resolved_intent_ids(entries: list[QuarantineManifestEntry]) -> set[str]:
@@ -210,7 +245,10 @@ def compute_reconciliation(
             )
         )
     return ReconciliationReport(
-        scanned_intents=scanned, already_resolved=already_resolved, reconciled=tuple(reconciled)
+        scanned_intents=scanned,
+        already_resolved=already_resolved,
+        reconciled=tuple(reconciled),
+        kept_copies=kept_vault_copies(resolved_manifest_path),
     )
 
 

@@ -570,17 +570,24 @@ def _create_junction(link: str, target: str) -> None:
     raw = long_path(Path(link))
     os.mkdir(raw)  # noqa: PTH102
     try:
-        handle = _kernel32.CreateFileW(
-            raw,
-            _GENERIC_WRITE,
-            0,
-            None,
-            _OPEN_EXISTING,
-            _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-        if handle in (None, _INVALID_HANDLE):
-            raise ctypes.WinError(ctypes.get_last_error())  # noqa: TRY301
+        # Exclusive open of the folder just made: a scanner looking at it for a moment gives
+        # ERROR_SHARING_VIOLATION. Nothing has changed yet, so opening again is safe (ADR-0048).
+        for wait in (*_RENAME_HOLD_WAITS_S, None):
+            handle = _kernel32.CreateFileW(
+                raw,
+                _GENERIC_WRITE,
+                0,
+                None,
+                _OPEN_EXISTING,
+                _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+            if handle not in (None, _INVALID_HANDLE):
+                break
+            error = ctypes.get_last_error()
+            if wait is None or error not in (_ERROR_ACCESS_DENIED, _ERROR_SHARING_VIOLATION):
+                raise ctypes.WinError(error)  # noqa: TRY301
+            time.sleep(wait)
         try:
             returned = wintypes.DWORD(0)
             data = ctypes.create_string_buffer(buffer, len(buffer))
@@ -598,8 +605,14 @@ def _create_junction(link: str, target: str) -> None:
                 raise ctypes.WinError(ctypes.get_last_error())
         finally:
             _kernel32.CloseHandle(handle)
-    except BaseException:
-        os.rmdir(raw)  # noqa: PTH106 -- still an empty directory: the reparse data never landed
+    except BaseException as exc:
+        # Still an empty directory: the reparse data never landed. If removing it fails too (the
+        # same hold), the ORIGINAL error is the one raised; the cleanup failure rides along as a
+        # note, and the empty folder is what the b1 recovery already handles.
+        try:
+            os.rmdir(raw)  # noqa: PTH106
+        except OSError as cleanup:
+            exc.add_note(f"the empty folder {link} could not be removed either: {cleanup}")
         raise
 
 
@@ -646,10 +659,42 @@ def _named_streams(path: str) -> list[str]:
     return sorted(names)
 
 
-def _rename(src: str, dst: str) -> None:
+_ERROR_ACCESS_DENIED = 5
+_ERROR_SHARING_VIOLATION = 32
+# Windows refuses to rename a folder (ERROR_ACCESS_DENIED) or a file (ERROR_SHARING_VIOLATION)
+# while another handle is open under it. A virus scanner or indexer opens what was just written
+# for a few ms to a few hundred ms; a rename that fails in that window succeeds moments later.
+# Seconds of waiting in total, so a program that really holds the folder is still reported.
+_RENAME_HOLD_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+def _rename_once(src: str, dst: str) -> None:
     assert_not_real_profile_under_pytest(src, operation="rename")
     assert_not_real_profile_under_pytest(dst, operation="rename onto")
     os.rename(long_path(Path(src)), long_path(Path(dst)))  # noqa: PTH104
+
+
+def _rename(src: str, dst: str) -> None:
+    """Rename, waiting out a brief third-party hold (ADR-0048). A rename either happens or
+    changes nothing, so trying it again cannot lose data, and it re-checks by itself that `src`
+    exists and `dst` does not. Only a *Windows* access-denied / sharing-violation is retried
+    (never an injected or other error, and never a missing source or an existing target); one
+    that persists past `_RENAME_HOLD_WAITS_S` is raised unchanged for the caller's InUseError."""
+    for wait in _RENAME_HOLD_WAITS_S:
+        try:
+            _rename_once(src, dst)
+        except OSError as exc:
+            if not _is_hold(exc):
+                raise
+            time.sleep(wait)
+        else:
+            return
+    _rename_once(src, dst)
+
+
+def _is_hold(exc: OSError) -> bool:
+    """A Windows access-denied / sharing-violation: what a brief third-party hold looks like."""
+    return getattr(exc, "winerror", None) in (_ERROR_ACCESS_DENIED, _ERROR_SHARING_VIOLATION)
 
 
 # ------------------------------------------------------------------ trees
@@ -1169,12 +1214,17 @@ def _rename_back(src: str, dst: str) -> None:
     """The second half of an in-use probe. A virus scanner or indexer opening the folder the
     moment it was renamed is a real, short hold, not only a racing writer; a few short retries
     keep it from leaving a dangling junction or a renamed folder (B12 M3). Still failing after
-    them, the caller's message names the way back."""
+    them, the caller's message names the way back.
+
+    A hold (winerror 5/32) is waited out once, by `_rename` itself (ADR-0048), and then raised:
+    retrying `_rename` here as well multiplied the waits, leaving the folder renamed for ~8.6 s
+    on a persistent hold instead of ~1.6 s (data-safety pass on #261). Other errors keep the
+    short retries."""
     for attempt in range(_RENAME_BACK_TRIES):
         try:
             _rename(src, dst)
-        except OSError:
-            if attempt == _RENAME_BACK_TRIES - 1:
+        except OSError as exc:
+            if attempt == _RENAME_BACK_TRIES - 1 or _is_hold(exc):
                 raise
             time.sleep(_RENAME_BACK_WAIT_S)
         else:

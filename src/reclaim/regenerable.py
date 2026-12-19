@@ -34,6 +34,12 @@ import structlog
 
 from reclaim.app_paths import data_root
 from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest, ManifestSummary
+from reclaim.fsverify import (
+    STILL_PRESENT_REASON,
+    still_present,
+    to_display,
+    to_extended,
+)
 from reclaim.safety import first_matching_pattern, subtree_exclusion_match
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
@@ -88,6 +94,10 @@ ItemStatus = Literal[
     "skipped_tool_missing",
     "skipped_no_access",
     "skipped_excluded",
+    # Something was removed AND something that should have gone is still on disk (a delete that
+    # reported nothing wrong but left the entry, or an entry that could not be listed). Never
+    # "cleaned": see `RegenerableItemResult.entries_failed`.
+    "partial",
     "failed",
 ]
 
@@ -306,12 +316,9 @@ def file_has_open_handle(path: str) -> bool:
 
 
 def _to_long_path(path: str) -> str:
-    if path.startswith("\\\\?\\"):
-        return path
-    absolute = os.path.abspath(path)  # noqa: PTH100 -- str path for the Win32 prefix
-    if absolute.startswith("\\\\"):
-        return "\\\\?\\UNC\\" + absolute[2:]
-    return "\\\\?\\" + absolute
+    # Not `os.path.abspath`: GetFullPathNameW strips a trailing dot/space, so the probe would hit
+    # a different, non-existent name and answer "already gone" (ADR-0047).
+    return to_extended(path)
 
 
 def _run_command(argv: Sequence[str], timeout: float, env: dict[str, str]) -> CommandResult:
@@ -412,6 +419,11 @@ class RegenerableItemResult:
     files_skipped_in_use: int = 0
     detail: str = ""
     skipped_paths: list[str] = field(default_factory=list)
+    # Delete postcondition (ADR-0047): entries (files or directories) that should be gone but are
+    # still on disk after the delete call, or could not be listed. Their bytes are NOT in
+    # `bytes_removed`. `failed_paths` holds `"<path> :: <reason>"` (capped like `skipped_paths`).
+    entries_failed: int = 0
+    failed_paths: list[str] = field(default_factory=list)
     # ADR-0039: `"<path> :: <pattern>"` for every entry left alone because of a user exclusion.
     excluded: list[str] = field(default_factory=list)
     # Every top-level path this item actually handed to a delete (apply only) -- the set the
@@ -449,6 +461,10 @@ class RegenerableReport:
         return sum(i.files_skipped_in_use for i in self.items)
 
     @property
+    def entries_failed(self) -> int:
+        return sum(i.entries_failed for i in self.items)
+
+    @property
     def excluded(self) -> list[str]:
         return [entry for i in self.items for entry in i.excluded]
 
@@ -468,11 +484,25 @@ def _is_reparse(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+REPARSE_ROOT_REASON = "refused_reparse_root"
+
+
+def _is_reparse_root(path: str | os.PathLike[str]) -> bool:
+    """True if `path` itself is a junction or symlink. A tier that empties a root must never be
+    pointed at one: scandir follows it, so the contents of its TARGET (another drive, another
+    project) would be deleted. Unstattable or missing is False; callers handle those apart."""
+    try:
+        st = os.lstat(to_extended(path))
+    except OSError:
+        return False
+    return _is_reparse(st) or stat.S_ISLNK(st.st_mode)
+
+
 def dir_size_bytes(root: Path) -> int:
     """Logical size of every regular file under `root`, never following reparse points. Uses the
     scandir DirEntry stat (served from the directory listing on Windows -- no per-file syscall)."""
     total = 0
-    stack = [str(root)]
+    stack = [to_extended(root)]  # extended: a tree deeper than MAX_PATH must be measured too
     while stack:
         current = stack.pop()
         try:
@@ -508,7 +538,7 @@ def _scan_tree(root: str) -> _TreeInfo:
     #110: an entry's age is its NEWEST content, never the directory's own mtime)."""
     info = _TreeInfo()
     try:
-        st = Path(root).lstat()
+        st = os.lstat(to_extended(root))
     except OSError:
         return info
     info.newest_mtime = st.st_mtime
@@ -516,7 +546,7 @@ def _scan_tree(root: str) -> _TreeInfo:
         info.size = st.st_size if not stat.S_ISDIR(st.st_mode) else 0
         info.files = 0 if stat.S_ISDIR(st.st_mode) else 1
         return info
-    stack = [root]
+    stack = [to_extended(root)]
     while stack:
         current = stack.pop()
         try:
@@ -568,20 +598,42 @@ def _delete_tree_contents(
     `env.min_age_seconds`" (aged TEMP / crash dumps), so each file is re-checked against that
     rule right before its unlink -- a file touched since the plan is skipped, not deleted."""
     assert_not_real_profile_under_pytest(top, operation="delete the contents of")
+    # Every I/O below goes through the `\\?\` form (ADR-0047): a plain path would miss a name with
+    # a trailing dot/space and fail past MAX_PATH. Results and logs show the plain form again.
+    ext_top = to_extended(top)
+    if _is_reparse_root(ext_top):
+        # Backstop for every tier (S1): the caller was supposed to refuse a junctioned root
+        # already; if one ever gets here, nothing is listed and nothing is deleted.
+        _record_failed(
+            env,
+            result,
+            ext_top,
+            f"{REPARSE_ROOT_REASON}: {to_display(ext_top)} is a junction or symlink; its target "
+            "was not touched",
+            "dir",
+        )
+        return
     dirs_to_try: list[str] = []
-    stack = [top]
+    stack = [ext_top]
     while stack:
         current = stack.pop()
         dirs_to_try.append(current)
         try:
             with os.scandir(current) as it:
                 entries = list(it)
-        except OSError:
+        except FileNotFoundError:
+            continue  # vanished since it was listed: nothing left to delete there
+        except OSError as exc:
+            # Unlistable: its contents are unknown, so they cannot be reported as cleaned.
+            _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
             continue
         for entry in entries:
             try:
                 est = entry.stat(follow_symlinks=False)
-            except OSError:
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                _record_failed(env, result, entry.path, f"cannot_stat_entry: {exc}", "file")
                 continue
             if _is_reparse(est):
                 _remove_reparse_entry(entry.path, est, result, env=env, enforce_age=enforce_age)
@@ -591,13 +643,22 @@ def _delete_tree_contents(
                 continue
             _delete_one_file(entry.path, est, env=env, result=result, enforce_age=enforce_age)
     for directory in reversed(dirs_to_try):
-        if directory == top and not remove_top:
+        if directory == ext_top and not remove_top:
             continue
-        # Non-empty (something was skipped) or in use: leave it, never force.
         dir_stat = _lstat_or_none(directory) if env.manifest is not None else None
         try:
-            os.rmdir(directory)  # noqa: PTH106 -- str path, may be long
-        except OSError:
+            os.rmdir(directory)  # noqa: PTH106 -- \\?\ str, not Path
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            # Non-empty because a file inside was skipped/failed (already counted): leave it,
+            # never force. An EMPTY directory that will not go is a removal that did not happen.
+            if not _dir_has_entries(directory):
+                reason = f"{STILL_PRESENT_REASON}: empty directory could not be removed ({exc})"
+                _record_failed(env, result, directory, reason, "dir", dir_stat)
+            continue
+        if still_present(directory):
+            _record_failed(env, result, directory, STILL_PRESENT_REASON, "dir", dir_stat)
             continue
         if dir_stat is not None:
             _record_deleted(env, directory, dir_stat, result.key, "dir")
@@ -605,9 +666,19 @@ def _delete_tree_contents(
             env.manifest.mark_incomplete("directory removed but its stat before removal failed")
 
 
+def _dir_has_entries(directory: str) -> bool:
+    """True if `directory` lists at least one entry. An unlistable directory is reported as
+    having none, so a failed removal of it is never explained away."""
+    try:
+        with os.scandir(directory) as it:
+            return next(it, None) is not None
+    except OSError:
+        return False
+
+
 def _lstat_or_none(path: str) -> os.stat_result | None:
     try:
-        return Path(path).lstat()
+        return os.lstat(to_extended(path))
     except OSError:
         return None
 
@@ -621,8 +692,10 @@ def _changed_since_plan(
     the plan was selected under). None means the path is already gone (nothing to delete or
     skip). Fail-closed: a stat error other than "gone" counts as changed."""
     try:
-        live = Path(path).lstat()
+        live = os.lstat(to_extended(path))
     except FileNotFoundError:
+        # Only a definitive "gone" on the EXACT name (extended form, so a trailing dot/space and
+        # a path past MAX_PATH are looked up as they are) may mean "nothing to delete".
         return None
     except OSError:
         return True
@@ -645,21 +718,32 @@ def _remove_reparse_entry(
 ) -> None:
     """A junction/symlink inside an allow-listed tree: remove the link itself only."""
     assert_not_real_profile_under_pytest(path, operation="remove the link", link_itself=True)
+    path = to_extended(path)
     changed = _changed_since_plan(path, st, env=env, enforce_age=enforce_age)
     if changed is None:
         return
     if changed:
         _record_skip(result, path)
         return
+    kind: Literal["file", "dir"] = "dir" if stat.S_ISDIR(st.st_mode) else "file"
     try:
-        if stat.S_ISDIR(st.st_mode):
-            os.rmdir(path)  # noqa: PTH106
+        if kind == "dir":
+            os.rmdir(path)  # noqa: PTH106 -- \\?\ str, not Path
         else:
             os.unlink(path)  # noqa: PTH108
-    except OSError:
-        _record_skip(result, path)
+    except FileNotFoundError:
+        if still_present(path):
+            _record_failed(
+                env, result, path, f"{STILL_PRESENT_REASON}: not-found yet present", kind
+            )
         return
-    _record_deleted(env, path, st, result.key, "dir" if stat.S_ISDIR(st.st_mode) else "file", True)
+    except OSError as exc:
+        _record_attempted_delete_error(env, result, path, exc, kind, st)
+        return
+    if still_present(path):
+        _record_failed(env, result, path, STILL_PRESENT_REASON, kind, st)
+        return
+    _record_deleted(env, path, st, result.key, kind, True)
 
 
 def _delete_one_file(
@@ -671,8 +755,9 @@ def _delete_one_file(
     enforce_age: bool = False,
 ) -> None:
     assert_not_real_profile_under_pytest(path, operation="delete the file")
+    path = to_extended(path)  # ADR-0047: delete AND verify on the exact name, past MAX_PATH
     size = planned.st_size
-    if env.has_open_handle(path):
+    if env.has_open_handle(to_display(path)):
         _record_skip(result, path)
         return
     # ADR-0036: re-stat AFTER the (slow) handle probe and immediately before the unlink -- a file
@@ -685,14 +770,26 @@ def _delete_one_file(
         return
     try:
         try:
-            os.unlink(path)  # noqa: PTH108
+            os.unlink(path)  # noqa: PTH108 -- \\?\ str, not Path
         except PermissionError:
             os.chmod(path, stat.S_IWRITE)  # noqa: PTH101 -- clear read-only, retry once
             os.unlink(path)  # noqa: PTH108
     except FileNotFoundError:
+        # "Not found" is "already gone" only if the exact entry is provably absent. Anything else
+        # is a delete that did not happen and must not read as success (ADR-0047).
+        if still_present(path):
+            reason = f"{STILL_PRESENT_REASON}: unlink reported not-found yet the entry is present"
+            _record_failed(env, result, path, reason, "file", planned)
         return
-    except OSError:
-        _record_skip(result, path)
+    except OSError as exc:
+        # The unlink was ATTEMPTED (the pre-delete handle probe above is the "nothing tried" skip).
+        # Leaving the file in place is a failed delete, never a skip (owner rule, ADR-0047).
+        _record_attempted_delete_error(env, result, path, exc, "file", planned)
+        return
+    # Postcondition: a delete call that raised nothing is not proof. The entry is checked by
+    # `lstat` on the same extended path; present (or unknowable) means FAILED, bytes not counted.
+    if still_present(path):
+        _record_failed(env, result, path, STILL_PRESENT_REASON, "file", planned)
         return
     result.bytes_removed += size
     result.files_removed += 1
@@ -715,7 +812,7 @@ def _record_deleted(
     if manifest is None:
         return
     try:
-        manifest.record_deleted(path, st, rule, kind, link=link)
+        manifest.record_deleted(to_display(path), st, rule, kind, link=link)
     except Exception:
         logger.warning("regenerable.manifest_record_failed", exc_info=True)
         with contextlib.suppress(Exception):
@@ -725,10 +822,64 @@ def _record_deleted(
 _MAX_SKIPPED_PATHS_RECORDED = 25
 
 
+def _record_attempted_delete_error(
+    env: RegenerableEnv,
+    result: RegenerableItemResult,
+    path: str,
+    exc: OSError,
+    kind: Literal["file", "dir"],
+    st: os.stat_result,
+) -> None:
+    """A delete call raised. If the entry is provably gone nothing is left to report (and no
+    bytes are counted: we did not remove it); otherwise it is FAILED with the OS error in the
+    reason (winerror on Windows, errno otherwise)."""
+    if not still_present(path):
+        return
+    code = getattr(exc, "winerror", None) or exc.errno
+    reason = f"{STILL_PRESENT_REASON}: delete raised {type(exc).__name__} (os error {code}): {exc}"
+    _record_failed(env, result, path, reason, kind, st)
+
+
 def _record_skip(result: RegenerableItemResult, path: str) -> None:
     result.files_skipped_in_use += 1
     if len(result.skipped_paths) < _MAX_SKIPPED_PATHS_RECORDED:
-        result.skipped_paths.append(path)
+        result.skipped_paths.append(to_display(path))
+
+
+def _record_failed(
+    env: RegenerableEnv,
+    result: RegenerableItemResult,
+    path: str,
+    reason: str,
+    kind: Literal["file", "dir"],
+    st: os.stat_result | None = None,
+) -> None:
+    """An entry that should be gone is still on disk (or could not be listed). Counted as FAILED
+    -- never as removed, its bytes are not freed -- and written to the deletion manifest as a
+    `failed` line, never as a deleted entry. Same guard as `_record_deleted`: a manifest bug can
+    never reach the deleter."""
+    shown = to_display(path)
+    result.entries_failed += 1
+    if len(result.failed_paths) < _MAX_SKIPPED_PATHS_RECORDED:
+        result.failed_paths.append(f"{shown} :: {reason}")
+    logger.warning("regenerable.entry_failed", path=shown, reason=reason, kind=kind)
+    manifest = env.manifest
+    if manifest is None:
+        return
+    try:
+        manifest.record_failed(shown, st, result.key, kind, reason)
+    except Exception:
+        logger.warning("regenerable.manifest_record_failed", exc_info=True)
+        with contextlib.suppress(Exception):
+            manifest.mark_incomplete("record_failed raised")
+
+
+def _apply_status(result: RegenerableItemResult) -> ItemStatus:
+    """Final status of an apply run that walked a tree: never `cleaned` while an entry that
+    should be gone is still on disk (ADR-0047)."""
+    if result.entries_failed:
+        return "partial" if result.files_removed else "failed"
+    return "cleaned" if result.files_removed else "nothing_to_clean"
 
 
 # --- Per-kind runners ---------------------------------------------------------------------------
@@ -914,6 +1065,12 @@ def _aged_children(
         result.status = "skipped_not_present"
         result.detail = f"{root} does not exist"
         return result
+    if _is_reparse_root(root):
+        # S1: a junctioned temp/crash root is skipped whole (never walked, never reported as
+        # "nothing to clean"): walking it would list and delete the junction target's contents.
+        result.status = "skipped_not_present"
+        result.detail = f"{REPARSE_ROOT_REASON}: {root} is a junction or symlink; not followed"
+        return result
     root_hit = first_matching_pattern(root, env.excluded_patterns, is_dir=True)
     if root_hit is not None:
         result.status = "skipped_excluded"
@@ -970,7 +1127,7 @@ def _aged_children(
             result.files_removed += info.files
             continue
         try:
-            st = Path(child).lstat()
+            st = os.lstat(to_extended(child))
         except OSError:
             continue
         result.applied_paths.append(child)
@@ -993,7 +1150,7 @@ def _aged_children(
         note = "left pytest-of-<user> alone (the opt-in pytest temp category owns it)"
         result.detail = f"{result.detail}; {note}" if result.detail else note
     if apply:
-        result.status = "cleaned" if result.files_removed else "nothing_to_clean"
+        result.status = _apply_status(result)
     else:
         result.status = "would_clean" if result.bytes_removed else "nothing_to_clean"
     return result
@@ -1006,14 +1163,14 @@ def _any_open_handle(top: str, env: RegenerableEnv) -> str | None:
     """None if no file under `top` has an open handle; otherwise a human reason. Fail-closed: a
     detector that raises is reported as a reason, never as 'no handle'. Reparse points are not
     followed (only their own entry is skipped)."""
-    stack = [top]
+    stack = [to_extended(top)]  # extended: past MAX_PATH and trailing dot/space (ADR-0047)
     while stack:
         current = stack.pop()
         try:
             with os.scandir(current) as it:
                 entries = list(it)
         except OSError as exc:
-            return f"cannot list {current}: {type(exc).__name__}"
+            return f"cannot list {to_display(current)}: {type(exc).__name__}"
         for entry in entries:
             try:
                 est = entry.stat(follow_symlinks=False)
@@ -1023,12 +1180,13 @@ def _any_open_handle(top: str, env: RegenerableEnv) -> str | None:
                     stack.append(entry.path)
                     continue
             except OSError as exc:
-                return f"cannot stat {entry.path}: {type(exc).__name__}"
+                return f"cannot stat {to_display(entry.path)}: {type(exc).__name__}"
+            shown = to_display(entry.path)
             try:
-                if env.has_open_handle(entry.path):
-                    return f"{entry.path} is open in another process"
+                if env.has_open_handle(shown):
+                    return f"{shown} is open in another process"
             except Exception as exc:  # any detector failure must fail closed
-                return f"open-handle check failed on {entry.path}: {type(exc).__name__}"
+                return f"open-handle check failed on {shown}: {type(exc).__name__}"
     return None
 
 
@@ -1130,7 +1288,7 @@ def _run_pytest_temp(
         result.applied_paths.append(child)
         skipped_before = result.files_skipped_in_use
         _delete_tree_contents(child, env=penv, result=result, remove_top=True, enforce_age=True)
-        if not Path(child).exists():
+        if not still_present(child):
             dirs_removed += 1
         else:
             # All-or-nothing was only guaranteed for a handle present at probe time: anything
@@ -1160,6 +1318,8 @@ def _run_pytest_temp(
     if in_use:
         # Even if other dirs were removed: never say "cleaned" while any qualifying dir remains.
         result.status = "skipped_in_use"
+    elif apply and result.entries_failed:
+        result.status = "partial" if cleaned else "failed"
     elif cleaned:
         result.status = "cleaned" if apply else "would_clean"
     elif result.excluded:
@@ -1171,7 +1331,9 @@ def _is_reparse_or_missing(path: str) -> bool:
     """A top-level reparse point is removed as the link entry itself (its target is never
     touched), so the containment check is not applicable to it."""
     try:
-        return _is_reparse(Path(path).lstat())
+        # Extended form: a plain lstat of `x.` looks up `x`, reports "missing", and the caller
+        # then skipped the subtree-exclusion check for it (ADR-0047).
+        return _is_reparse(os.lstat(to_extended(path)))
     except OSError:
         return True
 
@@ -1200,12 +1362,25 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
     profiles = _browser_profile_dirs(env.local_appdata, spec)
     targets = [p / name for p in profiles for name in spec.cache_dir_names if (p / name).is_dir()]
     kept: list[Path] = []
-    for target in targets:
+    refused: list[str] = []
+    for target in list(targets):
+        if _is_reparse_root(target):
+            # S1: a cache moved elsewhere through a junction: its target is not ours to empty.
+            refused.append(str(target))
+            targets.remove(target)
+            continue
         hit = first_matching_pattern(target, env.excluded_patterns, is_dir=True)
         if hit is None:
             kept.append(target)
         else:
             result.excluded.append(f"{target} :: {hit}")
+    refused_note = (
+        f"{REPARSE_ROOT_REASON}: {len(refused)} cache director"
+        f"{'y is a junction or symlink' if len(refused) == 1 else 'ies are junctions or symlinks'}"
+        f"; not followed: {refused[:3]}"
+        if refused
+        else ""
+    )
     if targets and not kept:
         result.status = "skipped_excluded"
         result.detail = f"every {spec.label} cache directory matches a user exclusion"
@@ -1213,8 +1388,9 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
     targets = kept
     if not targets:
         result.status = "skipped_not_present"
-        result.detail = f"no {spec.label} cache directories found"
+        result.detail = refused_note or f"no {spec.label} cache directories found"
         return result
+    result.detail = refused_note
     try:
         running = env.running_process_names()
     except OSError:
@@ -1232,7 +1408,7 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
         result.applied_paths.append(str(target))
         _delete_tree_contents(str(target), env=env, result=result, remove_top=False)
     if apply:
-        result.status = "cleaned" if result.files_removed else "nothing_to_clean"
+        result.status = _apply_status(result)
     else:
         result.status = "would_clean" if result.bytes_removed else "nothing_to_clean"
     return result
@@ -1502,6 +1678,8 @@ def _write_audit(report: RegenerableReport, path: Path | None) -> None:
                             "files_removed": item.files_removed,
                             "files_skipped_in_use": item.files_skipped_in_use,
                             "skipped_paths": item.skipped_paths,
+                            "entries_failed": item.entries_failed,
+                            "failed_paths": item.failed_paths,
                             "excluded": item.excluded,
                             "detail": item.detail,
                         }
@@ -1516,6 +1694,7 @@ def _write_audit(report: RegenerableReport, path: Path | None) -> None:
                         "summary": True,
                         "apply": report.apply,
                         "bytes_removed": report.bytes_removed,
+                        "entries_failed": report.entries_failed,
                         "disk_free_delta_bytes": report.disk_free_delta_bytes,
                         "duration_seconds": round(report.duration_seconds, 3),
                         "manifest": report.manifest_name,
