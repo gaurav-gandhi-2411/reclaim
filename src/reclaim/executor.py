@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import msvcrt
 import os
@@ -1884,12 +1883,8 @@ def _failed_manifest_entry(
 # make a multi-megabyte manifest line that every manifest reader parses. The manifest schema
 # version is NOT bumped: like `failure_reason`, it is an extra field on this one kind of line
 # (`extra="allow"`), absent on every older line, which keep working through the full comparison.
-#
-# Third review: the sidecar format is version 2 (each file fingerprint also holds the file's USN,
-# see `fsverify`), and the manifest line carries the sidecar's SHA-256 in `fingerprint_sha256`: a
-# sidecar whose digest does not match, or whose version is not 2, is never used.
 KEPT_FINGERPRINT_DIRNAME = "kept-fingerprints"
-_KEPT_FINGERPRINT_VERSION = 2
+_KEPT_FINGERPRINT_VERSION = 1
 
 
 def _fingerprint_sidecar_path(manifest_path: Path, name: str) -> Path | None:
@@ -1932,81 +1927,16 @@ def _kept_fingerprint_fields(
                 "source": all_streams_default(source),
             },
         }
-        data = json.dumps(payload).encode("utf-8")
-        _write_sidecar_atomically(sidecar, data)
+        assert_not_real_profile_under_pytest(sidecar, operation="write a kept-copy fingerprint")
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(json.dumps(payload), encoding="utf-8")
     except RealProfileAccessError:
         raise
     except Exception:  # best effort: no fingerprint just means a full comparison later
         logger.warning("executor.kept_fingerprint_failed", path=str(source), exc_info=True)
         return {}
     else:
-        return {
-            "fingerprint_sidecar": sidecar_name,
-            "fingerprint_sha256": hashlib.sha256(data).hexdigest(),
-        }
-
-
-def _write_sidecar_atomically(sidecar: Path, data: bytes) -> None:
-    """tmp file, fsync, replace: a reader (or a crash) never sees a half-written sidecar. The
-    manifest line naming it is appended only after this returns."""
-    assert_not_real_profile_under_pytest(sidecar, operation="write a kept-copy fingerprint")
-    sidecar.parent.mkdir(parents=True, exist_ok=True)
-    tmp = sidecar.with_name(sidecar.name + ".tmp")
-    try:
-        with open(tmp, "wb") as fh:  # noqa: PTH123
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        tmp.replace(sidecar)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
-        raise
-
-
-def cleanup_fingerprint_sidecars(manifest_path: Path) -> int:
-    """Deletes every sidecar in `kept-fingerprints\\` that no kept vault copy needs any more: its
-    manifest line is gone, or the vault copy it describes no longer definitely exists (purged,
-    restored, removed by hand), or no manifest line names it at all (an orphan). Mirrors
-    `recovery.kept_vault_copies`, so it never deletes a sidecar a listing would still use. Only a
-    bare-named regular `*.json` file directly inside the directory is ever touched. Best effort:
-    a failure is logged and leaves the file (a stale sidecar is harmless, only wasted space).
-    Returns the number removed."""
-    directory = manifest_path.parent / KEPT_FINGERPRINT_DIRNAME
-    if not directory.is_dir() or not manifest_path.exists():
-        return 0  # no manifest to judge by: fail closed, delete nothing
-    live: set[str] = set()
-    try:
-        entries = read_manifest_entries(manifest_path)
-    except (OSError, ValueError):
-        logger.warning("executor.kept_fingerprint_cleanup_unreadable_manifest")
-        return 0
-    for entry in entries:
-        name = (entry.model_extra or {}).get("fingerprint_sidecar")
-        if (
-            isinstance(name, str)
-            and entry.phase == "needs_review"
-            and entry.vault_path is not None
-            and still_present(long_path(entry.vault_path))  # unknown counts as still needed
-        ):
-            live.add(name)
-    removed = 0
-    for child in directory.iterdir():
-        name = child.name
-        target = _fingerprint_sidecar_path(manifest_path, name)
-        if target is None or target != child or not name.endswith(".json") or name in live:
-            continue
-        try:
-            if not stat.S_ISREG(os.lstat(child).st_mode):
-                continue
-            assert_not_real_profile_under_pytest(child, operation="delete a kept-copy fingerprint")
-            child.unlink()
-            removed += 1
-        except RealProfileAccessError:
-            raise
-        except OSError:
-            logger.warning("executor.kept_fingerprint_cleanup_failed", path=str(child))
-    return removed
+        return {"fingerprint_sidecar": sidecar_name}
 
 
 def read_kept_fingerprints(
@@ -2020,12 +1950,8 @@ def read_kept_fingerprints(
     sidecar = _fingerprint_sidecar_path(manifest_path, name)
     if sidecar is None:
         return None
-    digest = (entry.model_extra or {}).get("fingerprint_sha256")
     try:
-        data = sidecar.read_bytes()
-        if not isinstance(digest, str) or hashlib.sha256(data).hexdigest() != digest:
-            return None  # damaged, replaced or hand-edited: compare in full
-        raw = json.loads(data.decode("utf-8"))
+        raw = json.loads(sidecar.read_text(encoding="utf-8"))
         if (
             raw["version"] != _KEPT_FINGERPRINT_VERSION
             or raw["original_path"] != str(entry.original_path)
