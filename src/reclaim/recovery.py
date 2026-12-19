@@ -16,9 +16,11 @@ from reclaim.executor import (
     long_path,
     read_manifest_entries,
 )
-from reclaim.fsverify import definitely_exists
+from reclaim.fsverify import copy_is_redundant, definitely_exists, entry_state, to_extended
 
 logger = structlog.get_logger(__name__)
+
+KeptOriginalState = Literal["matches", "differs", "missing", "unknown", "not_compared"]
 
 # ADR-0026: an orphaned intent (a `phase="intent"` entry with no later `done`/`aborted`/
 # `needs_review` entry sharing its `intent_id`) is reconciled by stating real, freshly-`os.stat`'d
@@ -43,12 +45,34 @@ class KeptVaultCopy:
     """A vault copy kept next to a source that could not be removed (ADR-0047). Written by
     `apply_batch` as a `phase="needs_review"` line with a `failure_reason`. Restore and purge read
     only `done` entries, so nothing else will ever touch it: it is never auto-purged and needs a
-    person (compare it with `original_path`, then delete one of the two by hand)."""
+    person.
+
+    `original_state` is taken fresh each time the copies are listed and decides what the person
+    may do (ADR-0047 addendum): "matches" = the original is still there and holds every entry of
+    the vault copy with byte-identical content (SHA-256 per file; the copy may be only a
+    leftover part, after a failed removal), so the vault copy is a duplicate (compare, then
+    delete one); anything else = the vault copy may be the ONLY copy of some or all of the
+    bytes, so it must never be deleted blindly: "missing" (the original is gone), "differs"
+    (the original is there but lost files or differs), "unknown" (the original could not be
+    read). "not_compared" = the listing was made without comparing (the dashboard path: no
+    content is read; treat it like "unknown"); only `reclaim recover` compares."""
 
     batch_id: str
     original_path: Path
     vault_path: Path
     reason: str
+    original_state: KeptOriginalState = "unknown"
+
+
+def _kept_original_state(original_path: Path, vault_path: Path) -> KeptOriginalState:
+    """Fresh state of the original next to a kept vault copy; fail closed ("unknown"/"differs"
+    never read as "matches")."""
+    state = entry_state(to_extended(original_path))
+    if state == "absent":
+        return "missing"
+    if state == "unknown":
+        return "unknown"
+    return "matches" if copy_is_redundant(original_path, vault_path, exact=False) else "differs"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,9 +83,14 @@ class ReconciliationReport:
     kept_copies: tuple[KeptVaultCopy, ...] = ()
 
 
-def kept_vault_copies(manifest_path: Path) -> tuple[KeptVaultCopy, ...]:
+def kept_vault_copies(manifest_path: Path, *, compare: bool = True) -> tuple[KeptVaultCopy, ...]:
     """Every `apply` `needs_review` line that records a `failure_reason` (so not the ones
-    `reclaim recover` itself writes) whose vault copy is still definitely on disk."""
+    `reclaim recover` itself writes) whose vault copy is still definitely on disk.
+
+    `compare=True` (the default, the explicit `reclaim recover` path) hashes both sides every
+    time. `compare=False` (the dashboard path) reads no content at all and reports
+    `original_state="not_compared"`: file metadata cannot prove an original that some process
+    holds open unchanged, so there is no cached shortcut (ADR-0047 point 15)."""
     kept: list[KeptVaultCopy] = []
     for entry in read_manifest_entries(manifest_path):
         extra = entry.model_extra or {}
@@ -74,7 +103,15 @@ def kept_vault_copies(manifest_path: Path) -> tuple[KeptVaultCopy, ...]:
             and definitely_exists(long_path(entry.vault_path))
         ):
             kept.append(
-                KeptVaultCopy(entry.batch_id, entry.original_path, entry.vault_path, str(reason))
+                KeptVaultCopy(
+                    entry.batch_id,
+                    entry.original_path,
+                    entry.vault_path,
+                    str(reason),
+                    _kept_original_state(entry.original_path, entry.vault_path)
+                    if compare
+                    else "not_compared",
+                )
             )
     return tuple(kept)
 
@@ -215,6 +252,8 @@ def _scan(
 def compute_reconciliation(
     manifest_path: Path | None = None,
     vault_dir: Path | None = None,
+    *,
+    compare: bool = True,
 ) -> ReconciliationReport:
     """Read-only preview: classifies every orphaned intent against real on-disk state, but
     writes nothing. Safe to call from the dashboard on every page load — pure `os.stat` reads,
@@ -248,7 +287,7 @@ def compute_reconciliation(
         scanned_intents=scanned,
         already_resolved=already_resolved,
         reconciled=tuple(reconciled),
-        kept_copies=kept_vault_copies(resolved_manifest_path),
+        kept_copies=kept_vault_copies(resolved_manifest_path, compare=compare),
     )
 
 
