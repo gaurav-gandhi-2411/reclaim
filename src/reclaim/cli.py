@@ -427,6 +427,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "a full report of what would be reconciled is printed instead (dry-run is the default).",
     )
     recover_parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Re-hash every file of every kept vault copy and its original instead of trusting "
+        "the fingerprints recorded when the copy was kept (slow: about 4 s per GiB). Without "
+        "it, a file whose size, mtime and file ID are unchanged is not read again.",
+    )
+    recover_parser.add_argument(
         "--manifest",
         type=Path,
         default=None,
@@ -2103,7 +2110,7 @@ def _run_recover(args: argparse.Namespace) -> int:
     from reclaim.recovery import compute_reconciliation, reconcile_manifest
 
     fn = reconcile_manifest if args.apply else compute_reconciliation
-    report = fn(manifest_path=args.manifest, vault_dir=args.vault_dir)
+    report = fn(manifest_path=args.manifest, vault_dir=args.vault_dir, verify=args.verify)
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(  # noqa: T201

@@ -21,9 +21,13 @@ from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
+    FileFingerprint,
+    KeptFingerprints,
+    all_streams_default,
     copy_is_redundant,
     definitely_exists,
     entry_state,
+    fingerprint_tree,
     still_present,
     still_present_message,
     to_extended,
@@ -933,7 +937,13 @@ def _discard_redundant_vault_copy(vault_path: Path, vault_root: Path) -> str | N
 
 
 def _settle_vault_residue(
-    source: Path, vault_path: Path, vault_root: Path, *, copy_made: bool, exact: bool
+    source: Path,
+    vault_path: Path,
+    vault_root: Path,
+    *,
+    copy_made: bool,
+    exact: bool,
+    record: KeptFingerprints | None = None,
 ) -> tuple[bool, str | None]:
     """After a FAILED vault move: decides what happens to whatever the move left at `vault_path`.
     Returns `(keep, note)`. Nothing is ever discarded unless `copy_made` is the positive fact
@@ -955,7 +965,9 @@ def _settle_vault_residue(
         return False, None
     if state != "present" or not copy_made:
         return True, None
-    if not copy_is_redundant(source, vault_path, exact=exact):
+    # `record` collects the fingerprints of the files this (always full, never fingerprint-reusing)
+    # comparison reads, so keeping the copy afterwards does not read the same bytes a second time.
+    if not copy_is_redundant(source, vault_path, exact=exact, record=record):
         return True, None
     problem = _discard_redundant_vault_copy(vault_path, vault_root)
     if problem is None:
@@ -1848,7 +1860,11 @@ def _require_recycle_safe_path(path: Path) -> None:
 
 
 def _failed_manifest_entry(
-    intent_entry: QuarantineManifestEntry, reason: str, *, keep_vault_copy: bool
+    intent_entry: QuarantineManifestEntry,
+    reason: str,
+    *,
+    keep_vault_copy: bool,
+    extra: dict[str, str] | None = None,
 ) -> QuarantineManifestEntry:
     """The closing entry of an intent whose mutation did not (fully) happen (ADR-0047). `aborted`
     when nothing of the item moved; `needs_review` when a vault copy exists next to a source that
@@ -1856,7 +1872,102 @@ def _failed_manifest_entry(
     never `done`, so the item can never fold into "quarantined", and `failure_reason` -- an extra
     field on this entry only, absent from every other line -- says why."""
     phase: ManifestPhase = "needs_review" if keep_vault_copy else "aborted"
-    return intent_entry.model_copy(update={"phase": phase, "failure_reason": reason})
+    return intent_entry.model_copy(
+        update={"phase": phase, "failure_reason": reason, **(extra or {})}
+    )
+
+
+# Per-file fingerprints of a KEPT vault copy and of its original, written once when the copy is
+# kept (ADR-0047 addendum): a sidecar next to the manifest, referenced from the `needs_review` line
+# by the extra field `fingerprint_sidecar` (a bare file name). Not inline: a 20,000-file tree would
+# make a multi-megabyte manifest line that every manifest reader parses. The manifest schema
+# version is NOT bumped: like `failure_reason`, it is an extra field on this one kind of line
+# (`extra="allow"`), absent on every older line, which keep working through the full comparison.
+KEPT_FINGERPRINT_DIRNAME = "kept-fingerprints"
+_KEPT_FINGERPRINT_VERSION = 1
+
+
+def _fingerprint_sidecar_path(manifest_path: Path, name: str) -> Path | None:
+    """The sidecar `name` names, or None unless it is a bare file name (never a path that could
+    point anywhere else)."""
+    if not name or Path(name).name != name or name in {".", ".."}:
+        return None
+    return manifest_path.parent / KEPT_FINGERPRINT_DIRNAME / name
+
+
+def _tree_to_json(tree: dict[str, FileFingerprint]) -> dict[str, list[int | str]]:
+    return {rel: fp.to_json() for rel, fp in tree.items()}
+
+
+def _kept_fingerprint_fields(
+    manifest_path: Path,
+    intent_entry: QuarantineManifestEntry,
+    source: Path,
+    vault_path: Path,
+    record: KeptFingerprints,
+) -> dict[str, str]:
+    """Fingerprint the vault copy and the original (reusing what `record` already read), write the
+    sidecar and return the extra manifest field naming it. Best effort by design: ANY failure
+    returns `{}`, and a kept copy with no fingerprint is simply compared in full when listed."""
+    try:
+        sidecar_name = f"{intent_entry.intent_id}.json"
+        sidecar = _fingerprint_sidecar_path(manifest_path, sidecar_name)
+        if sidecar is None or intent_entry.intent_id is None:
+            return {}
+        vault_fp = fingerprint_tree(vault_path, record.vault)
+        source_fp = fingerprint_tree(source, record.source)
+        payload = {
+            "version": _KEPT_FINGERPRINT_VERSION,
+            "original_path": str(source),
+            "vault_path": str(vault_path),
+            "vault": _tree_to_json(vault_fp),
+            "source": _tree_to_json(source_fp),
+            "streams_clean": {
+                "vault": all_streams_default(vault_path),
+                "source": all_streams_default(source),
+            },
+        }
+        assert_not_real_profile_under_pytest(sidecar, operation="write a kept-copy fingerprint")
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(json.dumps(payload), encoding="utf-8")
+    except RealProfileAccessError:
+        raise
+    except Exception:  # best effort: no fingerprint just means a full comparison later
+        logger.warning("executor.kept_fingerprint_failed", path=str(source), exc_info=True)
+        return {}
+    else:
+        return {"fingerprint_sidecar": sidecar_name}
+
+
+def read_kept_fingerprints(
+    manifest_path: Path, entry: QuarantineManifestEntry
+) -> KeptFingerprints | None:
+    """The fingerprints recorded when `entry`'s copy was kept, or None (an older line, a missing,
+    unreadable, malformed or foreign sidecar): None means "compare in full", never "unchanged"."""
+    name = (entry.model_extra or {}).get("fingerprint_sidecar")
+    if not isinstance(name, str) or entry.vault_path is None:
+        return None
+    sidecar = _fingerprint_sidecar_path(manifest_path, name)
+    if sidecar is None:
+        return None
+    try:
+        raw = json.loads(sidecar.read_text(encoding="utf-8"))
+        if (
+            raw["version"] != _KEPT_FINGERPRINT_VERSION
+            or raw["original_path"] != str(entry.original_path)
+            or raw["vault_path"] != str(entry.vault_path)
+        ):
+            return None
+        parsed: dict[str, dict[str, FileFingerprint]] = {}
+        for side in ("vault", "source"):
+            parsed[side] = {}
+            for rel, item in raw[side].items():
+                fp = FileFingerprint.from_json(item)
+                if fp is not None:  # a damaged item is just absent: that file is hashed
+                    parsed[side][str(rel)] = fp
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return KeptFingerprints(vault=parsed["vault"], source=parsed["source"])
 
 
 def _verify_apply_postcondition(
@@ -2292,20 +2403,34 @@ def apply_batch(
                 # unknown, a changed or lost source file) is kept and recorded `needs_review`.
                 failure_text = str(exc)
                 keep_vault_copy = False
+                keep_extra: dict[str, str] = {}
                 if item_method == "vault" and vault_path is not None:
+                    kept_record = KeptFingerprints()
                     keep_vault_copy, residue_note = _settle_vault_residue(
                         candidate.path,
                         vault_path,
                         resolved_vault_dir,
                         copy_made=vault_copy_was_made(exc),
                         exact=isinstance(exc, SourceStillPresentError),
+                        record=kept_record,
                     )
                     if residue_note is not None:
                         failure_text = f"{failure_text}; {residue_note}"
+                    if keep_vault_copy:
+                        keep_extra = _kept_fingerprint_fields(
+                            resolved_manifest_path,
+                            intent_entry,
+                            candidate.path,
+                            vault_path,
+                            kept_record,
+                        )
                 _append_and_sync(
                     manifest_fh,
                     _failed_manifest_entry(
-                        intent_entry, failure_text, keep_vault_copy=keep_vault_copy
+                        intent_entry,
+                        failure_text,
+                        keep_vault_copy=keep_vault_copy,
+                        extra=keep_extra,
                     ),
                 )
                 items.append(
@@ -2355,20 +2480,34 @@ def apply_batch(
                 # on this path (`copy_made=False`): the entry is kept and `needs_review`, an
                 # unreadable one included.
                 keep_vault_copy = False
+                keep_extra = {}
                 if item_method == "vault" and vault_path is not None:
+                    kept_record = KeptFingerprints()
                     keep_vault_copy, residue_note = _settle_vault_residue(
                         candidate.path,
                         vault_path,
                         resolved_vault_dir,
                         copy_made=False,
                         exact=True,
+                        record=kept_record,
                     )
                     if residue_note is not None:
                         postcondition_error = f"{postcondition_error}; {residue_note}"
+                    if keep_vault_copy:
+                        keep_extra = _kept_fingerprint_fields(
+                            resolved_manifest_path,
+                            intent_entry,
+                            candidate.path,
+                            vault_path,
+                            kept_record,
+                        )
                 _append_and_sync(
                     manifest_fh,
                     _failed_manifest_entry(
-                        intent_entry, postcondition_error, keep_vault_copy=keep_vault_copy
+                        intent_entry,
+                        postcondition_error,
+                        keep_vault_copy=keep_vault_copy,
+                        extra=keep_extra,
                     ),
                 )
                 items.append(

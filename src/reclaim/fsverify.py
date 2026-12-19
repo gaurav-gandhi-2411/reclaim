@@ -20,6 +20,7 @@ import ntpath
 import os
 import stat
 from ctypes import wintypes
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -254,8 +255,146 @@ def _sha256_of(path: str) -> str | None:
     return digest.hexdigest()
 
 
+# --- Fingerprints: hash once at keep time, check size + mtime + file ID at listing time ----------
+#
+# `reclaim recover` and the dashboard banner list every kept vault copy on each call, and hashing
+# every file each time cost about 4 s per GiB. A kept copy is therefore fingerprinted ONCE when it
+# is kept: per regular file, (size, mtime_ns, file ID = volume serial + file index, SHA-256), for
+# the vault copy and for the original. A later listing reuses a stored hash only when the file's
+# CURRENT lstat still matches all four stat values; anything else (a different size, mtime or file
+# ID, a stat error, a zero file index, no fingerprint for that path, or an explicit `verify`) hashes
+# the file again. A hash is never reported for a file it was not taken from.
+
+
+@dataclass(frozen=True, slots=True)
+class FileFingerprint:
+    """What identified one regular file when its content hash was taken."""
+
+    size: int
+    mtime_ns: int
+    dev: int  # volume serial number
+    ino: int  # file index
+    sha256: str
+
+    def matches(self, st: os.stat_result) -> bool:
+        """True only when `st` (an lstat) is the same file in the same state: size, mtime and file
+        ID all equal, and the file index is real (0 means the OS gave no ID: never trusted)."""
+        return (
+            self.ino != 0
+            and stat.S_ISREG(st.st_mode)
+            and (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino)
+            == (self.size, self.mtime_ns, self.dev, self.ino)
+        )
+
+    def to_json(self) -> list[int | str]:
+        return [self.size, self.mtime_ns, self.dev, self.ino, self.sha256]
+
+    @classmethod
+    def from_json(cls, raw: object) -> FileFingerprint | None:
+        """None for anything malformed: a damaged fingerprint is the same as no fingerprint."""
+        if not (isinstance(raw, list) and len(raw) == 5):
+            return None
+        size, mtime_ns, dev, ino, digest = raw
+        if not all(type(n) is int for n in (size, mtime_ns, dev, ino)):
+            return None
+        if not (isinstance(digest, str) and len(digest) == 64):
+            return None
+        return cls(size, mtime_ns, dev, ino, digest)
+
+
+# relative path -> fingerprint of that regular file ("." for a root that is itself a file).
+TreeFingerprint = dict[str, FileFingerprint]
+
+
+@dataclass(slots=True)
+class KeptFingerprints:
+    """Fingerprints of a kept vault copy and of its original, taken when the copy was kept.
+    `streams_clean` records the keep-time alternate-data-stream check per side (None = unknown);
+    it is informational: the listing runs the stream check live."""
+
+    vault: TreeFingerprint = field(default_factory=dict)
+    source: TreeFingerprint = field(default_factory=dict)
+    streams_clean: dict[str, bool | None] = field(default_factory=dict)
+
+
+def _content_hash(
+    path: str,
+    rel: str,
+    known: TreeFingerprint | None,
+    record: TreeFingerprint | None,
+) -> str | None:
+    """SHA-256 of the file at `path`, reusing `known[rel]` when the file's current lstat still
+    matches it (no read at all); otherwise it reads the file and, when `record` is given and the
+    file did not change while it was read, stores the new fingerprint there. None = unreadable."""
+    try:
+        before = os.lstat(path)
+    except OSError:
+        return None
+    previous = known.get(rel) if known is not None else None
+    if previous is not None and previous.matches(before):
+        if record is not None:
+            record[rel] = previous  # still valid for the file as it is now
+        return previous.sha256
+    digest = _sha256_of(path)
+    if digest is None:
+        return None
+    if record is not None and before.st_ino != 0 and stat.S_ISREG(before.st_mode):
+        try:
+            after = os.lstat(path)
+        except OSError:
+            return digest
+        if (after.st_size, after.st_mtime_ns, after.st_dev, after.st_ino) == (
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_dev,
+            before.st_ino,
+        ):
+            record[rel] = FileFingerprint(
+                before.st_size, before.st_mtime_ns, before.st_dev, before.st_ino, digest
+            )
+    return digest
+
+
+def fingerprint_tree(
+    path: str | os.PathLike[str], known: TreeFingerprint | None = None
+) -> TreeFingerprint:
+    """Fingerprints of every regular file under `path` (empty for a missing/unreadable root, and a
+    file that cannot be read is simply absent: it will be hashed, and fail closed, at listing)."""
+    listing = tree_listing(path)
+    out: TreeFingerprint = {}
+    if listing is None:
+        return out
+    root = to_extended(path)
+    for rel, (kind, _size) in listing.items():
+        if kind == "file":
+            _content_hash(root if rel == "." else root + "\\" + rel, rel, known, out)
+    return out
+
+
+def all_streams_default(path: str | os.PathLike[str]) -> bool | None:
+    """True when no entry under `path` carries an alternate data stream, False when one does,
+    None when that could not be established (missing root, listing or stream error)."""
+    listing = tree_listing(path)
+    if listing is None:
+        return None
+    root = to_extended(path)
+    for rel in listing:
+        names = stream_names(root if rel == "." else root + "\\" + rel)
+        if names is None:
+            return None
+        if any(name != _DEFAULT_STREAM for name in names):
+            return False
+    return True
+
+
 def copy_is_redundant(
-    source: str | os.PathLike[str], copy: str | os.PathLike[str], *, exact: bool = True
+    source: str | os.PathLike[str],
+    copy: str | os.PathLike[str],
+    *,
+    exact: bool = True,
+    known: KeptFingerprints | None = None,
+    verify: bool = False,
+    record: KeptFingerprints | None = None,
 ) -> bool:
     """True only when the vault `copy` provably holds NOTHING the `source` lacks, decided by
     CONTENT (ADR-0047 addendum): both listings are fresh and complete, neither holds a reparse
@@ -267,7 +406,13 @@ def copy_is_redundant(
     is NOT redundant. `exact` (a copy verified whole before the failed removal) additionally
     requires the source to hold no entry the copy lacks; a partial copy (the copy itself failed
     midway) is checked as a subset only. Any read or stat error, mismatch or doubt returns False
-    (fail closed toward keeping the copy)."""
+    (fail closed toward keeping the copy).
+
+    Hash cost: with `known` (the fingerprints taken when the copy was kept) a file whose current
+    size, mtime and file ID still equal its fingerprint is NOT read again; a mismatch, a missing
+    fingerprint or a stat error reads it, and `verify=True` reads every file. `record`, when
+    given, collects the fingerprints of the files this call had to read (the keep-time pass reuses
+    them instead of reading the same bytes twice)."""
     source_listing = tree_listing(source)
     copy_listing = tree_listing(copy)
     if source_listing is None or copy_listing is None:
@@ -291,7 +436,22 @@ def copy_is_redundant(
             return False
         if kind != "file":
             continue
-        source_hash = _sha256_of(source_file)
-        if source_hash is None or source_hash != _sha256_of(copy_file):
+        # The stored fingerprint of a file is used only when its current lstat still matches it
+        # (`_content_hash`); `verify` ignores them all and reads every file.
+        source_hash = _content_hash(
+            source_file,
+            rel,
+            None if verify or known is None else known.source,
+            None if record is None else record.source,
+        )
+        if source_hash is None:
+            return False
+        copy_hash = _content_hash(
+            copy_file,
+            rel,
+            None if verify or known is None else known.vault,
+            None if record is None else record.vault,
+        )
+        if copy_hash is None or copy_hash != source_hash:
             return False
     return True
