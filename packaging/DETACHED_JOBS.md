@@ -43,6 +43,17 @@ it with `--kind soak --start-ram-gb 3` (GG decision, 31 Oct 2026). The kind is r
 `spec.json`, an unknown kind is refused, and a spec without one is a build, so nothing else can
 start below 8 GB.
 
+**Kinds and who gets a toast.** `--kind` is `build` (the default), `install`, `verify` or `soak`.
+`build`, `install` and `verify` share the 8 GB floor; `soak` has 3 GB. A failed job of ANY kind
+keeps its `failed\` folder and MANIFEST, but the desktop toast ("Reclaim background job
+failed") is shown only for `TOAST_KINDS = ("build", "install")`, the jobs the owner acts on. For
+any other kind, MANIFEST says `toast: skipped (kind=verify)` and `runner.log` says the same.
+**Launch every full test run, mutation run, measurement job and other verify with
+`--kind verify`** (and a soak with `--kind soak`); a launch that leaves the kind off is a build
+and will toast on failure. That default is deliberate: a missing or unknown kind in an old spec
+fails toward telling the owner. A soak is a test, so it does not toast either. A `cancelled` job
+never toasts, whatever its kind.
+
 **Abort.** The command runs in a Windows Job Object with kill-on-close, so the whole tree ends
 together (`taskkill /T` is the fallback). Only once the child is confirmed gone, the entries
 in each `--cleanup` dir are deleted:
@@ -96,7 +107,7 @@ the checks say. Why: build 12's first try ran `cmd.exe C:/ ...` (see below), and
 `/c` opened a prompt, read end-of-input and exited 0, so the job reported `done` having built
 nothing. Only reading `output.log` caught it.
 
-## Failure evidence: a job that does not end `done` keeps its logs and toasts
+## Failure evidence: a job that does not end `done` keeps its logs and (build/install) toasts
 
 Build 15 (3 Nov 2026) ended `failed` (rc 1) in the Nuitka stage. The job's own `output.log`
 stopped at `[5/6] Running Nuitka`, because the build writes Nuitka's output to
@@ -104,7 +115,7 @@ stopped at `[5/6] Running Nuitka`, because the build writes Nuitka's output to
 scratch clone under `%TEMP%\claude`, deleted by the session 11 minutes later, so the cause was
 lost, and nobody was told the build had failed.
 
-Now every end other than `done` (`failed`, `aborted`, `gave_up`, `error`, `suspect`, and an
+Now every end other than `done` and an operator `cancelled` (`failed`, `aborted`, `gave_up`, `error`, `suspect`, and an
 `orphaned` job when `status`, `forget` or the next `launch` proves and records it, see
 "Orphaned jobs") does this. Every step is best effort and in its own `try`: one that fails is
 named in the notes and the next still runs, and the end state is recorded once (a second
@@ -123,8 +134,9 @@ finish, or a later `status`/`forget` on a recorded job, makes no second dir and 
 4. It writes `tail-200.txt`, the last 200 lines of `output.log` (the command's stdout and
    stderr, interleaved) and of every evidence file; for an evidence file the abort's cleanup
    already deleted, the tail is taken from the kept copy.
-5. It shows a Windows toast: "Reclaim background job failed", with the job name, state, reason
-   and the folder.
+5. For a `build` or `install` job (and a spec with no kind) it shows a Windows toast: "Reclaim
+   background job failed", with the job name, state, reason and the folder. Other kinds show
+   none and record `toast: skipped (kind=...)`.
 6. It writes `MANIFEST.txt` with every note, including the evidence-copy notes (an abort also
    writes those alone to `evidence-notes.txt`) and the toast's result. An evidence copy that
    did not keep everything ends with an `INCOMPLETE` note.
@@ -161,6 +173,46 @@ toast appears on the signed-in desktop.
 --evidence D:\reclaim-build\b16\packaging\build\nuitka_build_telemetry.csv
 ```
 
+## Cancelling a job on purpose (`cancel`, state `cancelled`)
+
+**Only genuine failures toast.** A job someone stops deliberately (a verify superseded by a
+newer commit, a build started by mistake) is not a failure and must not raise "Reclaim background
+job failed". The runner owns the child, so a cancel is a request, not a kill:
+
+```powershell
+& .venv\Scripts\python.exe packaging\detached_job.py cancel verify-bff0752 --reason "superseded by 1a2b3c4"
+```
+
+- `cancel NAME [--reason TEXT]` validates NAME like `status`/`forget` (a literal job name inside
+  `D:\reclaim-build\jobs`), refuses (exit 1, message on stderr) a job that does not exist or has
+  already ended (any terminal state, `cancelled` included), and otherwise writes
+  `D:\reclaim-build\jobs\<name>\cancel.request` atomically (JSON: `requested` time, `reason`,
+  `requested_by_pid`) and exits 0. It ends nothing itself and never uses a process-wide kill.
+- The runner looks for the file on every start-gate iteration and on every watch sample, so a
+  waiting job never starts (noticed within one gate period) and a running job is noticed within one `--sample-seconds`
+  (no extra loop; `Runner.kill` ends the child tree, the same PID-scoped kill an abort uses).
+  The job then ends `state=cancelled` with the reason `cancelled by operator: <reason>`. If
+  the kill cannot confirm the child tree is gone, the job ends `aborted` instead and keeps its
+  evidence and toasts: a child that may still run unwatched is a genuine problem, not a
+  quiet stop.
+- A cancel never relabels a real outcome: a child that exits on its own before the request is
+  seen is judged as usual (`done`, `failed`, `suspect`). That holds in the race too: when the
+  request is seen the runner first polls the child, and after its kill it reads the exit code
+  (the Job Object kill sets 0xC0DE; the taskkill fallback gives 1, and the runner records which
+  path ended the child), so a child that ended on its own in between keeps its own outcome,
+  whatever its code, and a real failure still toasts. Only on the taskkill fallback path is an
+  exit 1 in that window read as our kill.
+- A cancel deletes nothing: `runner.log` says `cleanup SKIPPED: cancelled by operator; partial
+  output left in place`. It makes no `failed\<name>` folder and shows no toast; the `END
+  state=cancelled` line is still written.
+- `status` reports `cancelled` as finished, not done (exit 1, like `failed`); `forget` accepts it
+  like any finished job. Every other non-`done` end is unchanged: it keeps its evidence, and
+  toasts only for a `build` or `install` job (a `verify` or `soak` job keeps the evidence, no toast).
+- `cancel` refuses (exit 1, nothing written) a job whose `spec.json` lacks `"cancel": 1`, which
+  every job launched by this version records: an older runner ignores `cancel.request`, so the
+  message says "this job's runner predates cancel; it will not see the request". It also refuses,
+  with nothing written, a `status.json` too deeply nested to parse (`status` does the same).
+
 ## Launching from Git Bash
 
 Git Bash rewrites POSIX-looking arguments before Python sees them: `/c` becomes `C:/`,
@@ -184,14 +236,14 @@ From the repo root, with the venv's Python (the runner itself uses only the stan
 
 ```powershell
 & .venv\Scripts\python.exe packaging\detached_job.py launch --name verify-bff0752 `
-    --cwd D:\reclaim-build\tmp\verifyexp_bff0752 --expect-line "OK: all checks passed" -- `
+    --kind verify --cwd D:\reclaim-build\tmp\verifyexp_bff0752 --expect-line "OK: all checks passed" -- `
     C:\Users\gaura\ml-projects\reclaim\.venv\Scripts\python.exe scripts\verify.py
 & .venv\Scripts\python.exe packaging\detached_job.py status verify-bff0752
 & .venv\Scripts\python.exe packaging\detached_job.py forget verify-bff0752   # after it ends
 ```
 
-`status` exits 0 for `done`, 1 for `failed`/`aborted`/`gave_up`/`error`/`suspect`/`orphaned`
-(a recorded end state), 2 while waiting or running, 3 for `stale` (the runner stopped sampling:
+`status` exits 0 for `done`, 1 for `failed`/`aborted`/`gave_up`/`error`/`suspect`/`orphaned`/
+`cancelled` (a recorded end state), 2 while waiting or running, 3 for `stale` (the runner stopped sampling:
 no heartbeat for 3 periods plus a minute, or no status at all that long after launch) and 4 for
 `orphaned` proved and recorded by that very call (below). Everything is under
 `D:\reclaim-build\jobs\<name>\`:
@@ -202,6 +254,7 @@ no heartbeat for 3 periods plus a minute, or no status at all that long after la
 | `status.json` | state, child PID, last free RAM, heartbeat, end reason, expected artifacts with their SHA-256 |
 | `runner.log` | gate samples, running samples, abort and cleanup lines, and a final `END state=... rc=...` line |
 | `output.log` | the command's stdout and stderr |
+| `cancel.request` | only while an operator cancel is pending or after one (see "Cancelling a job") |
 
 A session polls `status` or the log files; it never waits on the job from a background shell
 (the waiter could be reaped, though the job would not). A `--name` can be used once.

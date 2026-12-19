@@ -320,6 +320,7 @@ def _spec(tmp_path: Path, **over: object) -> dict[str, object]:
         "gate_seconds": 0.05,
         "sample_seconds": 0.1,
         "limit_hours": 1,
+        "cancel": dj.CANCEL_CAPABILITY,  # as a launch by this version records it
     }
     spec.update(over)
     cleanup = spec["cleanup"]
@@ -373,7 +374,7 @@ def test_only_a_declared_soak_may_start_below_8_gb(tmp_path: Path) -> None:
     assert any("3 GB soak floor" in e for e in dj.validate_spec(low, jobs, tmp_path))
 
 
-@pytest.mark.parametrize("kind", ["Soak", "verify", "", None, 3, ["soak"], {"soak": 1}])
+@pytest.mark.parametrize("kind", ["Soak", "Verify", "test", "", None, 3, ["soak"], {"soak": 1}])
 def test_an_unknown_kind_is_refused_not_treated_as_a_build(tmp_path: Path, kind: object) -> None:
     errs = dj.validate_spec(_spec(tmp_path, kind=kind), tmp_path / "jobs", tmp_path)
     assert any("kind must be one of" in e for e in errs), errs
@@ -1145,7 +1146,9 @@ def test_forget_does_not_delete_when_the_terminal_state_cannot_be_written(
     assert dj.main(["forget", "t"]) == 1 and facts.deleted == []
 
 
-@pytest.mark.parametrize("state", ["done", "failed", "aborted", "gave_up", "error", "suspect"])
+@pytest.mark.parametrize(
+    "state", ["done", "failed", "aborted", "gave_up", "error", "suspect", "cancelled"]
+)
 def test_terminal_jobs_are_unchanged_and_need_no_proof(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
@@ -1371,6 +1374,79 @@ def test_every_non_done_end_keeps_and_toasts(
     assert _status(tmp_path)["state"] == state
     assert (_kept(tmp_path) / "runner.log").is_file()
     assert len(TOASTS) == 1 and f"t: {state}" in TOASTS[0][1]
+
+
+_FAIL_CMD = [sys.executable, "-c", "raise SystemExit(1)"]
+
+
+def _failed_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **over: object) -> None:
+    _readings(monkeypatch, [9.0])
+    assert _runner(tmp_path, command=_FAIL_CMD, **over).run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "failed"
+
+
+@pytest.mark.parametrize("kind", ["verify", "soak"])
+def test_a_failed_quiet_kind_keeps_its_evidence_but_does_not_toast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _failed_job(tmp_path, monkeypatch, kind=kind)
+    kept = _kept(tmp_path)
+    for name in ("spec.json", "status.json", "runner.log", "output.log", "MANIFEST.txt"):
+        assert (kept / name).is_file(), name
+    assert TOASTS == []
+    assert f"toast: skipped (kind={kind})" in (kept / "MANIFEST.txt").read_text()
+    assert f"toast: skipped (kind={kind})" in _log(tmp_path)  # the job log shows the choice too
+
+
+@pytest.mark.parametrize("over", [{"kind": "build"}, {"kind": "install"}, {}])
+def test_a_failed_build_install_or_kindless_old_spec_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: dict[str, object]
+) -> None:
+    _failed_job(tmp_path, monkeypatch, **over)  # {} is an old spec with no kind: a build
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+    assert "toast: ok" in (_kept(tmp_path) / "MANIFEST.txt").read_text()
+
+
+def test_a_spec_with_an_unknown_kind_that_reaches_keep_failure_toasts() -> None:
+    assert dj.TOAST_KINDS == ("build", "install")
+    for spec in ({"kind": "bogus"}, {"kind": 3}, {"kind": None}, {}, "not a dict", None):
+        assert dj._job_kind(spec) == "build", spec
+
+
+@pytest.mark.parametrize("kind", ["build", "install", "verify", "soak"])
+def test_a_cancelled_job_of_any_kind_does_not_toast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _readings(monkeypatch, [9.0])
+    r = _runner(tmp_path, kind=kind)
+    (tmp_path / "jobs" / "t" / "cancel.request").write_text('{"reason": "x"}', encoding="utf-8")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "cancelled"
+    assert TOASTS == [] and not (tmp_path / "failed").exists()
+
+
+def test_install_and_verify_have_the_build_ram_floor(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+    for kind in ("install", "verify"):
+        assert dj.validate_spec(_spec(tmp_path, kind=kind), jobs, tmp_path) == []
+        low = _spec(tmp_path, kind=kind, start_ram_gb=3.0)
+        assert any(f"8 GB {kind} floor" in e for e in dj.validate_spec(low, jobs, tmp_path))
+
+
+def test_launch_accepts_the_new_kinds_and_rejects_a_bogus_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[dict[str, object]] = []
+    monkeypatch.setattr(dj, "validate_spec", lambda spec, *a: seen.append(spec) or ["stop"])
+    cmd = ["--", "cmd", "/c", "exit"]
+    for kind in ("verify", "install"):
+        dj.main(["launch", "--name", "x", "--kind", kind, *_OK, *cmd])
+    dj.main(["launch", "--name", "x", *_OK, *cmd])  # no --kind: still a build
+    assert [s["kind"] for s in seen] == ["verify", "install", "build"]
+    with pytest.raises(SystemExit) as e:
+        dj.main(["launch", "--name", "x", "--kind", "bogus", *_OK, *cmd])
+    assert e.value.code == 2 and "invalid choice" in capsys.readouterr().err
+    assert len(seen) == 3  # the bogus kind never reached validation
 
 
 # Like _SLOW_JOB, but the partial output holds files with content (an empty dir would let an
@@ -1879,3 +1955,372 @@ def test_launch_survives_a_corrupt_job_dir_in_the_orphan_sweep() -> None:
     (bad / "spec.json").write_text("{", encoding="utf-8")
     dj.sweep_orphans()  # must not raise
     assert (bad / "status.json").read_bytes() == b"\xff\xfe not json"
+
+
+# ---- operator cancel: ends `cancelled`, never a failure dir or a toast --------------------------
+
+
+def _cancel_when_started(gpid: Path, reason: str) -> object:
+    """A thread that, once the job's grandchild pid file exists (the job is running and has
+    written partial output), cancels it through the real `cancel` subcommand."""
+    import threading
+
+    rc: list[int] = []
+
+    def go() -> None:
+        _wait_for(gpid)
+        rc.append(dj.main(["cancel", "t", "--reason", reason]))
+
+    th = threading.Thread(target=go)
+    th.start()
+    th.rc = rc  # type: ignore[attr-defined]
+    return th
+
+
+def test_a_running_job_cancelled_mid_run_ends_cancelled_without_a_toast_or_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    out = tmp_path / "build"
+    new = out / "partial"
+    gpid = tmp_path / "grandchild.pid"
+    cmd = [sys.executable, "-c", _CONTENT_JOB, str(new), str(gpid)]
+    r = _runner(tmp_path, command=cmd, cleanup=[str(out)], evidence=[str(new)])
+    th = _cancel_when_started(gpid, "superseded by a newer commit")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    th.join(timeout=30)  # type: ignore[attr-defined]
+    assert th.rc == [0]  # type: ignore[attr-defined]
+    st = _status(tmp_path)
+    assert st["state"] == "cancelled"
+    assert "superseded by a newer commit" in str(st["reason"])
+    assert not _alive(int(gpid.read_text()))  # the whole child tree was ended
+    assert not (tmp_path / "failed").exists()  # no failure dir
+    assert TOASTS == []  # no toast
+    log = _log(tmp_path)
+    assert "END state=cancelled rc=None reason=cancelled by operator" in log
+    assert f"child tree ended (rc={dj._KILL_EXIT_CODE})" in log  # the Job Object kill's own code
+    assert "cleanup SKIPPED: cancelled by operator; partial output left in place" in log
+    assert "removed " not in log and "ABORT" not in log
+    # the cleanup dir is untouched: what the job wrote there is still there
+    assert (new / "build.log").is_file() and (new / "sub" / "deep.txt").is_file()
+
+
+def test_a_job_cancelled_while_waiting_at_the_start_gate_never_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [7.0])  # the gate can never open
+    marker = tmp_path / "ran"
+    r = _runner(
+        tmp_path,
+        wait_max_min=30,
+        command=[sys.executable, "-c", f"open(r'{marker}', 'w').close()"],
+    )
+    assert dj.main(["cancel", "t", "--reason", "not needed"]) == 0  # waiting: no status yet
+    assert r.run() == 1  # type: ignore[attr-defined]
+    st = _status(tmp_path)
+    assert st["state"] == "cancelled" and "not needed" in str(st["reason"])
+    assert not marker.exists() and "started child" not in _log(tmp_path)
+    assert not (tmp_path / "failed").exists() and TOASTS == []
+    assert "END state=cancelled" in _log(tmp_path)
+
+
+def test_a_cancel_noticed_while_the_gate_is_waiting_ends_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    _readings(monkeypatch, [7.0])
+    r = _runner(tmp_path, wait_max_min=30, gate_seconds=0.05)
+    job_dir = tmp_path / "jobs" / "t"
+
+    def go() -> None:
+        for _ in range(200):  # the runner is waiting once it has written status.json
+            if (job_dir / "status.json").exists():
+                break
+            import time
+
+            time.sleep(0.05)
+        dj.main(["cancel", "t"])
+
+    th = threading.Thread(target=go)
+    th.start()
+    assert r.run() == 1  # type: ignore[attr-defined]
+    th.join(timeout=30)
+    assert _status(tmp_path)["state"] == "cancelled" and TOASTS == []
+
+
+def test_a_genuine_failure_in_the_same_harness_still_keeps_evidence_and_toasts_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(3)"])
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "failed"
+    assert (_kept(tmp_path) / "MANIFEST.txt").is_file()
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+
+
+def test_a_child_that_fails_before_the_cancel_is_seen_is_still_failed_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    request = tmp_path / "jobs" / "t" / dj.CANCEL_FILE
+    # The request lands, then the child exits 3 at once. sample_seconds is long, so the watch
+    # returns on the exit and never samples: a cancel must not relabel a real outcome.
+    job = f"import pathlib; pathlib.Path(r'{request}').write_text('{{}}'); raise SystemExit(3)"
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=30)
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 3)
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+    assert (_kept(tmp_path) / "MANIFEST.txt").is_file()
+
+
+def test_a_child_that_fails_while_the_cancel_is_being_read_is_still_failed_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The verifier's window: the watch times out with the child alive, then the child exits 3
+    while the request is being read. It exits 1, the code the kill also gives, so only the poll
+    before the kill can tell it ended by itself."""
+    import time
+
+    _readings(monkeypatch, [9.0])
+    request = tmp_path / "jobs" / "t" / dj.CANCEL_FILE
+    real_read = dj.Runner.cancel_requested
+
+    def slow_read(self: object) -> str | None:
+        asked = real_read(self)  # type: ignore[arg-type]
+        if asked is not None:
+            time.sleep(2.5)  # the child (exits 1.5 s after start) is gone by the time we act
+        return asked
+
+    monkeypatch.setattr(dj.Runner, "cancel_requested", slow_read)
+    job = (
+        f"import pathlib, time; pathlib.Path(r'{request}').write_text('{{}}');"
+        " time.sleep(1.5); raise SystemExit(1)"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1)
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 1)
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+
+
+def test_a_child_that_fails_between_the_poll_and_the_kill_keeps_its_own_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The narrower window: the child is alive at the poll and exits 3 on its own before the
+    kill lands. The kill sets its own exit code, so rc 3 proves it ended by itself: failed."""
+    _readings(monkeypatch, [9.0])
+    request = tmp_path / "jobs" / "t" / dj.CANCEL_FILE
+    real_kill = dj.Runner.kill
+
+    def late_kill(self: object, child: subprocess.Popen[bytes], job: object) -> bool:
+        child.wait(timeout=30)  # let the child finish on its own first
+        return real_kill(self, child, job)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dj.Runner, "kill", late_kill)
+    job = (
+        f"import pathlib, time; pathlib.Path(r'{request}').write_text('{{}}');"
+        " time.sleep(2.5); raise SystemExit(3)"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1)
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 3)
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+    assert "already exited rc=3" in _log(tmp_path)
+
+
+def test_a_malformed_request_of_any_shape_still_cancels_quietly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deeply nested JSON raises RecursionError (not ValueError): it must still read as a cancel,
+    never escape as an error or abort that toasts or cleans."""
+    _readings(monkeypatch, [9.0])
+    r = _runner(tmp_path)
+    (tmp_path / "jobs" / "t" / dj.CANCEL_FILE).write_text("[" * 200_000, encoding="utf-8")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    st = _status(tmp_path)
+    assert st["state"] == "cancelled" and "unreadable" in str(st["reason"])
+    assert TOASTS == [] and not (tmp_path / "failed").exists()
+
+
+def test_a_cancel_whose_kill_is_not_confirmed_is_aborted_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    real_kill = dj.Runner.kill
+
+    def unconfirmed(self: object, child: object, job: object) -> bool:
+        real_kill(self, child, job)  # really end it, but report it as unconfirmed
+        return False
+
+    monkeypatch.setattr(dj.Runner, "kill", unconfirmed)
+    gpid = tmp_path / "grandchild.pid"
+    cmd = [sys.executable, "-c", _SLOW_JOB, str(tmp_path / "build" / "partial"), str(gpid)]
+    r = _runner(tmp_path, command=cmd)
+    th = _cancel_when_started(gpid, "stop it")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    th.join(timeout=30)  # type: ignore[attr-defined]
+    st = _status(tmp_path)
+    # A child that may still run unwatched is a genuine failure: kept and toasted, never quiet.
+    assert st["state"] == "aborted" and "not confirmed dead" in str(st["reason"])
+    assert len(TOASTS) == 1 and (tmp_path / "failed").is_dir()
+    assert "removed " not in _log(tmp_path)  # still no cleanup
+
+
+def test_the_cancel_subcommand_refuses_an_unknown_job_and_a_finished_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert dj.main(["cancel", "nope"]) == 1
+    assert "no job named nope" in capsys.readouterr().err
+    assert dj.main(["cancel", "..\\x"]) == 2  # a name that is a path is refused like the others
+    job = _orphan_job(tmp_path, state="done")
+    assert dj.main(["cancel", "t"]) == 1
+    assert "already ended (state=done)" in capsys.readouterr().err
+    assert not (job / dj.CANCEL_FILE).exists()
+
+
+def test_the_cancel_subcommand_writes_the_request_for_a_running_or_waiting_job(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _orphan_job(tmp_path, state="running")  # non-terminal
+    assert dj.main(["cancel", "t", "--reason", "verify superseded"]) == 0
+    assert "cancel request recorded" in capsys.readouterr().out
+    req = json.loads((job / dj.CANCEL_FILE).read_text(encoding="utf-8"))
+    assert req["reason"] == "verify superseded" and req["requested_by_pid"] == os.getpid()
+    assert dt.datetime.fromisoformat(req["requested"]).tzinfo is not None
+    assert not list(job.glob("*.tmp"))  # written atomically: no temp file left
+    # it kills nothing and records no end state: that is the runner's job
+    assert json.loads((job / "status.json").read_text())["state"] == "running"
+    waiting = tmp_path / "jobs" / "w"
+    waiting.mkdir()
+    (waiting / "spec.json").write_text(json.dumps(_spec(tmp_path)), encoding="utf-8")
+    assert dj.main(["cancel", "w"]) == 0 and (waiting / dj.CANCEL_FILE).is_file()
+
+
+def test_status_and_forget_handle_a_cancelled_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    r = _runner(tmp_path, wait_max_min=30)
+    (tmp_path / "jobs" / "t" / dj.CANCEL_FILE).write_text(
+        json.dumps({"reason": "x"}), encoding="utf-8"
+    )
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert "cancelled" in dj.TERMINAL
+    facts = _Facts(tmp_path / "jobs" / "t")
+    facts.install(monkeypatch, alive=False, running=False)
+    assert dj.main(["status", "t"]) == 1  # finished, not done
+    assert dj.main(["forget", "t"]) == 0 and len(facts.deleted) == 1
+    assert TOASTS == []  # neither command toasts for a cancelled job
+    assert dj.main(["cancel", "t"]) == 1  # and a second cancel is refused: it already ended
+
+
+# ---- second-review findings: kill code, capability, concurrent cancels, deep JSON ----------------
+
+
+def test_a_child_that_exits_1_by_itself_between_the_poll_and_the_kill_is_failed_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kill's own exit code (0xC0DE) is not 1, so a child that exits 1 on its own in the
+    poll-to-kill window is judged by its own outcome, and a build toasts."""
+    _readings(monkeypatch, [9.0])
+    request = tmp_path / "jobs" / "t" / dj.CANCEL_FILE
+    real_kill = dj.Runner.kill
+
+    def late_kill(self: object, child: subprocess.Popen[bytes], job: object) -> bool:
+        child.wait(timeout=30)  # the child ends on its own (rc 1) before the kill lands
+        return real_kill(self, child, job)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dj.Runner, "kill", late_kill)
+    job = (
+        f"import pathlib, time; pathlib.Path(r'{request}').write_text('{{}}');"
+        " time.sleep(2.5); raise SystemExit(1)"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1, kind="build")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 1)
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+
+
+def test_the_job_object_kill_gives_a_code_no_program_returns_and_taskkill_gives_1(
+    tmp_path: Path,
+) -> None:
+    assert dj._KILL_EXIT_CODE not in range(0, 256) and dj._KILL_EXIT_CODE != 1
+    r = _runner(tmp_path)
+    for use_job in (True, False):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        job = dj._job_for(int(child._handle)) if use_job else None  # type: ignore[attr-defined]
+        try:
+            assert r.kill(child, job) is True  # type: ignore[attr-defined]
+            expect = dj._KILL_EXIT_CODE if use_job else 1
+            assert child.returncode == expect == r.kill_exit_code  # type: ignore[attr-defined]
+        finally:
+            if child.poll() is None:
+                child.kill()  # our own child, by handle
+                child.wait()
+
+
+def test_cancel_refuses_a_job_whose_runner_predates_cancel_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _orphan_job(tmp_path, state="running")
+    spec = json.loads((job / "spec.json").read_text(encoding="utf-8"))
+    assert spec["cancel"] == dj.CANCEL_CAPABILITY  # the helper spec models a current launch
+    del spec["cancel"]  # an older runner's spec
+    (job / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    capsys.readouterr()
+    assert dj.main(["cancel", "t"]) == 1
+    assert "predates cancel; it will not see the request" in capsys.readouterr().err
+    assert not (job / dj.CANCEL_FILE).exists() and not list(job.glob("*.tmp"))
+
+
+def test_launch_records_the_cancel_capability_in_the_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, object]] = []
+    monkeypatch.setattr(dj, "validate_spec", lambda spec, *a: seen.append(spec) or ["stop"])
+    dj.main(["launch", "--name", "x", *_OK, "--", "cmd", "/c", "exit"])
+    assert seen and seen[0]["cancel"] == dj.CANCEL_CAPABILITY
+
+
+def test_concurrent_cancels_all_succeed_and_leave_no_temp_file(tmp_path: Path) -> None:
+    import threading
+
+    job = _orphan_job(tmp_path, state="running")
+    rcs: list[int] = []
+
+    def go() -> None:
+        for _ in range(40):
+            rcs.append(dj.main(["cancel", "t", "--reason", "race"]))
+
+    threads = [threading.Thread(target=go) for _ in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert rcs == [0] * 160
+    assert (job / dj.CANCEL_FILE).is_file() and not list(job.glob("*.tmp"))
+
+
+def test_cancel_and_status_refuse_a_too_deeply_nested_status_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _orphan_job(tmp_path, state="running")
+    (job / "status.json").write_text("[" * 200_000, encoding="utf-8")
+    capsys.readouterr()
+    assert dj.main(["cancel", "t"]) == 1
+    assert "unreadable" in capsys.readouterr().err and not (job / dj.CANCEL_FILE).exists()
+    assert dj.main(["status", "t"]) == 1
+    assert "unreadable" in capsys.readouterr().err
+
+
+def test_launch_onto_an_existing_job_dir_is_refused_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = tmp_path / "jobs" / "x"
+    job.mkdir(parents=True)
+    (job / "spec.json").write_text("old", encoding="utf-8")
+    monkeypatch.setattr(dj, "sweep_orphans", lambda: pytest.fail("launch went past the refusal"))
+    assert dj.main(["launch", "--name", "x", *_OK, "--", "cmd", "/c", "exit"]) == 2
+    assert "exists; pick a new --name" in capsys.readouterr().err
+    assert (job / "spec.json").read_text(encoding="utf-8") == "old"
