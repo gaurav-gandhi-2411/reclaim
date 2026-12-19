@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+# ADR-0047 point 15: the dashboard lists kept vault copies WITHOUT comparing anything; only the
+# explicit `reclaim recover` CLI compares (hash both sides, every time). Replaces the rejected
+# stored-fingerprint shortcut, which reported "matches" for an original that a still-open writer
+# had changed (NTFS metadata cannot prove an open file unchanged).
+import builtins
+import ctypes
+import os
+import shutil
+import time
+from ctypes import wintypes
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_delete_postcondition import _apply, _candidate, _x
+from test_manifest_schema_versioning import _make_test_api_client
+from test_vault_no_orphan import _make_tree, _skip_preflight
+
+import reclaim.executor as executor_module
+import reclaim.recovery as recovery_module
+from reclaim import cli, fsverify
+from reclaim.executor import SourceStillPresentError
+from reclaim.recovery import kept_vault_copies
+
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+k32.CreateFileW.restype = ctypes.c_void_p
+k32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+]
+k32.WriteFile.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.c_void_p,
+]
+k32.SetFilePointerEx.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_void_p, wintypes.DWORD]
+k32.SetFileTime.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+k32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+
+def _copy_then_fail(src: Path, dst: Path, *, is_dir: bool, **_k: object) -> None:
+    """The vault copy is complete, then the source removal fails (file in use)."""
+    os.makedirs(os.path.dirname(_x(dst)), exist_ok=True)  # noqa: PTH103, PTH120
+    if is_dir:
+        shutil.copytree(_x(src), _x(dst))
+    else:
+        shutil.copy2(_x(src), _x(dst))
+    raise SourceStillPresentError("source could not be removed (file in use)")
+
+
+def _keep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pre: Any = None) -> tuple[Path, Path]:
+    """Leave one kept vault copy; `pre(top)` runs after the tree exists, before the keep."""
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    _make_tree(top)
+    if pre is not None:
+        pre(top)
+    monkeypatch.setattr(executor_module, "_atomic_move", _copy_then_fail)
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+    vault = report.items[0].vault_path
+    assert vault is not None
+    return top, vault
+
+
+def _recover_lines(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
+    cli.main(
+        [
+            "recover",
+            "--manifest",
+            str(tmp_path / "manifest.jsonl"),
+            "--vault-dir",
+            str(tmp_path / "vault"),
+        ]
+    )
+    return [ln for ln in capsys.readouterr().out.splitlines() if "KEPT_VAULT_COPY" in ln]
+
+
+def test_api_status_reads_no_content_of_a_kept_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top, vault = _keep(tmp_path, monkeypatch)
+    client = _make_test_api_client(tmp_path, manifest_path=tmp_path / "manifest.jsonl")
+
+    hashed: list[str] = []
+    compared: list[object] = []
+    opened: list[str] = []
+    real_sha, real_open = fsverify._sha256_of, builtins.open
+    roots = (os.path.normcase(_x(top)), os.path.normcase(_x(vault)))
+
+    def counting_open(file: Any, *a: Any, **k: Any) -> Any:
+        if isinstance(file, (str, os.PathLike)) and os.path.normcase(os.fspath(file)).startswith(
+            roots
+        ):
+            opened.append(os.fspath(file))
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(fsverify, "_sha256_of", lambda p: (hashed.append(p), real_sha(p))[1])
+    monkeypatch.setattr(
+        recovery_module, "copy_is_redundant", lambda *a, **k: compared.append(a) or False
+    )
+    monkeypatch.setattr(builtins, "open", counting_open)
+
+    body = client.get("/api/recovery/status").json()
+
+    monkeypatch.setattr(builtins, "open", real_open)
+    assert len(body["kept_copies"]) == 1 and body["has_needs_review"] is True
+    assert body["kept_copies"][0]["original_state"] == "not_compared"
+    assert hashed == [] and compared == [] and opened == []
+
+
+def test_cli_recover_reports_differs_for_a_held_handle_frozen_mtime_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reviewer's scenario (a process keeps the original open, froze mtime, and writes after
+    the keep): no metadata shortcut may call this a match; the CLI re-hashes every time."""
+    held: dict[str, int] = {}
+
+    def pre(top: Path) -> None:
+        h = k32.CreateFileW(_x(top / "a.bin"), 0xC0000000, 7, None, 3, 0x80, None)
+        assert h not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
+        ft = wintypes.FILETIME(0xFFFFFFFF, 0xFFFFFFFF)  # SetFileTime(-1): freeze mtime
+        assert k32.SetFileTime(h, None, None, ctypes.byref(ft))
+        n = wintypes.DWORD(0)
+        k32.SetFilePointerEx(h, 0, None, 0)
+        assert k32.WriteFile(h, bytes([1]) * 8, 8, ctypes.byref(n), None)  # same bytes
+        held["h"] = h
+
+    _top, _vault = _keep(tmp_path, monkeypatch, pre)
+    try:
+        assert [k.original_state for k in kept_vault_copies(tmp_path / "manifest.jsonl")] == [
+            "matches"
+        ]
+        n = wintypes.DWORD(0)
+        k32.SetFilePointerEx(held["h"], 0, None, 0)
+        assert k32.WriteFile(held["h"], b"\x00" * 1000, 1000, ctypes.byref(n), None)
+        lines = _recover_lines(tmp_path, capsys)  # handle still open
+    finally:
+        k32.CloseHandle(held["h"])
+    assert len(lines) == 1 and "KEPT_VAULT_COPY [differs]" in lines[0]
+    states = [k.original_state for k in kept_vault_copies(tmp_path / "manifest.jsonl")]
+    assert states == ["differs"]
+
+
+def test_cli_recover_reports_matches_for_an_identical_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _keep(tmp_path, monkeypatch)
+    lines = _recover_lines(tmp_path, capsys)
+    assert len(lines) == 1 and "KEPT_VAULT_COPY [matches]" in lines[0]
+    assert "not_compared" not in lines[0]
+
+
+def test_listing_a_one_gib_kept_copy_without_comparing_is_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top, vault = _keep(tmp_path, monkeypatch)
+    # Grow one file on each side to 1 GiB (sparse/lazily zeroed): a comparing listing would have
+    # to read 2 GiB; the API listing must not touch the content.
+    for side in (top, vault):
+        with open(_x(side / "a.bin"), "r+b") as fh:  # noqa: PTH123
+            fh.truncate(1 << 30)
+    client = _make_test_api_client(tmp_path, manifest_path=tmp_path / "manifest.jsonl")
+
+    started = time.perf_counter()
+    body = client.get("/api/recovery/status").json()
+    elapsed = time.perf_counter() - started
+
+    assert body["kept_copies"][0]["original_state"] == "not_compared"
+    assert elapsed < 0.5, f"API kept-copy listing took {elapsed:.3f}s"

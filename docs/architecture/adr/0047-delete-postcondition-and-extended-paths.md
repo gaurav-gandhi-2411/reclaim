@@ -155,8 +155,9 @@ or scheduled purge was counted as purged and freed without checking the vault co
     `original_state`: `matches` (the original is still there and every vault file is
     content-identical to its counterpart, the original may hold MORE than the vault copy: the
     vault copy is the redundant one, so delete that one, never the original), or `missing` /
-    `differs` / `unknown` (the vault copy may be the ONLY copy: never delete it blindly). The
-    check hashes the files of each kept copy when listed. Exit code 1 is kept for every kept
+    `differs` / `unknown` (the vault copy may be the ONLY copy: never delete it blindly), from
+    `reclaim recover` only; `GET /api/recovery/status` reports `not_compared` (point 15). The
+    check hashes the files of each kept copy every time `reclaim recover` runs. Exit code 1 is kept for every kept
     copy and is correct: each needs a person, and `recover` never deletes anything. The restore
     path was NOT safe on the base, contrary to what this point said before the third review: if
     the original path gained an occupant after restore's pre-check and before the move, the base
@@ -246,11 +247,36 @@ or scheduled purge was counted as purged and freed without checking the vault co
     - Content hashing cost (measured by the reviewer): about 4 s per GiB of kept copy on every
       `reclaim recover` and `GET /api/recovery/status` (the dashboard banner calls it on load);
       a 20,000-file tree took 48 s warm and 439 s cold, inline in `apply_batch` after a
-      `SourceStillPresentError`. Candidate fixes: cache by file ID and mtime; cap the size, above
-      which the state is "not compared"; move the work off the request path.
+      `SourceStillPresentError`. Resolved for the dashboard by point 15 (the API no longer
+      compares). `reclaim recover` still hashes, by design.
     - A cross-volume restore whose vault copy is held is recorded `aborted` although the file is
       back at its original path. Pre-existing.
     - The `failure_reason` wording "tree is still on disk" is wrong when every child was removed.
+
+15. **The dashboard never compares a kept copy; only `reclaim recover` does.** Loading the
+    dashboard must not re-hash kept vault copies (about 4 s per GiB). `GET /api/recovery/status`
+    lists them with `compute_reconciliation(..., compare=False)`: existence checks only, no
+    hashing, no tree comparison, no content read, and every `original_state` is the new value
+    `not_compared` (treat it like `unknown`; the banner reads only `kept_copies.length`, so
+    `app.js` and the banner text are unchanged). `reclaim recover` calls the same function with
+    the default `compare=True`: it hashes both sides and checks alternate streams every time
+    (user-initiated, so the cost is accepted). There is no `--verify` flag: the comparison is
+    the only behaviour of the CLI, and nothing is cached or stored.
+    **Rejected and reverted: stored per-file fingerprints** (a SHA-256 written to the manifest,
+    or a sidecar, at vault time and trusted on load while size, mtime, file ID and USN were
+    unchanged; commits `0495d82` and `3f1488c`, reverted by `9389988` and `14ec572`, no
+    history rewrite). Two hostile reviews reproduced with executed probes that it reports
+    `original_state == "matches"` for an original whose content changed, whenever a writer
+    keeps a handle or a mapped view open (NTFS moves the USN only at close or on a new reason
+    bit) or writes with `SetFileTime(-1)`. A kept copy exists precisely because some process
+    held the original open, so that is the likely case, not an edge case: metadata cannot prove
+    an open file unchanged. Measured: the listing fell from 27 s to 1.6 s, but a keep of 3,000
+    files rose from 2.5 s to 45 s (about 17 times slower), and the false "matches" is a
+    data-loss hazard (it invites deleting the vault copy, which may be the only copy). The
+    simpler design removes the cost from the dashboard instead of caching it. Tests:
+    `tests/test_kept_not_compared.py` (zero hash calls, zero content reads and a listing of a
+    1 GiB kept copy under 0.5 s on the API path; the CLI reports `differs` for a held-handle,
+    frozen-mtime write and `matches` for an identical original).
 
 ## Consequences
 

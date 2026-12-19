@@ -1409,7 +1409,7 @@ def test_api_recovery_status_surfaces_a_kept_vault_copy(
     assert body["kept_copies"][0]["vault_path"] == str(kept_path)
     assert body["kept_copies"][0]["original_path"] == str(target)
     assert body["kept_copies"][0]["reason"].startswith("still_present_after_delete")
-    assert body["kept_copies"][0]["original_state"] == "differs"
+    assert body["kept_copies"][0]["original_state"] == "not_compared"
 
 
 def test_api_recovery_status_has_no_kept_copies_on_a_clean_manifest(tmp_path: Path) -> None:
