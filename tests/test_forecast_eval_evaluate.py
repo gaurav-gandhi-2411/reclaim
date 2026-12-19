@@ -75,6 +75,7 @@ def test_the_held_out_run_reports_every_seed_and_never_scores_the_calibration_se
     ref_cand = ev.calibrate_theil_sen()
     run = ev.evaluate_candidate(ref_cand, base_seed=7, baselines=bases)
     assert run.seeds == synthetic.derive_seeds(7) and len(run.seeds) == 20
+    assert set(run.results) == {ref_cand.name, *(b.name for b in bases)}  # kept for the report
     assert not set(run.seeds) & set(run.reference.seeds)  # type: ignore[union-attr]
     assert [row["seed"] for row in run.per_seed] == list(run.seeds)
     assert set(run.per_seed[0]["forecasters"]) == {ref_cand.name, *(b.name for b in bases)}  # type: ignore[arg-type]
