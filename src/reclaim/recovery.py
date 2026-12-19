@@ -49,11 +49,12 @@ class KeptVaultCopy:
 
     `original_state` is taken fresh each time the copies are listed and decides what the person
     may do (ADR-0047 addendum): "matches" = the original is still there and holds every entry of
-    the vault copy with the same size (the copy may be only a leftover part, after a failed
-    removal), so the vault copy is a duplicate (compare, then delete one);
-    anything else = the vault copy may be the ONLY copy of some or all of the bytes, so it must
-    never be deleted blindly: "missing" (the original is gone), "differs" (the original is there
-    but lost files or differs), "unknown" (the original could not be read)."""
+    the vault copy with byte-identical content (SHA-256 per file; the copy may be only a
+    leftover part, after a failed removal), so the vault copy is a duplicate (compare, then
+    delete one); anything else = the vault copy may be the ONLY copy of some or all of the
+    bytes, so it must never be deleted blindly: "missing" (the original is gone), "differs"
+    (the original is there but lost files or differs), "unknown" (the original could not be
+    read)."""
 
     batch_id: str
     original_path: Path

@@ -14,6 +14,7 @@ from __future__ import annotations
 #
 # `os.path.abspath` is deliberately NOT used to build the extended path: it calls
 # GetFullPathNameW, which strips the trailing dot/space this module exists to keep.
+import hashlib
 import ntpath
 import os
 import stat
@@ -127,7 +128,9 @@ def verify_removed(path: str | os.PathLike[str], what: str) -> None:
 # so the copy only duplicates it) or the ONLY copy of files the failed removal already took from
 # the source. `copy_is_redundant` answers that from two fresh listings, and it fails closed: any
 # entry it cannot lstat, any reparse point on either side, any difference in kind/size means "not
-# redundant", i.e. the copy is kept.
+# redundant", i.e. the copy is kept. "Redundant" is decided by CONTENT (SHA-256 per file), never by
+# kind and size alone: an app that recreates a file at the same size must not make the only copy
+# of the original bytes look like a duplicate.
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
@@ -170,15 +173,33 @@ def tree_listing(path: str | os.PathLike[str]) -> TreeListing | None:
     return listing
 
 
+_HASH_CHUNK = 1024 * 1024
+
+
+def _sha256_of(path: str) -> str | None:
+    """SHA-256 of one file, streamed; None when it cannot be read in full (fail closed)."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:  # noqa: PTH123 -- `path` is already the extended str form
+            while chunk := fh.read(_HASH_CHUNK):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def copy_is_redundant(
     source: str | os.PathLike[str], copy: str | os.PathLike[str], *, exact: bool = True
 ) -> bool:
-    """True only when the vault `copy` provably holds nothing the `source` lacks: both listings
-    are fresh and complete, neither holds a reparse point, and every entry of the copy exists in
-    the source with the same kind and size. `exact` (a copy verified whole before the failed
-    removal) additionally requires the source to hold no entry the copy lacks; a partial copy (the
-    copy itself failed midway) is checked as a subset only. Anything unreadable or different
-    returns False (fail closed toward keeping the copy)."""
+    """True only when the vault `copy` provably holds NOTHING the `source` lacks, decided by
+    CONTENT (ADR-0047 addendum): both listings are fresh and complete, neither holds a reparse
+    point, every entry of the copy exists in the source with the same kind, and every regular
+    file of the copy is BYTE-IDENTICAL (SHA-256, streamed) to the source file at the same
+    relative path. Sizes are only a fast reject before hashing: same size with different content
+    is NOT redundant. `exact` (a copy verified whole before the failed removal) additionally
+    requires the source to hold no entry the copy lacks; a partial copy (the copy itself failed
+    midway) is checked as a subset only. Any read or stat error, mismatch or doubt returns False
+    (fail closed toward keeping the copy)."""
     source_listing = tree_listing(source)
     copy_listing = tree_listing(copy)
     if source_listing is None or copy_listing is None:
@@ -187,4 +208,16 @@ def copy_is_redundant(
         return False
     if any(source_listing.get(rel) != value for rel, value in copy_listing.items()):
         return False
-    return not exact or source_listing.keys() == copy_listing.keys()
+    if exact and source_listing.keys() != copy_listing.keys():
+        return False
+    source_root = to_extended(source)
+    copy_root = to_extended(copy)
+    for rel, (kind, _size) in copy_listing.items():
+        if kind != "file":
+            continue
+        source_file = source_root if rel == "." else source_root + "\\" + rel
+        copy_file = copy_root if rel == "." else copy_root + "\\" + rel
+        source_hash = _sha256_of(source_file)
+        if source_hash is None or source_hash != _sha256_of(copy_file):
+            return False
+    return True

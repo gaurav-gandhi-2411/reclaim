@@ -5,12 +5,14 @@ from __future__ import annotations
 # every failure is forced by a real held handle (a Python `open` has no FILE_SHARE_DELETE, so the
 # OS refuses the rename and the delete) or by a real handle on the vault copy. Nothing mocks the
 # filesystem except the one stat-error probe for the completeness check.
+import ctypes
 import hashlib
 import os
 import shutil
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
@@ -170,16 +172,22 @@ def _copy_then_hold(holds: list[Any], *, raise_still_present: bool) -> Any:
             held = _x(dst)
         holds.append(open(held, "rb"))  # noqa: PTH123, SIM115
         if raise_still_present:
-            raise SourceStillPresentError("source could not be removed")
+            raise _tagged(SourceStillPresentError("source could not be removed"))
 
     return move
 
 
-@pytest.mark.parametrize("raise_still_present", [True, False])
+def _tagged(exc: BaseException) -> BaseException:
+    """What the real copy fallback of `_atomic_move` does: the positive "a copy was made" fact."""
+    executor_module.mark_vault_copy_made(exc)
+    return exc
+
+
 @pytest.mark.parametrize("is_dir", [True, False])
 def test_redundant_copy_that_cannot_be_removed_is_needs_review_with_reason(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_dir: bool, raise_still_present: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_dir: bool
 ) -> None:
+    raise_still_present = True
     _skip_preflight(monkeypatch)
     if is_dir:
         target = tmp_path / "src" / "folder"
@@ -436,3 +444,531 @@ def test_recover_exits_zero_when_a_failed_move_left_nothing_behind(
 
     assert _run_recover(tmp_path) == 0
     assert "KEPT_VAULT_COPY" not in capsys.readouterr().out
+
+
+# =================================================================================================
+# Data-safety review rework (ADR-0047 addendum). The first version of this fix decided "redundant"
+# from kind+size and let the rename and postcondition paths discard. Each test below is a probe of
+# that review: base passed it, the first fix lost data. Real files, real held handles, real
+# junctions, every root under tmp_path.
+# =================================================================================================
+
+_REAL_ATOMIC_MOVE = executor_module._atomic_move
+_REAL_REMOVE_AFTER_COPY = executor_module._remove_source_after_copy
+_DIFFERENT = b"\xee"
+
+
+def _name_size(name: str) -> int:
+    return 1000 + 37 * _NAMES.index(name)
+
+
+def _recreate_same_size_other_bytes(root: Path, names: list[str]) -> None:
+    """What an app does: the same names at the same sizes, DIFFERENT content."""
+    for name in names:
+        os.makedirs(os.path.dirname(_x(root / name)), exist_ok=True)  # noqa: PTH103, PTH120
+        with open(_x(root / name), "wb") as fh:  # noqa: PTH123
+            fh.write(_DIFFERENT * _name_size(name))
+
+
+def _manifest_phases(tmp_path: Path) -> list[str]:
+    return [e.phase for e in read_manifest_entries(tmp_path / "manifest.jsonl")]
+
+
+# --- p1: a REAL rename into the vault, then the app recreates the source
+
+
+def test_p1_same_size_recreation_after_a_real_rename_keeps_the_original_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    before = _make_tree(top)
+
+    def rename_then_recreate(src: Path, dst: Path, *, is_dir: bool, **kw: Any) -> None:
+        _REAL_ATOMIC_MOVE(src, dst, is_dir=is_dir, **kw)
+        assert not _present(src), "a real same-volume rename took the source away"
+        _recreate_same_size_other_bytes(src, _NAMES)
+
+    monkeypatch.setattr(executor_module, "_atomic_move", rename_then_recreate)
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert _vault_hashes(item, tmp_path) == before, "the vault entry IS the original: untouched"
+    recreated = _hashes(top)
+    assert set(recreated) == set(before) and recreated != before
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+    kept = kept_vault_copies(tmp_path / "manifest.jsonl")
+    assert len(kept) == 1 and kept[0].original_state == "differs"
+
+
+def test_p1_same_size_recreation_after_a_real_rename_keeps_the_original_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    target = _make_file(tmp_path / "src" / "one.bin", 5000)
+    with open(_x(target), "wb") as fh:  # noqa: PTH123
+        fh.write(bytes(range(256)) * 19 + bytes(136))
+    before = hashlib.sha256(Path(_x(target)).read_bytes()).hexdigest()
+    size = target.stat().st_size
+
+    def rename_then_recreate(src: Path, dst: Path, *, is_dir: bool, **kw: Any) -> None:
+        _REAL_ATOMIC_MOVE(src, dst, is_dir=is_dir, **kw)
+        with open(_x(src), "wb") as fh:  # noqa: PTH123
+            fh.write(_DIFFERENT * size)
+
+    monkeypatch.setattr(executor_module, "_atomic_move", rename_then_recreate)
+    report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert hashlib.sha256(Path(_x(item.vault_path)).read_bytes()).hexdigest() == before
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+    kept = kept_vault_copies(tmp_path / "manifest.jsonl")
+    assert len(kept) == 1 and kept[0].original_state == "differs"
+
+
+def test_a_rename_that_returns_with_the_source_back_never_discards_even_if_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Design A: on the postcondition path nothing is discarded, however identical it looks."""
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    before = _make_tree(top)
+
+    def rename_then_restore_identical(src: Path, dst: Path, *, is_dir: bool, **kw: Any) -> None:
+        _REAL_ATOMIC_MOVE(src, dst, is_dir=is_dir, **kw)
+        shutil.copytree(_x(dst), _x(src))
+
+    monkeypatch.setattr(executor_module, "_atomic_move", rename_then_restore_identical)
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert _vault_hashes(item, tmp_path) == before
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+
+
+# --- p2: a partial removal, then the app recreates a removed file at the same size ----------------
+
+
+def test_p2_partial_removal_then_same_size_recreation_keeps_the_removed_files_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    # Two files, so the removal takes exactly a.bin and then stops at the held one: the source is
+    # whole again (same names, same sizes) once a.bin is recreated, the review's exact probe.
+    before = _make_tree(top, ["a.bin", "held.bin"])
+
+    def remove_then_recreate(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
+        try:
+            _REAL_REMOVE_AFTER_COPY(src, dst, long_src, is_dir=is_dir)
+        except SourceStillPresentError:
+            assert not _present(top / "a.bin"), "the removal really took a.bin first"
+            _recreate_same_size_other_bytes(top, ["a.bin"])
+            raise
+
+    monkeypatch.setattr(executor_module, "_remove_source_after_copy", remove_then_recreate)
+    with _held_open(top / "held.bin"):
+        report = _apply(
+            tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)]
+        )
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None, "the copy is kept"
+    vault = _vault_hashes(item, tmp_path)
+    assert vault == before, "a.bin's ORIGINAL bytes survive in the vault copy"
+    assert _hashes(top)["a.bin"] != before["a.bin"]
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+
+
+def test_p2_file_rewritten_in_place_at_the_same_size_keeps_the_vault_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    target = _make_file(tmp_path / "src" / "one.bin", 5000)
+    with open(_x(target), "wb") as fh:  # noqa: PTH123
+        fh.write(bytes(range(256)) * 19 + bytes(136))
+    before = hashlib.sha256(Path(_x(target)).read_bytes()).hexdigest()
+
+    def rewrite_then_remove(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
+        with open(long_src, "r+b") as fh:  # noqa: PTH123 -- the held handle shares write access
+            fh.write(_DIFFERENT * 5000)
+        _REAL_REMOVE_AFTER_COPY(src, dst, long_src, is_dir=is_dir)
+
+    monkeypatch.setattr(executor_module, "_remove_source_after_copy", rewrite_then_remove)
+    with _held_open(target):
+        report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert hashlib.sha256(Path(_x(item.vault_path)).read_bytes()).hexdigest() == before
+    assert hashlib.sha256(Path(_x(target)).read_bytes()).hexdigest() != before
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+
+
+# --- p8: a transient "unknown" of the vault entry
+
+
+def test_p8_unknown_vault_entry_after_partial_removal_is_needs_review_and_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    before = _make_tree(top)
+    unknown = {"on": False}
+    real_state = executor_module.entry_state
+
+    def flaky_state(path: Any) -> Any:
+        if unknown["on"] and "\\vault\\" in os.fspath(path):
+            return "unknown"
+        return real_state(path)
+
+    def remove_then_go_unknown(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
+        try:
+            _REAL_REMOVE_AFTER_COPY(src, dst, long_src, is_dir=is_dir)
+        except SourceStillPresentError:
+            unknown["on"] = True
+            raise
+
+    monkeypatch.setattr(executor_module, "entry_state", flaky_state)
+    monkeypatch.setattr(executor_module, "_remove_source_after_copy", remove_then_go_unknown)
+    with _held_open(top / "held.bin"):
+        report = _apply(
+            tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)]
+        )
+    unknown["on"] = False
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    entries = read_manifest_entries(tmp_path / "manifest.jsonl")
+    assert [e.phase for e in entries] == ["intent", "needs_review"], "never `aborted`"
+    assert entries[-1].vault_path == item.vault_path
+    assert {**_vault_hashes(item, tmp_path), **_hashes(top)} == before
+    kept = kept_vault_copies(tmp_path / "manifest.jsonl")
+    assert len(kept) == 1 and kept[0].vault_path == item.vault_path
+
+    assert _run_recover(tmp_path) == 1
+    assert "KEPT_VAULT_COPY" in capsys.readouterr().out
+
+
+# --- the "a copy was made" fact comes from `_atomic_move`, never from inference
+
+
+def test_untagged_failure_never_discards_even_when_byte_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    before = _make_tree(top)
+    monkeypatch.setattr(
+        executor_module,
+        "_atomic_move",
+        _copy_then_raise(SourceStillPresentError("not tagged: no positive copy fact")),
+    )
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert _vault_hashes(item, tmp_path) == before and _hashes(top) == before
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+
+
+def _copy_then_raise(
+    exc: BaseException,
+    *,
+    only: list[str] | None = None,
+    after: Any = None,
+) -> Any:
+    """A `_atomic_move` stand-in: a real copy (all of the item, or just `only` for a copy that
+    failed midway) into the vault, an optional change to the source, then `exc`."""
+
+    def move(src: Path, dst: Path, *, is_dir: bool, **_k: object) -> None:
+        os.makedirs(os.path.dirname(_x(dst)), exist_ok=True)  # noqa: PTH103, PTH120
+        if not is_dir:
+            shutil.copy2(_x(src), _x(dst))
+        elif only is None:
+            shutil.copytree(_x(src), _x(dst))
+        else:
+            for name in only:
+                os.makedirs(os.path.dirname(_x(dst / name)), exist_ok=True)  # noqa: PTH103, PTH120
+                shutil.copy2(_x(src / name), _x(dst / name))
+        if after is not None:
+            after(src)
+        raise exc
+
+    return move
+
+
+def test_exact_mode_keeps_a_copy_when_the_source_gained_a_file_at_apply_batch_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kills "exact=False always": after a VERIFIED-whole copy the source holds a file the copy
+    lacks, so the pair is not the same tree and nothing is discarded."""
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    before = _make_tree(top)
+    monkeypatch.setattr(
+        executor_module,
+        "_atomic_move",
+        _copy_then_raise(
+            _tagged(SourceStillPresentError("removal failed")),
+            after=lambda src: _make_file(src / "gained.bin", 5),
+        ),
+    )
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert _vault_hashes(item, tmp_path) == before
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+
+
+def test_subset_mode_discards_a_partial_copy_of_a_whole_source_at_apply_batch_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kills "exact always": a copy that failed midway (cleanup incomplete) leaves SOME files; the
+    source is whole, every vault file is byte-identical to it, so the debris is removed."""
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    before = _make_tree(top)
+    monkeypatch.setattr(
+        executor_module,
+        "_atomic_move",
+        _copy_then_raise(
+            _tagged(OSError("disk full midway")), only=["a.bin", "sub/b.bin", "sub/deep/c.txt"]
+        ),
+    )
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is None
+    assert _vault_files(tmp_path) == [], "no orphan, not even an empty batch directory"
+    assert _hashes(top) == before
+    assert _manifest_phases(tmp_path) == ["intent", "aborted"]
+
+
+def test_subset_mode_still_keeps_a_partial_copy_whose_file_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    _make_tree(top)
+
+    def change_a(src: Path) -> None:
+        _recreate_same_size_other_bytes(src, ["a.bin"])
+
+    monkeypatch.setattr(
+        executor_module,
+        "_atomic_move",
+        _copy_then_raise(_tagged(OSError("midway")), only=["a.bin"], after=change_a),
+    )
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+
+
+# --- a source root that is a junction is never compared as if it were the tree --------------------
+
+
+def test_a_junction_as_the_source_root_is_never_redundant(tmp_path: Path) -> None:
+    real = _make_file(tmp_path / "real" / "a.bin", 10).parent
+    copy = _make_file(tmp_path / "copy" / "a.bin", 10).parent
+    assert fsverify.copy_is_redundant(real, copy)
+    link = tmp_path / "link"
+    _make_junction(link, real)
+
+    listing = fsverify.tree_listing(link)
+    assert listing is not None and listing["."][0] == "reparse", "not entered, not read through"
+    assert not fsverify.copy_is_redundant(link, copy)
+    assert not fsverify.copy_is_redundant(copy, link)
+
+
+def test_a_junction_source_root_keeps_the_vault_copy_at_apply_batch_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    real = tmp_path / "real"
+    before = _make_tree(real)
+    link = tmp_path / "src" / "link"
+    os.makedirs(_x(link.parent), exist_ok=True)  # noqa: PTH103
+    _make_junction(link, real)
+    monkeypatch.setattr(
+        executor_module,
+        "_atomic_move",
+        _copy_then_raise(_tagged(SourceStillPresentError("removal failed"))),
+    )
+    report = _apply(tmp_path, [_candidate(link, is_dir=True, size_bytes=9000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None, "kept: never judged redundant"
+    assert _vault_hashes(item, tmp_path) == before and _hashes(real) == before
+    assert _manifest_phases(tmp_path) == ["intent", "needs_review"]
+
+
+# --- a batch parent shared with an already-vaulted sibling
+
+
+def test_discarding_a_redundant_copy_never_touches_a_vaulted_sibling_in_the_same_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    sibling = _make_file(tmp_path / "src" / "sibling.bin", 3000)
+    with open(_x(sibling), "wb") as fh:  # noqa: PTH123
+        fh.write(bytes(range(256)) * 11 + bytes(184))
+    sibling_hash = hashlib.sha256(Path(_x(sibling)).read_bytes()).hexdigest()
+    held = _make_file(tmp_path / "src" / "held.bin", 4000)
+    with _held_open(held):
+        report = _apply(
+            tmp_path,
+            [_candidate(sibling, retention_days=30), _candidate(held, retention_days=30)],
+        )
+
+    sib_item, held_item = report.items
+    assert sib_item.succeeded is True and sib_item.vault_path is not None
+    assert held_item.succeeded is False and held_item.vault_path is None
+    assert hashlib.sha256(Path(_x(sib_item.vault_path)).read_bytes()).hexdigest() == sibling_hash
+    assert _vault_files(tmp_path) == sorted(
+        [os.path.dirname(_x(sib_item.vault_path)), _x(sib_item.vault_path)]  # noqa: PTH120
+    ), "only the sibling's copy and the shared batch directory remain"
+
+
+# --- content, not size
+
+
+def test_equal_sizes_with_different_content_is_not_redundant(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    copy = tmp_path / "copy"
+    for root in (src, copy):
+        _make_file(root / "a.bin", 10)
+        _make_file(root / "sub" / "b.bin", 20)
+    assert fsverify.copy_is_redundant(src, copy)
+    with open(_x(copy / "sub" / "b.bin"), "wb") as fh:  # noqa: PTH123
+        fh.write(b"x" * 19 + b"y")  # one byte differs, same size
+    assert not fsverify.copy_is_redundant(src, copy, exact=True)
+    assert not fsverify.copy_is_redundant(src, copy, exact=False)
+
+
+def test_a_difference_beyond_the_first_hash_chunk_is_found(tmp_path: Path) -> None:
+    big = 3 * 1024 * 1024 + 5
+    for root in ("src", "copy"):
+        _make_file(tmp_path / root / "big.bin", big)
+    assert fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy")
+    with open(_x(tmp_path / "copy" / "big.bin"), "r+b") as fh:  # noqa: PTH123
+        fh.seek(big - 1)
+        fh.write(b"y")
+    assert not fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy")
+
+
+def test_a_kind_mismatch_is_not_redundant(tmp_path: Path) -> None:
+    _make_file(tmp_path / "src" / "x", 10)
+    _make_file(tmp_path / "copy" / "x" / "inner.bin", 10)
+    assert not fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy", exact=False)
+
+
+def test_empty_directories_are_compared_by_structure(tmp_path: Path) -> None:
+    for root in ("src", "copy"):
+        _make_file(tmp_path / root / "a.bin", 10)
+        os.makedirs(_x(tmp_path / root / "empty"), exist_ok=True)  # noqa: PTH103
+    assert fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy")
+    os.rmdir(_x(tmp_path / "src" / "empty"))  # noqa: PTH106
+    assert not fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy", exact=False)
+
+
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+]
+_k32.CreateFileW.restype = wintypes.HANDLE
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_INVALID_HANDLE = wintypes.HANDLE(-1).value
+
+
+@contextmanager
+def _held_exclusively(path: Path) -> Iterator[None]:
+    """A real handle with share mode 0: nobody else can open the file, not even to read it."""
+    handle = _k32.CreateFileW(_x(path), 0x80000000, 0, None, 3, 0x80, None)
+    assert handle not in (None, _INVALID_HANDLE), ctypes.get_last_error()
+    try:
+        yield
+    finally:
+        _k32.CloseHandle(handle)
+
+
+def test_an_unreadable_file_on_either_side_means_not_redundant(tmp_path: Path) -> None:
+    for root in ("src", "copy"):
+        _make_file(tmp_path / root / "a.bin", 10)
+        _make_file(tmp_path / root / "b.bin", 20)
+    assert fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy")
+    with _held_exclusively(tmp_path / "src" / "b.bin"):
+        assert not fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy")
+    with _held_exclusively(tmp_path / "copy" / "a.bin"):
+        assert not fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy")
+    assert fsverify.copy_is_redundant(tmp_path / "src", tmp_path / "copy")
+
+
+# --- recovery: "matches" means content-identical
+
+
+def test_recovery_matches_requires_identical_content_not_equal_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    _make_tree(top)
+    holds: list[Any] = []
+    monkeypatch.setattr(
+        executor_module, "_atomic_move", _copy_then_hold(holds, raise_still_present=True)
+    )
+    with _hold_vault_copy_file(holds):
+        _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)])
+        manifest = tmp_path / "manifest.jsonl"
+        kept = kept_vault_copies(manifest)
+        assert len(kept) == 1 and kept[0].original_state == "matches"
+
+        # The held vault file is all that is left of the copy (the rest was removed as identical).
+        _recreate_same_size_other_bytes(top, ["held.bin"])  # same size, other bytes
+
+        kept = kept_vault_copies(manifest)
+        assert len(kept) == 1 and kept[0].original_state == "differs"
+
+
+# --- the positive "a copy was made" fact: where `_atomic_move` does and does not give it
+
+
+def test_atomic_move_tags_a_failed_copy_fallback_but_not_a_refused_rename(tmp_path: Path) -> None:
+    held = _make_file(tmp_path / "src" / "h.bin", 100)
+    with _held_open(held):
+        with pytest.raises(SourceStillPresentError) as copied:
+            _REAL_ATOMIC_MOVE(held, tmp_path / "vault" / "b1" / "h.bin", is_dir=False)
+        assert executor_module.vault_copy_was_made(copied.value)
+
+        with pytest.raises(OSError) as refused:
+            _REAL_ATOMIC_MOVE(
+                held, tmp_path / "vault" / "b2" / "h.bin", is_dir=False, allow_copy_fallback=False
+            )
+        assert not executor_module.vault_copy_was_made(refused.value)
+
+
+def test_atomic_move_does_not_tag_when_the_destination_already_existed(tmp_path: Path) -> None:
+    """If something was already at `dst`, what sits there afterwards is not provably OUR copy."""
+    held = _make_file(tmp_path / "src" / "h.bin", 100)
+    existing = _make_file(tmp_path / "vault" / "b1" / "h.bin", 100)
+    assert _present(existing)
+    with _held_open(held), pytest.raises(SourceStillPresentError) as copied:
+        _REAL_ATOMIC_MOVE(held, existing, is_dir=False)
+    assert not executor_module.vault_copy_was_made(copied.value)
+
+
+def test_vault_copy_was_made_is_false_for_an_untouched_exception() -> None:
+    assert not executor_module.vault_copy_was_made(SourceStillPresentError("x"))
+    assert not executor_module.vault_copy_was_made(OSError("x"))

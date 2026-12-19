@@ -23,6 +23,7 @@ from reclaim.fsverify import (
     STILL_PRESENT_REASON,
     copy_is_redundant,
     definitely_exists,
+    entry_state,
     still_present,
     still_present_message,
     to_extended,
@@ -204,6 +205,26 @@ class SourceStillPresentError(OSError):
     delete that silently did nothing). Both copies now exist. The destination is deliberately kept
     (never lost); `apply_batch` records the item as FAILED with `phase="needs_review"` instead of
     vaulted-and-cleaned (ADR-0047). Subclasses OSError so restore/purge handlers record it too."""
+
+
+_VAULT_COPY_MADE_ATTR = "reclaim_vault_copy_made"
+
+
+def mark_vault_copy_made(exc: BaseException) -> None:
+    """Tags `exc` with the one POSITIVE fact `apply_batch` requires before it may ever discard a
+    vault entry: the failed move was the copy-verify-delete fallback and its destination was
+    provably absent before the copy started, so whatever sits at the vault path is a COPY this
+    call made and the original is still the source's own. Never inferred from an exception type
+    or from "the vault entry exists": after a successful rename the vault entry IS the original
+    (ADR-0047 addendum, review findings 1 and 2)."""
+    # An exception that refuses attributes is simply left untagged: untagged means keep.
+    with contextlib.suppress(AttributeError, TypeError):
+        setattr(exc, _VAULT_COPY_MADE_ATTR, True)
+
+
+def vault_copy_was_made(exc: BaseException) -> bool:
+    """True only for an exception tagged by `mark_vault_copy_made`."""
+    return getattr(exc, _VAULT_COPY_MADE_ATTR, False) is True
 
 
 class RestoreIntegrityError(RuntimeError):
@@ -795,42 +816,57 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
     else:
         return
 
-    if is_dir:
-        pre_stats = _tree_stats(long_src)
-        try:
-            shutil.copytree(long_src, long_dst)
-        except Exception:
-            _cleanup_dst_and_empty_parent()
-            raise
-        post_stats = _tree_stats(long_dst)
-        if post_stats != pre_stats:
-            _cleanup_dst_and_empty_parent()
-            raise VaultIntegrityError(
-                f"copy parity mismatch moving {src} -> {dst}: source had "
-                f"{pre_stats[0]} files/{pre_stats[1]} bytes, destination has "
-                f"{post_stats[0]} files/{post_stats[1]} bytes"
-            )
-        # K2b: `long_src` is the caller's own top-level path (`candidate.path`/a manifest entry's
-        # `original_path`) -- exactly the shape that can itself be a reparse point (a directory
-        # junction candidate routed to `vault` rather than `direct_delete`, then hitting this
-        # cross-volume copy fallback). Plain `shutil.rmtree` would silently no-op on that case
-        # (see this module's K2b section comment above `rmtree_reparse_point_safe`).
-        _remove_source_after_copy(src, dst, long_src, is_dir=True)
-    else:
-        pre_size = os.path.getsize(long_src)  # noqa: PTH202
-        try:
-            shutil.copy2(long_src, long_dst)
-        except Exception:
-            _cleanup_dst_and_empty_parent()
-            raise
-        post_size = os.path.getsize(long_dst)  # noqa: PTH202
-        if post_size != pre_size:
-            _cleanup_dst_and_empty_parent()
-            raise VaultIntegrityError(
-                f"copy size mismatch moving {src} -> {dst}: source {pre_size} bytes, "
-                f"destination {post_size} bytes"
-            )
-        _remove_source_after_copy(src, dst, long_src, is_dir=False)
+    # ADR-0047 addendum: from here on `dst` is (or may be) a COPY made by this call, never the
+    # original (a successful rename returned above). Only when `dst` was provably absent before
+    # the copy can a failure below say so: the exception is tagged with `mark_vault_copy_made`,
+    # the one positive fact `apply_batch` accepts before it will ever discard a vault entry.
+    dst_absent_before_copy = entry_state(long_dst) == "absent"
+
+    def _copy_verify_remove() -> None:
+        if is_dir:
+            pre_stats = _tree_stats(long_src)
+            try:
+                shutil.copytree(long_src, long_dst)
+            except Exception:
+                _cleanup_dst_and_empty_parent()
+                raise
+            post_stats = _tree_stats(long_dst)
+            if post_stats != pre_stats:
+                _cleanup_dst_and_empty_parent()
+                raise VaultIntegrityError(
+                    f"copy parity mismatch moving {src} -> {dst}: source had "
+                    f"{pre_stats[0]} files/{pre_stats[1]} bytes, destination has "
+                    f"{post_stats[0]} files/{post_stats[1]} bytes"
+                )
+            # K2b: `long_src` is the caller's own top-level path (`candidate.path`/a manifest
+            # entry's `original_path`) -- exactly the shape that can itself be a reparse point (a
+            # directory junction candidate routed to `vault` rather than `direct_delete`, then
+            # hitting this cross-volume copy fallback). Plain `shutil.rmtree` would silently no-op
+            # on that case (see this module's K2b section comment above
+            # `rmtree_reparse_point_safe`).
+            _remove_source_after_copy(src, dst, long_src, is_dir=True)
+        else:
+            pre_size = os.path.getsize(long_src)  # noqa: PTH202
+            try:
+                shutil.copy2(long_src, long_dst)
+            except Exception:
+                _cleanup_dst_and_empty_parent()
+                raise
+            post_size = os.path.getsize(long_dst)  # noqa: PTH202
+            if post_size != pre_size:
+                _cleanup_dst_and_empty_parent()
+                raise VaultIntegrityError(
+                    f"copy size mismatch moving {src} -> {dst}: source {pre_size} bytes, "
+                    f"destination {post_size} bytes"
+                )
+            _remove_source_after_copy(src, dst, long_src, is_dir=False)
+
+    try:
+        _copy_verify_remove()
+    except Exception as exc:
+        if dst_absent_before_copy:
+            mark_vault_copy_made(exc)
+        raise
 
 
 def _inside_vault_root(vault_path: Path, vault_root: Path) -> bool:
@@ -867,23 +903,28 @@ def _discard_redundant_vault_copy(vault_path: Path, vault_root: Path) -> str | N
 
 
 def _settle_vault_residue(
-    source: Path, vault_path: Path, vault_root: Path, *, exact: bool
+    source: Path, vault_path: Path, vault_root: Path, *, copy_made: bool, exact: bool
 ) -> tuple[bool, str | None]:
     """After a FAILED vault move: decides what happens to whatever the move left at `vault_path`.
-    Returns `(keep, note)`.
+    Returns `(keep, note)`. Nothing is ever discarded unless `copy_made` is the positive fact
+    from `vault_copy_was_made` (the copy-verify-delete fallback ran into an absent destination):
+    after a rename, or when it is in any doubt, the vault entry may BE the original.
 
-    - nothing there (or nothing provably there) -> `(False, None)`;
-    - the source still holds everything the copy holds (`copy_is_redundant`, fresh listings,
-      fail closed) -> the copy is an orphan duplicate and is removed -> `(False, None)`; if it
-      cannot be removed it is kept and `note` says the copy is redundant and must be deleted by
-      hand, so `reclaim recover` lists it instead of leaving silent debris;
-    - anything else (the source lost files, unreadable entries, a reparse point) -> the copy may
-      be the only copy of some bytes: keep it -> `(True, None)`.
+    - provably absent -> `(False, None)` (nothing to keep);
+    - present or UNKNOWN (an `lstat` error) and not a known copy -> `(True, None)`: kept, recorded
+      `needs_review` with its `vault_path`; an unknown state is never read as "nothing there";
+    - a known copy whose every file is byte-identical to the file at the same path in the source
+      (`copy_is_redundant`, fresh listings, SHA-256, fail closed) -> an orphan duplicate: removed
+      -> `(False, None)`; if it cannot be removed it is kept and `note` says the copy is
+      redundant and must be deleted by hand, so `reclaim recover` lists it, not silent debris;
+    - a known copy that is anything else (the source lost or changed files, unreadable entries, a
+      reparse point) -> it may be the only copy of some bytes: kept -> `(True, None)`.
     """
-    if not definitely_exists(to_extended(vault_path)):
-        # Absent, or unreadable: an entry that cannot even be lstat'ed is not claimed as a kept
-        # copy (ADR-0047, same polarity as `kept_vault_copies`); nothing is deleted either way.
+    state = entry_state(to_extended(vault_path))
+    if state == "absent":
         return False, None
+    if state != "present" or not copy_made:
+        return True, None
     if not copy_is_redundant(source, vault_path, exact=exact):
         return True, None
     problem = _discard_redundant_vault_copy(vault_path, vault_root)
@@ -2215,14 +2256,10 @@ def apply_batch(
                 # nothing for `reclaim.recovery` to reconcile about this item.
                 # ADR-0047: a copy-based vault move whose SOURCE could not be removed leaves both
                 # copies; the vault copy is kept and the item is flagged `needs_review`.
-                # `SourceStillPresentError` is raised only after the copy was verified, so the
-                # copy exists by construction; no re-stat is needed (and an unreadable vault
-                # entry must not be read as "exists" -- see `definitely_exists`).
-                # Vault-no-orphan fix (ADR-0047 addendum): whatever the failed move left at the
-                # vault path is settled from FRESH listings, not from the exception type. A copy
-                # that only duplicates a still-complete source is removed (a plain failure); a
-                # copy that may hold the only bytes of a file the source lost is kept; a
-                # redundant copy that cannot be removed is kept and says so.
+                # Vault-no-orphan fix (ADR-0047 addendum): only a copy `_atomic_move` POSITIVELY
+                # reports it made (`vault_copy_was_made`) can ever be discarded, and only when
+                # every file in it is byte-identical to the source's. Anything else (a rename, an
+                # unknown, a changed or lost source file) is kept and recorded `needs_review`.
                 failure_text = str(exc)
                 keep_vault_copy = False
                 if item_method == "vault" and vault_path is not None:
@@ -2230,6 +2267,7 @@ def apply_batch(
                         candidate.path,
                         vault_path,
                         resolved_vault_dir,
+                        copy_made=vault_copy_was_made(exc),
                         exact=isinstance(exc, SourceStillPresentError),
                     )
                     if residue_note is not None:
@@ -2282,12 +2320,18 @@ def apply_batch(
                 # close out the intent as aborted, never leave it dangling for `reclaim.recovery`.
                 # ADR-0047: a vault move that left the source in place while the vault copy exists
                 # keeps that copy and is flagged `needs_review` (both copies exist).
-                # Settled like the failure path above (a redundant copy is removed, an unreadable
-                # vault entry counts as present, never as absent).
+                # `_atomic_move` RETURNED here: after a rename the vault entry IS the original, and
+                # a copy path that returned is not proven a copy either. Nothing is ever discarded
+                # on this path (`copy_made=False`): the entry is kept and `needs_review`, an
+                # unreadable one included.
                 keep_vault_copy = False
                 if item_method == "vault" and vault_path is not None:
                     keep_vault_copy, residue_note = _settle_vault_residue(
-                        candidate.path, vault_path, resolved_vault_dir, exact=True
+                        candidate.path,
+                        vault_path,
+                        resolved_vault_dir,
+                        copy_made=False,
+                        exact=True,
                     )
                     if residue_note is not None:
                         postcondition_error = f"{postcondition_error}; {residue_note}"

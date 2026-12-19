@@ -320,13 +320,13 @@ def test_vault_move_that_did_nothing_is_failed_not_vaulted(
     assert list(fold_latest_manifest_entries(tmp_path / "manifest.jsonl")) == []
 
 
-def test_vault_copy_removed_when_source_still_complete_after_move(
+def test_vault_copy_kept_and_flagged_when_source_still_present_after_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A copy that landed in the vault next to a source that is still there and COMPLETE (a move
-    that copied but could not delete): the item FAILS, the redundant vault copy is REMOVED (no
-    orphan), and the manifest says `aborted` with no vault_path -- never a `done` entry that
-    claims it was moved (ADR-0047 addendum; this used to keep the copy as `needs_review`)."""
+    """A move that RETURNED while the source is still there (postcondition path): the item
+    FAILS, the vault entry is KEPT (after a rename it would BE the original, and a return proves
+    no copy was made), and the manifest says `needs_review` -- never a `done` entry that claims
+    it was moved (ADR-0047 addendum: this path never discards, same as before it)."""
     target = _make_file(tmp_path / "src" / "both ", 100)
 
     def copy_only(src: Path, dst: Path, **_k: object) -> None:
@@ -341,10 +341,11 @@ def test_vault_copy_removed_when_source_still_complete_after_move(
     item = report.items[0]
     assert item.succeeded is False and report.bytes_moved == 0 and report.bytes_freed == 0
     assert item.error is not None and item.error.startswith("still_present_after_delete")
-    assert item.vault_path is None and _vault_files(tmp_path) == []
+    assert item.vault_path is not None and _present(item.vault_path), "vault copy must be kept"
     assert _present(target)
     entries = read_manifest_entries(tmp_path / "manifest.jsonl")
-    assert [e.phase for e in entries] == ["intent", "aborted"]
+    assert [e.phase for e in entries] == ["intent", "needs_review"]
+    assert entries[-1].vault_path == item.vault_path
     assert list(fold_latest_manifest_entries(tmp_path / "manifest.jsonl")) == []
 
 
@@ -1083,9 +1084,13 @@ def test_postcondition_unreadable_vault_copy_does_not_count_as_existing(
     assert message is not None and "neither at its original location" in message
 
 
-def test_unreadable_vault_copy_is_not_claimed_kept_after_a_leaving_move(
+def test_unreadable_vault_copy_is_recorded_needs_review_not_aborted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """ADR-0047 addendum (review finding 3): an UNKNOWN state of the vault entry (an lstat error)
+    may hide the only copy of a removed file, so it is recorded `needs_review` with its
+    vault_path, never `aborted`. It is still not LISTED while unreadable: `kept_vault_copies`
+    re-checks existence (see test_recover_does_not_list_a_kept_copy_that_is_gone_or_unreadable)."""
     target = _make_file(tmp_path / "src" / "both ", 100)
 
     def copy_only(src: Path, dst: Path, **_k: object) -> None:
@@ -1098,9 +1103,11 @@ def test_unreadable_vault_copy_is_not_claimed_kept_after_a_leaving_move(
 
     report = _apply(tmp_path, [_candidate(target, retention_days=30)])
 
-    assert report.items[0].succeeded is False and report.items[0].vault_path is None
-    phases = [e.phase for e in read_manifest_entries(tmp_path / "manifest.jsonl")]
-    assert phases == ["intent", "aborted"], "unknowable vault copy must not be flagged as kept"
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    entries = read_manifest_entries(tmp_path / "manifest.jsonl")
+    assert [e.phase for e in entries] == ["intent", "needs_review"]
+    assert entries[-1].vault_path == item.vault_path
 
 
 def test_copy_fallback_unreadable_source_after_noop_delete_is_still_present(

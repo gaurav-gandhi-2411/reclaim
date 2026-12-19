@@ -57,11 +57,13 @@ _ALLOWED_HOMES_EXECUTOR = {
     "unlink_clear_readonly",
     "rmtree_reparse_point_safe",
     "apply_batch",
-    # ADR-0047 addendum: removes the empty `<batch>` parent left by a discarded redundant vault
-    # copy with a bare `os.rmdir` (which refuses a non-empty directory, so a sibling item's copy
-    # is never touched); the copy itself goes through the two wrappers above.
-    "_discard_redundant_vault_copy",
 }
+# ADR-0047 addendum, per (function, primitive) and NOT a whole-function allowance: the discard of a
+# redundant vault copy may call exactly `os.rmdir` (the empty `<batch>` parent; it refuses a
+# non-empty directory, so a sibling item's vault copy is never touched). The copy itself goes
+# through the two wrappers above. `shutil.rmtree`/`os.unlink`/`os.rename`/`send2trash` there is a
+# violation, which is what stops `os.rmdir(parent)` turning into `shutil.rmtree(parent)`.
+_ALLOWED_PRIMITIVES_EXECUTOR = {"_discard_redundant_vault_copy": {"os.rmdir"}}
 _ALLOWED_HOMES_PURGE = {"purge_expired"}
 
 # Wrapper functions (defined in executor.py) purge.py imports and calls INSTEAD of ever calling a
@@ -130,14 +132,27 @@ def _primitive_call_homes(source: str, names: set[str]) -> dict[str, list[str]]:
     return homes
 
 
-def _mutation_primitive_violations(source: str, allowed_homes: set[str]) -> dict[str, list[str]]:
+def _mutation_primitive_violations(
+    source: str,
+    allowed_homes: set[str],
+    allowed_primitives: dict[str, set[str]] | None = None,
+) -> dict[str, list[str]]:
     """Section 1's core check: every mutation-primitive call whose home function is NOT in
-    `allowed_homes`, keyed by primitive name. Empty dict == full confinement."""
+    `allowed_homes` (all primitives allowed there) and is not an explicitly allowed
+    (function, primitive) pair in `allowed_primitives`, keyed by primitive name. Empty dict ==
+    full confinement."""
+    per_function = allowed_primitives or {}
     homes = _primitive_call_homes(source, _FORBIDDEN_MUTATION_PRIMITIVES)
     return {
         primitive: bad
         for primitive, found_in in homes.items()
-        if (bad := [fn for fn in found_in if fn not in allowed_homes])
+        if (
+            bad := [
+                fn
+                for fn in found_in
+                if fn not in allowed_homes and primitive not in per_function.get(fn, set())
+            ]
+        )
     }
 
 
@@ -262,7 +277,9 @@ def test_executor_mutation_primitives_confined_to_allowed_homes() -> None:
     entry of its own in `_ALLOWED_HOMES_EXECUTOR` -- proven by this same scan finding no
     restore_batch-homed primitive call (if one ever appeared there, this test would catch it)."""
     source = _EXECUTOR_PATH.read_text(encoding="utf-8")
-    violations = _mutation_primitive_violations(source, _ALLOWED_HOMES_EXECUTOR)
+    violations = _mutation_primitive_violations(
+        source, _ALLOWED_HOMES_EXECUTOR, _ALLOWED_PRIMITIVES_EXECUTOR
+    )
     assert violations == {}, (
         f"executor.py has mutation-primitive call(s) outside the allowed homes "
         f"{sorted(_ALLOWED_HOMES_EXECUTOR)}: {violations}"
@@ -357,12 +374,52 @@ def test_call_graph_gate_has_teeth_against_a_rogue_mutation_call_in_an_unrelated
     scratch.write_text(rogue_source, encoding="utf-8")
 
     violations = _mutation_primitive_violations(
-        scratch.read_text(encoding="utf-8"), _ALLOWED_HOMES_EXECUTOR
+        scratch.read_text(encoding="utf-8"),
+        _ALLOWED_HOMES_EXECUTOR,
+        _ALLOWED_PRIMITIVES_EXECUTOR,
     )
     assert "_rogue_unrelated_helper" in violations.get("shutil.rmtree", []), (
         "the call-graph gate failed to flag a rogue shutil.rmtree call planted in an unrelated "
         "function -- it has no teeth"
     )
+
+
+@pytest.mark.parametrize(
+    ("needle", "replacement", "primitive"),
+    [
+        # Mutant M3 of the data-safety review: the empty-parent `os.rmdir` becomes a recursive
+        # delete that would wipe sibling items' vault copies.
+        ("os.rmdir(to_extended(parent))", "shutil.rmtree(to_extended(parent))", "shutil.rmtree"),
+        ("os.rmdir(to_extended(parent))", "os.unlink(to_extended(parent))", "os.unlink"),
+        ("os.rmdir(to_extended(parent))", "os.rename(to_extended(parent), '/x')", "os.rename"),
+    ],
+)
+def test_gate_catches_a_widened_primitive_in_the_discard_function(
+    tmp_path: Path, needle: str, replacement: str, primitive: str
+) -> None:
+    """The allowance for `_discard_redundant_vault_copy` is per primitive (`os.rmdir` only): the
+    GATE ITSELF, not a behavioural test, must flag any other primitive planted there. Built on a
+    COPY of the real source under `tmp_path`; the tracked executor.py is never touched."""
+    real_source = _EXECUTOR_PATH.read_text(encoding="utf-8")
+    assert real_source.count(needle) == 1, "the mutation site moved; update this test"
+    mutant = tmp_path / "executor_scratch_widened_discard.py"
+    mutant.write_text(real_source.replace(needle, replacement), encoding="utf-8")
+
+    violations = _mutation_primitive_violations(
+        mutant.read_text(encoding="utf-8"),
+        _ALLOWED_HOMES_EXECUTOR,
+        _ALLOWED_PRIMITIVES_EXECUTOR,
+    )
+    assert "_discard_redundant_vault_copy" in violations.get(primitive, []), violations
+
+
+def test_gate_allows_exactly_os_rmdir_in_the_discard_function() -> None:
+    """The positive side of the per-primitive allowance: the real `os.rmdir` is found there, and
+    nothing else is."""
+    source = _EXECUTOR_PATH.read_text(encoding="utf-8")
+    homes = _primitive_call_homes(source, _FORBIDDEN_MUTATION_PRIMITIVES)
+    in_discard = {p for p, found in homes.items() if "_discard_redundant_vault_copy" in found}
+    assert in_discard == {"os.rmdir"}
 
 
 _BROKEN_ORDER_SCRATCH_SOURCE = """

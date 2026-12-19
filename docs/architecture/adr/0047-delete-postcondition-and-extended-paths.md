@@ -117,31 +117,68 @@ or scheduled purge was counted as purged and freed without checking the vault co
 14. **Addendum: a failed vault move leaves no orphan copy (supersedes the keep-always rule of
     point 8).** Point 8 kept the vault copy whenever the source was still on disk. A data-safety
     review (scenarios e4 and f5: a held file stops the late source removal) showed that when the
-    source is in fact still COMPLETE the kept copy is only an orphan duplicate in the vault. After
-    any failed vault move, `apply_batch` now settles whatever sits at the item's own vault path
-    (`_settle_vault_residue`) from two fresh listings (`fsverify.copy_is_redundant`: same relative
-    paths, kinds and sizes; `lstat` only, a reparse point on either side is never followed and
-    means "not redundant"):
-    - source complete -> the vault copy is removed (extended paths, read-only clearing, nothing
-      outside the item's own vault destination) and the item is a plain failure: `aborted`, no
-      `vault_path`, nothing moved;
-    - source partly removed, or anything unreadable or different -> the copy is kept and the item
-      stays `needs_review` (the copy may hold the only bytes of the removed files); fail closed
-      toward keeping data. A copy that itself failed midway (cleanup of a partial copy failed) is
-      checked as a subset of the source instead of for equality;
-    - the redundant copy cannot be removed (a held file inside it) -> `needs_review` with the kept
-      `vault_path` and a reason that says the copy is redundant and must be deleted by hand, so
-      `reclaim recover` lists it: no silent debris.
-    The same settling runs on the postcondition path (`_atomic_move` returned but the source is
-    still there). A vault entry that cannot be `lstat`'ed at all is still not claimed as a kept
-    copy (point 7); nothing is deleted in that case either.
-    `reclaim recover` / `GET /api/recovery/status` now state, per kept copy and from a fresh check,
-    `original_state`: `matches` (the original is still there and holds everything the vault copy
-    holds: two copies, compare and delete one), or `missing` / `differs` / `unknown` (the vault copy may be the ONLY
-    copy: never delete it blindly). Exit code 1 is kept for every kept copy, and is correct: each
-    needs a person, and `recover` never deletes anything. With this change a copy that only
-    duplicates a complete original no longer appears at all, so exit 1 now fires only for
-    genuine needs-a-person states. The restore path is unchanged (it never discards a destination).
+    source is in fact still COMPLETE and byte-identical the kept copy is only an orphan duplicate
+    in the vault. The first version of this addendum removed such copies on a size comparison and
+    on every failure path, and a second hostile review found it could lose data. The rules now
+    are:
+    - **Only a copy that is KNOWN to be a copy may ever be discarded.** `_atomic_move` tags the
+      exception of its copy-verify-delete fallback (`mark_vault_copy_made`) when, and only when,
+      the destination was provably absent before the copy started. `apply_batch` reads that tag
+      (`vault_copy_was_made`); it is never inferred from the exception type, from the vault entry
+      existing, or from the source still being there. After a successful `os.rename` the vault
+      entry IS the original, so the postcondition path (`_atomic_move` returned) never discards
+      anything: it keeps the entry and records `needs_review`, exactly as before this addendum.
+      An exception without the tag (a refused rename, a pre-existing destination, a stand-in)
+      never discards either.
+    - **Redundant means byte-identical, decided by content.** `fsverify.copy_is_redundant`: both
+      listings are fresh and complete (`lstat` only), no reparse point on either side (the source
+      root included), the same kind for every entry, every vault regular file has a file at the
+      same relative path in the source with the same SHA-256 (streamed; sizes are only a fast
+      reject), directories compared by structure. Any stat or read error, mismatch or doubt means
+      "not redundant". A copy verified whole before the failed removal (`SourceStillPresentError`)
+      is compared exactly (the source may hold no entry the copy lacks); a copy that itself failed
+      midway is compared as a subset.
+    - **Unknown keeps.** If the vault entry cannot be `lstat`'ed (an error other than not-found)
+      it may hold the only copy of a removed file: it is kept and the manifest says
+      `needs_review` with its `vault_path`, never `aborted`. `kept_vault_copies` still re-checks
+      existence when listing, so it lists the entry once it is readable.
+    - **Only then is the copy removed**, and the item is a plain failure (`aborted`, no
+      `vault_path`). The removal stays inside the item's own vault destination, never follows a
+      reparse point, and removes the batch parent only with a bare `os.rmdir`, which refuses a
+      directory that still holds a sibling item's copy. The call-graph gate allows exactly that
+      one primitive for `_discard_redundant_vault_copy` (a per (function, primitive) allowance,
+      every other function unchanged); `shutil.rmtree`, `os.unlink`, `os.rename` there fail the
+      gate itself.
+    - A redundant copy that cannot be removed (a held file inside it) is kept as `needs_review`
+      with a reason that says so, so `reclaim recover` lists it: no silent debris.
+    `reclaim recover` / `GET /api/recovery/status` state, per kept copy and from a fresh check,
+    `original_state`: `matches` (the original is still there and every vault file is
+    content-identical to its counterpart: two copies, compare and delete one), or `missing` /
+    `differs` / `unknown` (the vault copy may be the ONLY copy: never delete it blindly). The
+    check hashes the files of each kept copy when listed. Exit code 1 is kept for every kept
+    copy and is correct: each needs a person, and `recover` never deletes anything. The restore
+    path is unchanged (it never discards a destination).
+
+    Review findings of the second hostile review, all reproduced by executed probes against the
+    first version (the base passed each probe), and fixed as above:
+    1. Data loss on the postcondition path: after a real same-volume rename an app recreated the
+       source with the same names and sizes; the size-only check called the vault entry (the
+       original) redundant and deleted it. Fixed: that path never discards, and redundancy is by
+       content. Tests: `test_p1_*`, `test_a_rename_that_returns_with_the_source_back_*`.
+    2. Data loss on the copy path: the source removal deleted `a.bin`, an app recreated it at the
+       same size with other bytes, and the vault copy (the only copy of the original `a.bin`)
+       was discarded. Fixed by the content check. Tests: `test_p2_*`.
+    3. Lost record: a transient unknown of the vault entry returned "not kept", so the manifest
+       said `aborted` and the only copy was never listed. Fixed: unknown keeps and records
+       `needs_review`. Test: `test_p8_*`, `test_unreadable_vault_copy_is_recorded_*`.
+    4. Gate widening: allowing `_discard_redundant_vault_copy` as a whole function would have let
+       `os.rmdir(parent)` become `shutil.rmtree(parent)` unnoticed, wiping sibling items' vault
+       copies. Fixed: per (function, primitive) allowance with its own self-tests, plus a
+       behavioural sibling test. Tests: `test_gate_catches_a_widened_primitive_*`,
+       `test_discarding_a_redundant_copy_never_touches_a_vaulted_sibling_*`.
+    5. Surviving mutants: a junction as the source root (`tree_listing` root reparse check) and
+       exact versus subset at `apply_batch` level had no test. Both now have one
+       (`test_a_junction_source_root_*`, `test_exact_mode_*`, `test_subset_mode_*`).
 
 ## Consequences
 
