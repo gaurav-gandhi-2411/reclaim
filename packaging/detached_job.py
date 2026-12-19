@@ -23,7 +23,9 @@ The job keeps its own watchdog instead:
   output.log must contain). rc 0 with every check met is `done`; rc 0 otherwise is `suspect`.
 - failure evidence: any end other than `done` copies the job's files, every --evidence path
   (files or trees, links never followed, 256 MB cap) and a 200-line tail of each log into a fresh
-  FAILED_ROOT\\NAME\\ (never overwritten, never deleted by this script), then shows a toast. An
+  FAILED_ROOT\\NAME\\ (never overwritten, never deleted by this script), then shows a toast, but
+  only for a job of a kind in TOAST_KINDS (build, install; a spec with no kind is a build). A
+  failed verify/soak job is kept the same way and MANIFEST says `toast: skipped (kind=...)`. An
   abort copies the evidence before its cleanup runs, and skips the cleanup (leaving the partial
   output in place) unless every evidence path was kept in full. Declare a build's own logs as
   --evidence: build 15's Nuitka logs lived in a scratch clone that was deleted, so its cause
@@ -96,7 +98,13 @@ ABORT_RAM_MIN_GB = 0.5  # below this the abort would fire only after the machine
 # 8 GB is its floor. A soak runs the app (under 1 GB resident in every soak so far) and nothing
 # else, so it may start at 3 GB (GG decision, 31 Oct 2026); waiting for 8 GB on a machine other
 # sessions keep at 4-5 GB free made a soak give up after 3 hours. A spec without a kind is a build.
-START_RAM_FLOOR_GB = {"build": 8.0, "soak": 3.0}
+START_RAM_FLOOR_GB = {"build": 8.0, "install": 8.0, "verify": 8.0, "soak": 3.0}
+# Only a failed job of these kinds shows a desktop toast: the owner acts on a build or an install.
+# A verify, test or soak failure is still kept in failed\ (and MANIFEST says the toast was skipped)
+# but does not interrupt him. A spec with no or an unknown kind is a build, so it toasts: the
+# default errs toward telling the owner.
+TOAST_KINDS = ("build", "install")
+DEFAULT_KIND = "build"
 MAX_PERIOD_S = 60  # longest gap between two watchdog samples
 MTIME_SLACK_S = 2.0  # filesystem timestamp granularity; the before/after snapshot is the real test
 # What Git Bash makes of a POSIX-looking argument: /c -> C:/, /tmp/x -> C:/Users/.../Temp/x,
@@ -454,7 +462,7 @@ def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str
     for f in spec.get("evidence", []):
         if Path(f).is_absolute():
             errs.extend(evidence_path_problems(Path(f), jobs_root))
-    kind = spec.get("kind", "build")
+    kind = spec.get("kind", DEFAULT_KIND)
     if not isinstance(kind, str) or kind not in START_RAM_FLOOR_GB:  # a list/dict is unhashable
         errs.append(f"kind must be one of {sorted(START_RAM_FLOOR_GB)}, got {kind!r}")
     elif spec["start_ram_gb"] < START_RAM_FLOOR_GB[kind]:
@@ -763,6 +771,12 @@ def _attempt(notes: list[str], what: str, fn: Any, *args: Any) -> Any:
         return None
 
 
+def _job_kind(spec: object) -> str:
+    """The spec's declared kind; a missing, non-string or unknown one is a build (it toasts)."""
+    kind = spec.get("kind", DEFAULT_KIND) if isinstance(spec, dict) else DEFAULT_KIND
+    return kind if isinstance(kind, str) and kind in START_RAM_FLOOR_GB else DEFAULT_KIND
+
+
 def keep_failure(
     job_dir: Path,
     spec: object,
@@ -796,8 +810,12 @@ def keep_failure(
     where = str(dest) if dest is not None else str(job_dir)
     short = f" ({reason[:160]})" if reason else ""
     body = f"{job_dir.name}: {state}{short}. Logs: {where}"
-    toast = _attempt(notes, "toast", notify, "Reclaim background job failed", body)
-    notes.append(f"toast: {toast if toast is not None else 'not sent'}")
+    kind = _job_kind(spec)
+    if kind in TOAST_KINDS:
+        toast = _attempt(notes, "toast", notify, "Reclaim background job failed", body)
+        notes.append(f"toast: {toast if toast is not None else 'not sent'}")
+    else:
+        notes.append(f"toast: skipped (kind={kind})")
     if dest is not None:
         text = (
             f"job {job_dir.name} ended {state}: {reason or '-'}\n"
@@ -1107,8 +1125,12 @@ class Runner:
                 dest, notes = keep_failure(
                     self.dir, self.spec, state, reason, self.kept, self.evidence_notes
                 )
-                bad = [n for n in notes if not n.startswith(("kept ", "toast: ok"))]
+                fine = ("kept ", "toast: ok", "toast: skipped")
+                bad = [n for n in notes if not n.startswith(fine)]
                 self.log(f"failure kept in {dest}; {len(notes)} notes; problems: {bad or 'none'}")
+                skipped = [n for n in notes if n.startswith("toast: skipped")]
+                if skipped:  # the record shows the choice, not a silent absence
+                    self.log(f"{skipped[0]}; the failure is in {dest}")
             except Exception as e:  # keep_failure never raises; the end state is recorded anyway
                 self.log(f"WARNING: failure not kept: {type(e).__name__}: {e}")
         return 0 if state == "done" else 1
@@ -1537,7 +1559,12 @@ def main(argv: list[str] | None = None) -> int:
     la = sub.add_parser("launch")
     la.add_argument("--name", required=True)
     la.add_argument("--cwd", default=str(Path.cwd()))
-    la.add_argument("--kind", choices=sorted(START_RAM_FLOOR_GB), default="build")
+    la.add_argument(
+        "--kind",
+        choices=sorted(START_RAM_FLOOR_GB),
+        default=DEFAULT_KIND,
+        help="build/install toast on failure; verify (tests, mutation runs) and soak do not",
+    )
     la.add_argument("--start-ram-gb", type=float, default=8.0)
     la.add_argument("--abort-ram-gb", type=float, default=2.0)
     la.add_argument("--disk", action="append", default=None, help="DRIVE=GB, repeatable")

@@ -43,6 +43,17 @@ it with `--kind soak --start-ram-gb 3` (GG decision, 31 Oct 2026). The kind is r
 `spec.json`, an unknown kind is refused, and a spec without one is a build, so nothing else can
 start below 8 GB.
 
+**Kinds and who gets a toast.** `--kind` is `build` (the default), `install`, `verify` or `soak`.
+`build`, `install` and `verify` share the 8 GB floor; `soak` has 3 GB. A failed job of ANY kind
+keeps its `failed\` folder and MANIFEST, but the desktop toast ("Reclaim background job
+failed") is shown only for `TOAST_KINDS = ("build", "install")`, the jobs the owner acts on. For
+any other kind, MANIFEST says `toast: skipped (kind=verify)` and `runner.log` says the same.
+**Launch every full test run, mutation run, measurement job and other verify with
+`--kind verify`** (and a soak with `--kind soak`); a launch that leaves the kind off is a build
+and will toast on failure. That default is deliberate: a missing or unknown kind in an old spec
+fails toward telling the owner. A soak is a test, so it does not toast either. A `cancelled` job
+never toasts, whatever its kind.
+
 **Abort.** The command runs in a Windows Job Object with kill-on-close, so the whole tree ends
 together (`taskkill /T` is the fallback). Only once the child is confirmed gone, the entries
 in each `--cleanup` dir are deleted:
@@ -96,7 +107,7 @@ the checks say. Why: build 12's first try ran `cmd.exe C:/ ...` (see below), and
 `/c` opened a prompt, read end-of-input and exited 0, so the job reported `done` having built
 nothing. Only reading `output.log` caught it.
 
-## Failure evidence: a job that does not end `done` keeps its logs and toasts
+## Failure evidence: a job that does not end `done` keeps its logs and (build/install) toasts
 
 Build 15 (3 Nov 2026) ended `failed` (rc 1) in the Nuitka stage. The job's own `output.log`
 stopped at `[5/6] Running Nuitka`, because the build writes Nuitka's output to
@@ -123,8 +134,9 @@ finish, or a later `status`/`forget` on a recorded job, makes no second dir and 
 4. It writes `tail-200.txt`, the last 200 lines of `output.log` (the command's stdout and
    stderr, interleaved) and of every evidence file; for an evidence file the abort's cleanup
    already deleted, the tail is taken from the kept copy.
-5. It shows a Windows toast: "Reclaim background job failed", with the job name, state, reason
-   and the folder.
+5. For a `build` or `install` job (and a spec with no kind) it shows a Windows toast: "Reclaim
+   background job failed", with the job name, state, reason and the folder. Other kinds show
+   none and record `toast: skipped (kind=...)`.
 6. It writes `MANIFEST.txt` with every note, including the evidence-copy notes (an abort also
    writes those alone to `evidence-notes.txt`) and the toast's result. An evidence copy that
    did not keep everything ends with an `INCOMPLETE` note.

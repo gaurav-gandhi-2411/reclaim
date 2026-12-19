@@ -373,7 +373,7 @@ def test_only_a_declared_soak_may_start_below_8_gb(tmp_path: Path) -> None:
     assert any("3 GB soak floor" in e for e in dj.validate_spec(low, jobs, tmp_path))
 
 
-@pytest.mark.parametrize("kind", ["Soak", "verify", "", None, 3, ["soak"], {"soak": 1}])
+@pytest.mark.parametrize("kind", ["Soak", "Verify", "test", "", None, 3, ["soak"], {"soak": 1}])
 def test_an_unknown_kind_is_refused_not_treated_as_a_build(tmp_path: Path, kind: object) -> None:
     errs = dj.validate_spec(_spec(tmp_path, kind=kind), tmp_path / "jobs", tmp_path)
     assert any("kind must be one of" in e for e in errs), errs
@@ -1373,6 +1373,79 @@ def test_every_non_done_end_keeps_and_toasts(
     assert _status(tmp_path)["state"] == state
     assert (_kept(tmp_path) / "runner.log").is_file()
     assert len(TOASTS) == 1 and f"t: {state}" in TOASTS[0][1]
+
+
+_FAIL_CMD = [sys.executable, "-c", "raise SystemExit(1)"]
+
+
+def _failed_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **over: object) -> None:
+    _readings(monkeypatch, [9.0])
+    assert _runner(tmp_path, command=_FAIL_CMD, **over).run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "failed"
+
+
+@pytest.mark.parametrize("kind", ["verify", "soak"])
+def test_a_failed_quiet_kind_keeps_its_evidence_but_does_not_toast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _failed_job(tmp_path, monkeypatch, kind=kind)
+    kept = _kept(tmp_path)
+    for name in ("spec.json", "status.json", "runner.log", "output.log", "MANIFEST.txt"):
+        assert (kept / name).is_file(), name
+    assert TOASTS == []
+    assert f"toast: skipped (kind={kind})" in (kept / "MANIFEST.txt").read_text()
+    assert f"toast: skipped (kind={kind})" in _log(tmp_path)  # the job log shows the choice too
+
+
+@pytest.mark.parametrize("over", [{"kind": "build"}, {"kind": "install"}, {}])
+def test_a_failed_build_install_or_kindless_old_spec_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: dict[str, object]
+) -> None:
+    _failed_job(tmp_path, monkeypatch, **over)  # {} is an old spec with no kind: a build
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+    assert "toast: ok" in (_kept(tmp_path) / "MANIFEST.txt").read_text()
+
+
+def test_a_spec_with_an_unknown_kind_that_reaches_keep_failure_toasts() -> None:
+    assert dj.TOAST_KINDS == ("build", "install")
+    for spec in ({"kind": "bogus"}, {"kind": 3}, {"kind": None}, {}, "not a dict", None):
+        assert dj._job_kind(spec) == "build", spec
+
+
+@pytest.mark.parametrize("kind", ["build", "install", "verify", "soak"])
+def test_a_cancelled_job_of_any_kind_does_not_toast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _readings(monkeypatch, [9.0])
+    r = _runner(tmp_path, kind=kind)
+    (tmp_path / "jobs" / "t" / "cancel.request").write_text('{"reason": "x"}', encoding="utf-8")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "cancelled"
+    assert TOASTS == [] and not (tmp_path / "failed").exists()
+
+
+def test_install_and_verify_have_the_build_ram_floor(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+    for kind in ("install", "verify"):
+        assert dj.validate_spec(_spec(tmp_path, kind=kind), jobs, tmp_path) == []
+        low = _spec(tmp_path, kind=kind, start_ram_gb=3.0)
+        assert any(f"8 GB {kind} floor" in e for e in dj.validate_spec(low, jobs, tmp_path))
+
+
+def test_launch_accepts_the_new_kinds_and_rejects_a_bogus_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[dict[str, object]] = []
+    monkeypatch.setattr(dj, "validate_spec", lambda spec, *a: seen.append(spec) or ["stop"])
+    cmd = ["--", "cmd", "/c", "exit"]
+    for kind in ("verify", "install"):
+        dj.main(["launch", "--name", "x", "--kind", kind, *_OK, *cmd])
+    dj.main(["launch", "--name", "x", *_OK, *cmd])  # no --kind: still a build
+    assert [s["kind"] for s in seen] == ["verify", "install", "build"]
+    with pytest.raises(SystemExit) as e:
+        dj.main(["launch", "--name", "x", "--kind", "bogus", *_OK, *cmd])
+    assert e.value.code == 2 and "invalid choice" in capsys.readouterr().err
+    assert len(seen) == 3  # the bogus kind never reached validation
 
 
 # Like _SLOW_JOB, but the partial output holds files with content (an empty dir would let an
