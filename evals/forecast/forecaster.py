@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from evals.forecast.series import DAY_S, THRESHOLD_FRAC, Series
+from evals.forecast.series import DAY_S, THRESHOLD_FRAC, History
 
 MIN_HISTORY_DAYS = 7.0
 
@@ -32,10 +32,10 @@ Forecast = Unclear | Estimate
 class Forecaster(Protocol):
     name: str
 
-    def forecast(self, history: Series) -> Forecast: ...
+    def forecast(self, history: History) -> Forecast: ...
 
 
-def _days_to_threshold(history: Series, slope_per_day: float, frac: float) -> Forecast:
+def _days_to_threshold(history: History, slope_per_day: float, frac: float) -> Forecast:
     if slope_per_day <= 0:
         return Unclear("non-positive slope")
     gap = history.total[-1] * frac - history.used[-1]
@@ -51,9 +51,9 @@ class LinearTrend7d:
     def __init__(self, threshold_frac: float = THRESHOLD_FRAC) -> None:
         self.frac = threshold_frac
 
-    def forecast(self, history: Series) -> Forecast:
-        if history.span_days() < MIN_HISTORY_DAYS:
-            return Unclear("history shorter than 7 days")
+    def forecast(self, history: History) -> Forecast:
+        if history.continuous_days() < MIN_HISTORY_DAYS:
+            return Unclear("continuous history shorter than 7 days")
         cutoff = history.t[-1] - MIN_HISTORY_DAYS * DAY_S
         pts = [(t, u) for t, u in zip(history.t, history.used, strict=True) if t >= cutoff]
         n = len(pts)
@@ -69,17 +69,22 @@ class LinearTrend7d:
 
 
 class LastWeekDelta:
-    """Baseline (b): (used_now - used_7d_ago) / 7 per day, where used_7d_ago is the latest
-    sample at or before now - 7 days."""
+    """Baseline (b): (used_now - used_7d_ago) per day, where used_7d_ago is the latest sample at
+    or before now - 7 days, divided by the ACTUAL time between those two samples (not a fixed 7).
+
+    The continuity requirement (consecutive samples <= 12 h apart for >= 7 days) implies the
+    anchor sample is at most 7.5 d old and the window has no gap > 12 h, so the "anchor older
+    than 8 d / gap > 12 h => Unclear" rules are enforced by that one check."""
 
     name = "baseline_delta_7d"
 
     def __init__(self, threshold_frac: float = THRESHOLD_FRAC) -> None:
         self.frac = threshold_frac
 
-    def forecast(self, history: Series) -> Forecast:
-        if history.span_days() < MIN_HISTORY_DAYS:
-            return Unclear("history shorter than 7 days")
+    def forecast(self, history: History) -> Forecast:
+        if history.continuous_days() < MIN_HISTORY_DAYS:
+            return Unclear("continuous history shorter than 7 days")
         past = history.upto(history.t[-1] - MIN_HISTORY_DAYS * DAY_S)
-        slope = (history.used[-1] - past.used[-1]) / MIN_HISTORY_DAYS
+        elapsed_days = (history.t[-1] - past.t[-1]) / DAY_S
+        slope = (history.used[-1] - past.used[-1]) / elapsed_days
         return _days_to_threshold(history, slope, self.frac)
