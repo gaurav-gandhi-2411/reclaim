@@ -11,6 +11,41 @@ DAY_S = 86400.0
 THRESHOLD_FRAC = 0.90  # "C: reaches 90%": the parameter every function takes, never a literal
 
 
+MAX_GAP_S = 12 * 3600.0  # a longer hole between consecutive samples ends a continuous stretch
+
+
+@dataclass(frozen=True)
+class History:
+    """All a forecaster may see at an origin: samples with t <= origin and nothing else.
+
+    Deliberately NOT a Series: no generator `params` and no series `name` (both identify the
+    synthetic series and let a candidate read the answer). `key` is an opaque label chosen by the
+    backtest caller, only there so a stateful forecaster can tell histories apart."""
+
+    key: str
+    t: tuple[float, ...]
+    used: tuple[float, ...]
+    total: tuple[float, ...]
+
+    def __len__(self) -> int:
+        return len(self.t)
+
+    def upto(self, origin: float) -> History:
+        """The sub-history with t <= origin."""
+        n = bisect_right(self.t, origin)
+        return History(self.key, self.t[:n], self.used[:n], self.total[:n])
+
+    def continuous_days(self, max_gap_s: float = MAX_GAP_S) -> float:
+        """Length in days of the trailing stretch (ending at the last sample) whose consecutive
+        samples are all <= max_gap_s apart. A long calendar span with holes does not count."""
+        if not self.t:
+            return 0.0
+        start = len(self.t) - 1
+        while start > 0 and self.t[start] - self.t[start - 1] <= max_gap_s:
+            start -= 1
+        return (self.t[-1] - self.t[start]) / DAY_S
+
+
 @dataclass(frozen=True)
 class Series:
     """Time-ordered samples. `t` is epoch seconds, `used`/`total` are bytes."""
@@ -31,10 +66,11 @@ class Series:
     def __len__(self) -> int:
         return len(self.t)
 
-    def upto(self, origin: float) -> Series:
-        """The history visible at `origin`: samples with t <= origin only."""
+    def upto(self, origin: float, key: str = "series") -> History:
+        """The history visible at `origin`: samples with t <= origin only, stripped of the
+        series' name and params (see History)."""
         n = bisect_right(self.t, origin)
-        return Series(self.name, self.t[:n], self.used[:n], self.total[:n], self.kind, self.params)
+        return History(key, self.t[:n], self.used[:n], self.total[:n])
 
     def span_days(self) -> float:
         return (self.t[-1] - self.t[0]) / DAY_S if self.t else 0.0

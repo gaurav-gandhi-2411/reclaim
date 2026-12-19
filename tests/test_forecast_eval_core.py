@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 # Hand-computed toy cases for the forecast eval harness (series, baselines, backtest).
+import dataclasses
 import hashlib
 import sqlite3
 from pathlib import Path
@@ -9,7 +10,7 @@ import pytest
 
 from evals.forecast.backtest import backtest, first_crossing
 from evals.forecast.forecaster import Estimate, LastWeekDelta, LinearTrend7d, Unclear
-from evals.forecast.series import DAY_S, Series, load_real_series
+from evals.forecast.series import DAY_S, History, Series, load_real_series
 
 GB = 1e9
 
@@ -24,24 +25,101 @@ def daily(name: str, used_gb: list[float], total_gb: float = 1000.0) -> Series:
     )
 
 
+def at(name: str, days: list[float], used_gb: list[float], total_gb: float = 1000.0) -> Series:
+    return Series(
+        name,
+        tuple(d * DAY_S for d in days),
+        tuple(u * GB for u in used_gb),
+        (total_gb * GB,) * len(days),
+    )
+
+
+def ramp(name: str, start_gb: float, rate_gb_day: float, days: float, step: float = 0.5) -> Series:
+    """Samples every `step` days (default 12 h, the longest gap still counted as continuous)."""
+    ds = [step * i for i in range(int(days / step) + 1)]
+    return at(name, ds, [start_gb + rate_gb_day * d for d in ds])
+
+
+def hist(s: Series) -> History:
+    """Everything a forecaster sees at the series' last sample."""
+    return s.upto(s.t[-1])
+
+
 def test_linear_baseline_extrapolates_constant_growth() -> None:
-    s = daily("g", [600 + 10 * d for d in range(10)])  # 690 GB now, 10 GB/day, gap 210 GB
+    s = hist(ramp("g", 600, 10, 9))  # 690 GB now, 10 GB/day, gap 210 GB
     assert LinearTrend7d().forecast(s) == Estimate(pytest.approx(21.0))
     assert LastWeekDelta().forecast(s) == Estimate(pytest.approx(21.0))
 
 
 def test_baselines_differ_when_the_last_week_is_a_step() -> None:
-    s = daily("step", [100] * 8 + [170])  # delta: 70/7 = 10/day; OLS over d1..8: 245/42 /day
-    assert LastWeekDelta().forecast(s).point_days == pytest.approx(730 / 10)  # type: ignore[union-attr]
-    assert LinearTrend7d().forecast(s).point_days == pytest.approx(730 / (245 / 42))  # type: ignore[union-attr]
+    # 100 GB until day 8, 170 GB at day 8.5. Delta: (170-100)/7 = 10 GB/d -> 730/10 days.
+    # OLS over days 1.5..8.5 (15 pts, mean day 5, sxx 70, sxy 245): 3.5 GB/d -> 730/3.5 days.
+    days = [0.5 * i for i in range(18)]
+    s = hist(at("step", days, [100.0] * 17 + [170.0]))
+    assert LastWeekDelta().forecast(s).point_days == pytest.approx(73.0)  # type: ignore[union-attr]
+    assert LinearTrend7d().forecast(s).point_days == pytest.approx(730 / 3.5)  # type: ignore[union-attr]
 
 
-@pytest.mark.parametrize(
-    "used", [[600 + 10 * d for d in range(5)], [700] * 10, [800 - d for d in range(10)]]
-)
-def test_baselines_are_unclear_on_short_flat_or_falling_history(used: list[float]) -> None:
+@pytest.mark.parametrize("rate,days", [(10, 4), (0, 10), (-1, 10)])
+def test_baselines_are_unclear_on_short_flat_or_falling_history(rate: float, days: float) -> None:
     for f in (LinearTrend7d(), LastWeekDelta()):
-        assert isinstance(f.forecast(daily("x", used)), Unclear)
+        assert isinstance(f.forecast(hist(ramp("x", 700, rate, days))), Unclear)
+
+
+def test_delta_divides_by_the_actual_elapsed_time_not_a_fixed_7() -> None:
+    # Samples every 12 h to day 7.0, then one at day 7.25: the latest sample at/before now-7d
+    # (day 0.25) is day 0.0, so the two samples are 7.25 d apart, not 7.
+    days = [0.5 * i for i in range(15)] + [7.25]
+    s = at("e", days, [100.0 + 10 * d for d in days])  # exactly 10 GB/day
+    assert LastWeekDelta().forecast(hist(s)) == Estimate(pytest.approx((900 - 172.5) / 10))
+
+
+def test_delta_on_a_39_day_hole_is_unclear_not_a_slope_divided_by_7() -> None:
+    # The reviewer's case: 1 day of samples, a 39-day hole, then 1 day. Calendar span is 41 d,
+    # only 1 d is continuous; the old code divided the hole-spanning delta by 7.
+    s = at("gap", [0.0, 1.0, 40.0, 40.5, 41.0], [500.0, 500.0, 700.0, 700.0, 701.0])
+    assert s.span_days() == 41.0 and hist(s).continuous_days() == 1.0
+    for f in (LinearTrend7d(), LastWeekDelta()):
+        assert f.forecast(hist(s)) == Unclear("continuous history shorter than 7 days")
+
+
+def test_min_history_means_continuous_history_for_both_baselines() -> None:
+    # 10 calendar days of samples but a 2.5-day hole: the continuous tail is 2 d -> Unclear.
+    days = [0.5 * i for i in range(11)] + [7.5 + 0.5 * i for i in range(6)]
+    holey = at("h", days, [500.0 + 5 * d for d in days])
+    assert holey.span_days() == 10.0 and hist(holey).continuous_days() == 2.5
+    # A 12 h gap is still continuous (boundary): exactly 8 d of 12-hourly samples.
+    full = ramp("c", 500, 5, 8)
+    assert hist(full).continuous_days() == 8.0
+    # ...but one second over 12 h breaks it.
+    shifted = [0.5 * i + (1 / DAY_S if i >= 5 else 0.0) for i in range(17)]  # one 12 h + 1 s gap
+    broke = at("b", shifted, [500.0 + 5 * d for d in shifted])
+    assert hist(broke).continuous_days() == pytest.approx(5.5)
+    for f in (LinearTrend7d(), LastWeekDelta()):
+        assert isinstance(f.forecast(hist(full)), Estimate)
+        assert isinstance(f.forecast(hist(holey)), Unclear)
+        assert isinstance(f.forecast(hist(broke)), Unclear)
+
+
+def test_history_carries_only_t_used_total_and_an_opaque_key() -> None:
+    # S1: a candidate must not be able to read the generator's params or the series name.
+    assert {f.name for f in dataclasses.fields(History)} == {"key", "t", "used", "total"}
+    seen: list[History] = []
+
+    class Spy:
+        name = "spy"
+
+        def forecast(self, history: History) -> Unclear:
+            seen.append(history)
+            return Unclear("spy")
+
+    s = Series("secret_name", (0.0, DAY_S * 9), (1.0, 2.0), (3.0, 3.0), params={"rate_gb_day": 9})
+    backtest(s, Spy(), history_key="h0")
+    assert seen and all(h.key == "h0" for h in seen)
+    for h in seen:
+        assert not hasattr(h, "params") and not hasattr(h, "name")
+        assert "secret_name" not in repr(h) and "rate_gb_day" not in repr(h)
+    assert not hasattr(s.upto(DAY_S), "params")
 
 
 def test_upto_keeps_only_samples_at_or_before_origin() -> None:
@@ -56,7 +134,7 @@ def test_backtest_origins_truth_and_no_leakage() -> None:
     class Spy:
         name = "spy"
 
-        def forecast(self, history: Series) -> Unclear:
+        def forecast(self, history: History) -> Unclear:
             seen.append(history.t[-1])
             return Unclear("spy")
 
@@ -79,6 +157,14 @@ def test_backtest_censors_when_no_crossing_and_at_the_horizon() -> None:
 def test_backtest_skips_origins_already_over_threshold() -> None:
     s = daily("full", [950] * 12)
     assert backtest(s, LinearTrend7d()) == []
+
+
+def test_origins_stop_at_the_first_crossing_even_if_the_disk_dips_and_refills() -> None:
+    # Crosses 900 GB at day 10, is cleaned to 500 GB, then crosses again at day 25.
+    used = [700 + 20 * d for d in range(13)] + [500 + 20 * d for d in range(13)]
+    res = backtest(daily("redip", used), LinearTrend7d())
+    assert [r.origin_t / DAY_S for r in res] == [7, 8, 9]  # none at or after day 10
+    assert [r.truth_days for r in res] == [3.0, 2.0, 1.0]  # never the 2nd crossing
 
 
 def test_first_crossing_is_strictly_after_the_origin() -> None:
