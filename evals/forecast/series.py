@@ -23,6 +23,7 @@ class History:
     backtest caller, only there so a stateful forecaster can tell histories apart."""
 
     key: str
+    as_of: float  # the origin: the moment the forecast is asked for (>= every t)
     t: tuple[float, ...]
     used: tuple[float, ...]
     total: tuple[float, ...]
@@ -31,9 +32,16 @@ class History:
         return len(self.t)
 
     def upto(self, origin: float) -> History:
-        """The sub-history with t <= origin."""
+        """The sub-history with t <= origin (and as_of = origin)."""
         n = bisect_right(self.t, origin)
-        return History(self.key, self.t[:n], self.used[:n], self.total[:n])
+        return History(self.key, origin, self.t[:n], self.used[:n], self.total[:n])
+
+    def is_stale(self, max_gap_s: float = MAX_GAP_S) -> bool:
+        """True when there is no sample or the newest one is more than max_gap_s before `as_of`.
+        A forecast anchored on such a sample answers a question about a disk state that is a day,
+        or a month, old (a 29-day hole in the data once gave 25-day-old anchors full marks), so
+        every forecaster, baselines and candidates alike, must return Unclear when this holds."""
+        return not self.t or self.as_of - self.t[-1] > max_gap_s
 
     def continuous_days(self, max_gap_s: float = MAX_GAP_S) -> float:
         """Length in days of the trailing stretch (ending at the last sample) whose consecutive
@@ -70,7 +78,7 @@ class Series:
         """The history visible at `origin`: samples with t <= origin only, stripped of the
         series' name and params (see History)."""
         n = bisect_right(self.t, origin)
-        return History(key, self.t[:n], self.used[:n], self.total[:n])
+        return History(key, origin, self.t[:n], self.used[:n], self.total[:n])
 
     def span_days(self) -> float:
         return (self.t[-1] - self.t[0]) / DAY_S if self.t else 0.0
