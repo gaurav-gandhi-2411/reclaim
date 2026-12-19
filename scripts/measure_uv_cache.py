@@ -36,8 +36,10 @@ def _stat(path: str) -> os.stat_result:
 
 def measure(cache: str, out_dir: Path, home: str) -> dict[str, Any]:
     """Run the measurement, write OUT_DIR/result.json, return the result dict."""
-    hx.require_not_excluded(cache)
-    hx.require_not_excluded(home)
+    # Every path argument is validated (string, 8.3, link ancestors) before anything is created.
+    cache = hx.require_safe_root(cache)
+    home = hx.require_safe_root(home)
+    out_dir = Path(hx.require_safe_root(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     counters: hx.Counters = defaultdict(int)

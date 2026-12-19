@@ -19,6 +19,7 @@ from __future__ import annotations
 # to be named e.g. `fr-en-notes`. A false positive only means a tool skips a directory; a false
 # negative is a hard-rule breach.
 import os
+import re
 import stat
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
@@ -28,6 +29,7 @@ EXCLUDED_PREFIXES: tuple[str, ...] = ("fr-en-", "intent-router", "shipdoc-extrac
 
 _DEFAULT_SKIP_NAMES = frozenset({".git", "node_modules", "__pycache__"})
 _VENV_MARKER = "pyvenv.cfg"
+_SHORT_NAME = re.compile(r"~\d+(?:\.[^.]*)?$")  # `X~1` and `X~1.EXT`; `X.~1` ends in `~1` too
 
 
 class ExcludedPathError(ValueError):
@@ -49,10 +51,68 @@ def is_excluded(path: str | os.PathLike[str]) -> bool:
     return False
 
 
+def has_short_name_component(path: str | os.PathLike[str]) -> bool:
+    """True if any component looks like an 8.3 short name (`INTENT~1`, `PROJ~2.D`, `X.~1`).
+
+    Pure string logic. A short name hides the long name the exclusion prefixes are matched on, and
+    expanding it (GetLongPathName) would touch the target, so such paths are refused outright.
+    """
+    text = os.fspath(path).replace("/", "\\")
+    return any(_SHORT_NAME.search(part) for part in text.split("\\"))
+
+
 def require_not_excluded(path: str | os.PathLike[str]) -> None:
-    """Raise ExcludedPathError if `path` is excluded; call before any filesystem access."""
-    if is_excluded(path):
-        raise ExcludedPathError(f"refusing hard-excluded path: {os.fspath(path)}")
+    """Raise ExcludedPathError if `path` is excluded; call before any filesystem access.
+
+    Pure string work: the path is made absolute (`os.path.abspath`, so `.`, `..\\..`, `C:name`
+    and `C:` resolve against the current directory, which may be inside a project) and both
+    forms are checked. Any `~N` (8.3 short name) component is refused: pass the long name.
+    """
+    raw = os.fspath(path)
+    absolute = os.path.abspath(raw)  # noqa: PTH100 -- Path.resolve() touches the filesystem
+    for form in (raw, absolute):
+        if is_excluded(form):
+            raise ExcludedPathError(f"refusing hard-excluded path: {raw} (resolves to {absolute})")
+        if has_short_name_component(form):
+            raise ExcludedPathError(
+                f"refusing path with an 8.3 short-name component (~N): {raw}; "
+                "pass the long name, it cannot be expanded without touching the target"
+            )
+
+
+def _ancestor_chain(absolute: str) -> list[str]:
+    """Every ancestor of `absolute` from the drive root down, ending with `absolute` itself."""
+    drive, rest = os.path.splitdrive(absolute)
+    parts = [p for p in rest.replace("/", "\\").split("\\") if p]
+    chain = [drive + "\\"]
+    for part in parts:
+        chain.append(chain[-1].rstrip("\\") + "\\" + part)
+    return chain
+
+
+def require_safe_root(path: str | os.PathLike[str]) -> str:
+    """Validate a root / output path before use; return its absolute form.
+
+    1. `require_not_excluded` (pure string: abspath, exclusion, `~N`).
+    2. `lstat` each ancestor from the drive down (non-excluded strings by step 1, so statting them
+       is allowed) and the path itself; refuse if any is a reparse point (junction/symlink), since
+       an innocent name can point into a project. A component that does not exist ends the walk
+       (an output dir that is still to be created). Any other lstat error refuses (fail closed).
+    """
+    require_not_excluded(path)
+    absolute = os.path.abspath(os.fspath(path))  # noqa: PTH100 -- pure string work
+    for p in _ancestor_chain(absolute):
+        try:
+            st = os.lstat(p)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        except OSError as exc:
+            raise ExcludedPathError(f"cannot verify {p} is not a link ({exc}); refusing") from exc
+        if st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ExcludedPathError(
+                f"refusing {absolute}: {p} is a junction/symlink (its target is not checked)"
+            )
+    return absolute
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,10 +132,17 @@ Counters = defaultdict[str, int]
 def guarded_listdir(directory: str, counters: Counters | None = None) -> list[Entry]:
     """List `directory`; excluded entries are dropped by path BEFORE any method is called on them.
 
-    Raises ExcludedPathError if `directory` itself is excluded (before scandir). Reparse points are
-    reported in counters and not returned (never followed).
+    Raises ExcludedPathError if `directory` is excluded or is/sits under a reparse point (see
+    `require_safe_root`), before scandir. Reparse-point entries are reported in counters and not
+    returned (never followed).
     """
-    require_not_excluded(directory)
+    return _listdir(require_safe_root(directory), counters)
+
+
+def _listdir(directory: str, counters: Counters | None = None) -> list[Entry]:
+    """guarded_listdir for a directory already validated (walk roots; children by string)."""
+    if is_excluded(directory):
+        raise ExcludedPathError(f"refusing hard-excluded path: {directory}")
     cnt: Counters = counters if counters is not None else defaultdict(int)
     try:
         it = os.scandir(directory)
@@ -114,18 +181,26 @@ def guarded_walk(
     """Yield regular files (and directories when `include_dirs`) under `root`.
 
     Never follows reparse points, never enters or stats an excluded entry, and refuses an
-    excluded `root` outright (ExcludedPathError).
+    excluded `root`, or one that is/sits under a junction or symlink, outright (ExcludedPathError).
     """
-    require_not_excluded(root)
-    stack = [root]
+    stack = [require_safe_root(root)]
     while stack:
-        for entry in guarded_listdir(stack.pop(), counters):
+        for entry in _listdir(stack.pop(), counters):
             if entry.is_dir:
                 stack.append(entry.path)
                 if include_dirs:
                     yield entry
             elif entry.is_file:
                 yield entry
+
+
+def _norm(path: str) -> str:
+    return path.lower().replace("/", "\\").rstrip("\\")
+
+
+def _under(path: str, prefix: str) -> bool:
+    """Component-aware: path equals prefix or starts with prefix plus a separator."""
+    return path == prefix or path.startswith(prefix + "\\")
 
 
 def find_venvs(
@@ -139,17 +214,18 @@ def find_venvs(
     """Dirs holding pyvenv.cfg under `home` (depth <= max_depth), never entering excluded paths.
 
     `skip` is a list of path prefixes (e.g. the cache dir) that are not searched. A venv's own
-    subtree is not searched for nested venvs. Refuses an excluded `home`.
+    subtree is not searched for nested venvs. A prefix matches whole path components only (the dir
+    itself or a descendant, never a sibling sharing the leading characters). Refuses an excluded
+    or link-reached `home` (see `require_safe_root`).
     """
-    require_not_excluded(home)
-    skip_low = tuple(s.lower() for s in skip)
+    skip_low = tuple(_norm(s) for s in skip)
     found: list[str] = []
-    stack = [(home, 0)]
+    stack = [(require_safe_root(home), 0)]
     while stack:
         d, depth = stack.pop()
-        if is_excluded(d) or (skip_low and d.lower().startswith(skip_low)):
+        if is_excluded(d) or any(_under(_norm(d), s) for s in skip_low):
             continue
-        entries = guarded_listdir(d, counters)
+        entries = _listdir(d, counters)
         if any(e.name == _VENV_MARKER for e in entries):
             found.append(d)
             continue
