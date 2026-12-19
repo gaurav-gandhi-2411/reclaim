@@ -8,6 +8,11 @@ from __future__ import annotations
 # STRING alone, before any call that can touch the filesystem (scandir on the dir, stat/is_dir/
 # is_file/is_symlink/inode on an entry), and a walk refuses an excluded root outright.
 #
+# Roots and output paths are ALLOWLISTED, not blocklisted: after abspath the path must be exactly
+# `X:\...` on a drive whose QueryDosDeviceW mapping is a HarddiskVolume (or a checked `subst`).
+# Every other form (UNC, `\\?\NAME` DOS devices, GUID names, GLOBALROOT, `\\.\`) is refused, since
+# per-user DOS devices (DefineDosDeviceW, no admin) can alias any of them onto an excluded dir.
+#
 # Prefixes, not names: the projects' worktrees and siblings do not carry the full project name.
 # Real top-level dirs under ml-projects include `fr-en-transformer-staging`,
 # `fr-en-transformer-wt-v022`, 25 `fr-en-wt-*` worktrees (e.g. `fr-en-wt-eval`) and
@@ -32,7 +37,10 @@ _DEFAULT_SKIP_NAMES = frozenset({".git", "node_modules", "__pycache__"})
 _VENV_MARKER = "pyvenv.cfg"
 _SHORT_NAME = re.compile(r"~\d+(?:\.[^.]*)?[ .]*$")  # `X~1` and `X~1.EXT`; `X.~1` ends in `~1` too
 _DRIVE_SPEC = re.compile(r"[A-Za-z]:")
-_DRIVE_LETTER = re.compile(r"(?:\\\\[?.]\\)?([A-Za-z]):")
+_ROOT_FORM = re.compile(r"[A-Za-z]:\\")  # the ONLY accepted root form: `X:\` + components
+_DRIVE_RELATIVE = re.compile(r"[A-Za-z]:(?![\\/])")  # `C:x`, `C:`: depends on a per-drive cwd
+_BAD_COMPONENT_CHARS = re.compile(r'[<>"|?*:\x00-\x1f]')
+_DOS_DEVICE_STEM = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$)", re.I)
 _LOCAL_VOLUME = re.compile(r"\\Device\\HarddiskVolume\d+", re.IGNORECASE)
 _MAX_SUBST_DEPTH = 8  # a subst chain this long is a loop or an attack: refuse
 
@@ -106,6 +114,8 @@ def require_not_excluded(path: str | os.PathLike[str]) -> None:
     name) component is refused: pass the long name.
     """
     raw = os.fspath(path)
+    if "\0" in raw:  # abspath/lstat would raise a bare ValueError; refuse with our own error
+        raise ExcludedPathError(f"refusing path with an embedded NUL character: {raw!r}")
     absolute = os.path.abspath(raw)  # noqa: PTH100 -- Path.resolve() touches the filesystem
     for form in (raw, absolute):
         if is_excluded(form):
@@ -131,30 +141,42 @@ def _ancestor_chain(absolute: str) -> list[str]:
     return chain
 
 
-def _query_dos_device(letter: str) -> str | None:
-    """Kernel object-namespace target of drive `letter` (QueryDosDeviceW); None if unmapped.
+def _query_dos_device(letter: str) -> list[str] | None:
+    """Every string of the multi-sz DOS device mapping of drive `letter`; None if unmapped.
 
-    Queries the DOS device table only: it does not open or stat anything on the drive.
+    QueryDosDeviceW returns the active mapping FIRST and any definitions stacked underneath it
+    after. It queries the DOS device table only: it does not open or stat anything on the drive.
     """
-    buf = ctypes.create_unicode_buffer(1024)
-    if ctypes.windll.kernel32.QueryDosDeviceW(f"{letter}:", buf, 1024) == 0:
+    size = 32768
+    buf = ctypes.create_unicode_buffer(size)
+    n = ctypes.windll.kernel32.QueryDosDeviceW(f"{letter}:", buf, size)
+    if n == 0:
         return None
-    return buf.value  # first string of the multi-string result: the current mapping
+    return [s for s in buf[:n].split("\0") if s]
 
 
 def _check_drive(letter: str, depth: int) -> None:
     """Refuse a drive letter that is not a plain local volume or a safe `subst` of one.
 
-    `subst X: <dir>` maps a letter onto a directory with no admin rights, so `X:\\` can BE an
-    excluded project while its path string says nothing. The mapping target is string-checked
-    (and its ancestors link-checked) like any root. Network/redirector drives and anything else
-    are refused: their target cannot be judged from a string.
+    `subst X: <dir>` (or DefineDosDeviceW with a raw target) maps a letter onto a directory with no
+    admin rights, so `X:\\` can BE an excluded project while its path string says nothing. The
+    FIRST multi-sz string is the active mapping: a local volume, or a `\\??\\X:\\dir` subst whose
+    target is string-checked (and its ancestors link-checked) like any root. Every further string
+    (a definition stacked underneath) must itself be a plain local volume, else refuse: the
+    conservative choice. Network/redirector drives and anything else are refused.
     """
     if depth > _MAX_SUBST_DEPTH:
         raise ExcludedPathError(f"refusing drive {letter}: subst chain too deep")
-    target = _query_dos_device(letter)
-    if target is None:
+    targets = _query_dos_device(letter)
+    if not targets:
         raise ExcludedPathError(f"refusing drive {letter}: cannot resolve it (QueryDosDeviceW)")
+    for extra in targets[1:]:
+        if not _LOCAL_VOLUME.fullmatch(extra):
+            raise ExcludedPathError(
+                f"refusing drive {letter}: stacked mapping {extra!r} under {targets[0]!r} is not "
+                "a plain local volume"
+            )
+    target = targets[0]
     if _LOCAL_VOLUME.fullmatch(target):
         return
     if target.startswith("\\??\\") and _DRIVE_SPEC.match(target[4:]):
@@ -171,27 +193,85 @@ def _check_drive(letter: str, depth: int) -> None:
     )
 
 
-def require_safe_root(path: str | os.PathLike[str]) -> str:
-    """Validate a root / output path before use; return its absolute form.
+def _allowlisted_form(raw: str, absolute: str) -> str:
+    """Return `absolute` in the one accepted form `X:\\...`, or raise. Pure string work.
+
+    ALLOWLIST, not blocklist: three namespace bypasses in a row (`subst`, `\\\\?\\NAME` DOS
+    devices, GUID names) came from blocklisting shapes. A leading `\\\\?\\X:\\` is normalised to
+    `X:\\`; whatever is not a drive letter, a colon, a backslash and components is refused: UNC,
+    `\\\\?\\UNC\\`, `\\\\.\\`, GLOBALROOT, `Volume{...}`, DOS device names (CON, NUL,
+    PhysicalDrive, pipes), drive-relative `C:x` and forward-slash namespace forms.
+    """
+    if _DRIVE_RELATIVE.match(raw):
+        raise ExcludedPathError(
+            f"refusing drive-relative path {raw!r}: it depends on a per-drive current directory; "
+            "pass an absolute path of the form X:\\..."
+        )
+    text = absolute
+    if text.startswith("\\\\?\\") and _ROOT_FORM.match(text[4:]):
+        text = text[4:]
+    if not _ROOT_FORM.match(text):
+        raise ExcludedPathError(
+            f"refusing path {raw!r} (resolves to {absolute!r}): only X:\\... (or \\\\?\\X:\\...) "
+            "is accepted; UNC shares and device/namespace paths (\\\\.\\, GLOBALROOT, Volume{...}, "
+            "DOS device names) cannot be judged from a string"
+        )
+    for part in text[3:].split("\\"):
+        stem = part.split(".")[0].rstrip(" ")
+        if (
+            part in (".", "..")
+            or part.endswith((".", " "))
+            or _BAD_COMPONENT_CHARS.search(part)
+            or _DOS_DEVICE_STEM.fullmatch(stem)
+        ):
+            raise ExcludedPathError(
+                f"refusing path {raw!r}: component {part!r} is a dot segment, a DOS device name "
+                "or carries a character that is not valid in a file name"
+            )
+    return text
+
+
+class SafeRoot(str):
+    """A validated absolute root. `file_id` is (st_ino, st_dev) from the final lstat, if it exists.
+
+    Walks pass it as the root's `expected_id`, so an ancestor swapped after validation is caught
+    at the root's first scan (the root is then a different object).
+    """
+
+    file_id: tuple[int, int] | None
+
+    def __new__(cls, value: str, file_id: tuple[int, int] | None = None) -> SafeRoot:
+        obj = super().__new__(cls, value)
+        obj.file_id = file_id
+        return obj
+
+
+def require_safe_root(path: str | os.PathLike[str]) -> SafeRoot:
+    """Validate a root / output path before use; return its absolute form (a `SafeRoot` str).
 
     1. `require_not_excluded` (pure string: abspath, exclusion, `:` streams, `~N`).
-    2. The drive letter is resolved with QueryDosDeviceW (no access to the target): a `subst`
-       target is checked like a root itself (steps 1-3, recursively); network drives are refused.
-    3. `lstat` each ancestor from the drive down (non-excluded strings by step 1, so statting them
+    2. ALLOWLIST (pure string): after abspath the path must be exactly `X:\\...` (a leading
+       `\\\\?\\X:\\` is normalised); every other form is refused (see `_allowlisted_form`).
+    3. The drive letter is resolved with QueryDosDeviceW (no access to the target): every string of
+       the mapping must be a HarddiskVolume, except that the active (first) one may be a `subst`
+       target, which is checked like a root itself (steps 1-4, recursively); all else is refused.
+    4. `lstat` each ancestor from the drive down (non-excluded strings by step 1, so statting them
        is allowed) and the path itself; refuse if any is a reparse point (junction/symlink), since
        an innocent name can point into a project. A component that does not exist ends the walk
        (an output dir that is still to be created). Any other lstat error refuses (fail closed).
+       The path's own (st_ino, st_dev) is returned on the result as `file_id`.
     """
     return _require_safe(path, 0)
 
 
-def _require_safe(path: str | os.PathLike[str], depth: int) -> str:
+def _require_safe(path: str | os.PathLike[str], depth: int) -> SafeRoot:
     require_not_excluded(path)
-    absolute = os.path.abspath(os.fspath(path))  # noqa: PTH100 -- pure string work
-    m = _DRIVE_LETTER.match(absolute)
-    if m:
-        _check_drive(m.group(1), depth)
-    for p in _ancestor_chain(absolute):
+    raw = os.fspath(path)
+    absolute = _allowlisted_form(raw, os.path.abspath(raw))  # noqa: PTH100 -- pure string work
+    _check_drive(absolute[0], depth)
+    file_id: tuple[int, int] | None = None
+    chain = _ancestor_chain(absolute)
+    for p in chain:
         try:
             st = os.lstat(p)
         except (FileNotFoundError, NotADirectoryError):
@@ -202,7 +282,9 @@ def _require_safe(path: str | os.PathLike[str], depth: int) -> str:
             raise ExcludedPathError(
                 f"refusing {absolute}: {p} is a junction/symlink (its target is not checked)"
             )
-    return absolute
+        if p is chain[-1]:
+            file_id = (st.st_ino, st.st_dev)
+    return SafeRoot(absolute, file_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,7 +309,8 @@ def guarded_listdir(directory: str, counters: Counters | None = None) -> list[En
     `require_safe_root`), before scandir. Reparse-point entries are reported in counters and not
     returned (never followed).
     """
-    return _listdir(require_safe_root(directory), counters)
+    safe = require_safe_root(directory)
+    return _listdir(safe, counters, getattr(safe, "file_id", None))
 
 
 def _listdir(
@@ -309,7 +392,8 @@ def guarded_walk(
     Never follows reparse points, never enters or stats an excluded entry, and refuses an
     excluded `root`, or one that is/sits under a junction or symlink, outright (ExcludedPathError).
     """
-    stack: list[tuple[str, tuple[int, int] | None]] = [(require_safe_root(root), None)]
+    safe = require_safe_root(root)
+    stack: list[tuple[str, tuple[int, int] | None]] = [(safe, getattr(safe, "file_id", None))]
     while stack:
         directory, expected_id = stack.pop()
         for entry in _listdir(directory, counters, expected_id):
@@ -347,7 +431,10 @@ def find_venvs(
     """
     skip_low = tuple(_norm(s) for s in skip)
     found: list[str] = []
-    stack: list[tuple[str, int, tuple[int, int] | None]] = [(require_safe_root(home), 0, None)]
+    safe = require_safe_root(home)
+    stack: list[tuple[str, int, tuple[int, int] | None]] = [
+        (safe, 0, getattr(safe, "file_id", None))
+    ]
     while stack:
         d, depth, expected_id = stack.pop()
         if is_excluded(d) or any(_under(_norm(d), s) for s in skip_low):

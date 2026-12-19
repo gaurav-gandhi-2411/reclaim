@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -222,8 +223,11 @@ def _instrument_with(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Recorder]:
         kernel32, "GetFileAttributesW", wrap(kernel32.GetFileAttributesW, "GetFileAttributesW")
     )
     # A fresh ctypes.WinDLL('kernel32') loads its own function objects and is NOT covered.
-    for fn in ("FindFirstFileW", "CreateFileW"):
+    for fn in ("FindFirstFileW", "CreateFileW", "GetFileAttributesExW", "FindFirstFileExW"):
         monkeypatch.setattr(kernel32, fn, wrap(getattr(kernel32, fn), fn))
+    monkeypatch.setattr(nt, "lstat", wrap(nt.lstat, "nt_lstat"))
+    monkeypatch.setattr(nt, "scandir", wrap(nt.scandir, "nt_scandir"))
+    monkeypatch.setattr(os, "chdir", wrap(os.chdir, "chdir"))
     monkeypatch.setattr(io, "open", wrap(real["io_open"], "io_open"))
     monkeypatch.setattr(nt, "stat", wrap(real["nt_stat"], "nt_stat"))
     monkeypatch.setattr(os.path, "isfile", wrap(real["isfile"], "isfile"))
@@ -263,6 +267,7 @@ def _is_fake_excluded(path: str) -> bool:
 def test_instrumentation_records_each_wrapped_call(tmp_path: Path) -> None:
     """Each wrapper really records: removing one (e.g. os.listdir) must fail this test."""
     probe = _mk(tmp_path / "probe.txt", "x")
+    here = Path.cwd()
     calls = {
         "listdir": lambda: os.listdir(tmp_path),  # noqa: PTH208 -- the call under test
         "access": lambda: os.access(probe, os.R_OK),
@@ -277,6 +282,15 @@ def test_instrumentation_records_each_wrapped_call(tmp_path: Path) -> None:
         ),
         "CreateFileW": lambda: ctypes.windll.kernel32.CreateFileW(
             str(probe), 0, 7, None, 3, 0x02000000, None
+        ),
+        "nt_lstat": lambda: nt.lstat(probe),
+        "nt_scandir": lambda: list(nt.scandir(tmp_path)),
+        "chdir": lambda: (os.chdir(tmp_path), os.chdir(here)),
+        "GetFileAttributesExW": lambda: ctypes.windll.kernel32.GetFileAttributesExW(
+            str(probe), 0, ctypes.create_string_buffer(64)
+        ),
+        "FindFirstFileExW": lambda: ctypes.windll.kernel32.FindFirstFileExW(
+            str(probe), 0, ctypes.create_string_buffer(600), 0, None, 0
         ),
         "io_open": lambda: io.open(probe, "rb").close(),  # noqa: UP020
         "nt_stat": lambda: nt.stat(probe),
@@ -705,18 +719,20 @@ def test_subst_target_under_a_junction_gets_the_ancestor_checks(
 def test_non_local_drive_targets_are_refused(
     monkeypatch: pytest.MonkeyPatch, target: str | None, match: str
 ) -> None:
-    monkeypatch.setattr(hx, "_query_dos_device", lambda letter: target)
+    monkeypatch.setattr(
+        hx, "_query_dos_device", lambda letter: None if target is None else [target]
+    )
     with pytest.raises(hx.ExcludedPathError, match=match):
         hx.require_safe_root(r"Z:\anything\ok")
 
 
 def test_local_volume_target_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hx, "_query_dos_device", lambda letter: r"\Device\HarddiskVolume12")
+    monkeypatch.setattr(hx, "_query_dos_device", lambda letter: [r"\Device\HarddiskVolume12"])
     assert hx.require_safe_root(r"Z:\anything\ok") == r"Z:\anything\ok"
 
 
 def test_subst_chain_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hx, "_query_dos_device", lambda letter: r"\??\Z:\loop")
+    monkeypatch.setattr(hx, "_query_dos_device", lambda letter: [r"\??\Z:\loop"])
     with pytest.raises(hx.ExcludedPathError):
         hx.require_safe_root(r"Z:\x")
 
@@ -728,7 +744,7 @@ def test_query_dos_device_touches_no_target(tmp_path: Path, subst: Any) -> None:
     with _instrument() as rec:
         got = hx._query_dos_device(letter)
     assert got is not None
-    assert got.lower().startswith("\\??\\") and got.lower().endswith("plain-dir")
+    assert got[0].lower().startswith("\\??\\") and got[0].lower().endswith("plain-dir")
     assert rec.apis == []
 
 
@@ -798,7 +814,7 @@ def test_subst_target_under_a_junction_is_refused_by_the_ancestor_check(
     # What QueryDosDeviceW would report for `subst X: <link>\sub` (subst itself may resolve links).
     mapping = {"Z": "\\??\\" + str(link / "sub")}
     monkeypatch.setattr(
-        hx, "_query_dos_device", lambda letter: mapping.get(letter, r"\Device\HarddiskVolume1")
+        hx, "_query_dos_device", lambda letter: [mapping.get(letter, r"\Device\HarddiskVolume1")]
     )
     with pytest.raises(hx.ExcludedPathError, match="junction"):
         hx.require_safe_root(r"Z:\anything")
@@ -850,3 +866,383 @@ def test_ancestor_lstat_error_other_than_not_found_refuses(
 def test_ancestor_lstat_not_found_ends_the_walk_without_refusing(tmp_path: Path) -> None:
     missing = tmp_path / "not-yet" / "out"
     assert hx.require_safe_root(str(missing)) == str(missing)
+
+
+# ------------------------------------------------ round 3: allowlist for roots and output paths
+
+K32 = ctypes.windll.kernel32
+DDD_RAW_TARGET_PATH, DDD_REMOVE_DEFINITION, DDD_EXACT_MATCH_ON_REMOVE = 1, 2, 4
+
+
+def _qdd(name: str) -> list[str] | None:
+    """Raw QueryDosDeviceW(name) multi-sz as a list (None if undefined)."""
+    buf = ctypes.create_unicode_buffer(32768)
+    n = K32.QueryDosDeviceW(name, buf, 32768)
+    return [s for s in buf[:n].split("\0") if s] if n else None
+
+
+@pytest.fixture
+def dosdev() -> Iterator[Any]:
+    """Factory for per-user DOS device definitions (DefineDosDeviceW, no admin).
+
+    Each definition is removed in reverse order in the teardown (DDD_REMOVE_DEFINITION |
+    DDD_EXACT_MATCH_ON_REMOVE), which pops exactly that definition and no other, and the name is
+    then asserted gone. Callers pass unique fake names only.
+    """
+    made: list[tuple[str, str, int]] = []
+
+    def define(name: str, target: str, *, raw: bool = False) -> None:
+        flags = DDD_RAW_TARGET_PATH if raw else 0
+        if not K32.DefineDosDeviceW(flags, name, target):
+            pytest.skip(f"DefineDosDeviceW unavailable: error {ctypes.GetLastError()}")
+        made.append((name, target, flags))
+
+    yield define
+    for name, target, flags in reversed(made):
+        K32.DefineDosDeviceW(
+            flags | DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE, name, target
+        )
+    assert [n for n, _, _ in made if _qdd(n) is not None] == [], "a DOS device definition leaked"
+
+
+ALL_ROOT_APIS: list[Any] = [
+    hx.require_safe_root,
+    lambda r: list(hx.guarded_walk(r)),
+    hx.find_venvs,
+    hx.guarded_listdir,
+]
+
+
+def _fake_project(tmp_path: Path) -> Path:
+    proj = tmp_path / "fr-en-fake"
+    _mk(proj / ".venv" / "pyvenv.cfg", "home = x")
+    _mk(proj / "secret.txt", "s")
+    return proj
+
+
+def test_colonless_dos_device_names_mapped_onto_an_excluded_dir_are_refused(
+    tmp_path: Path, dosdev: Any
+) -> None:
+    proj = _fake_project(tmp_path)
+    uid = uuid.uuid4().hex
+    for name in (f"RCLMFAKE{uid[:8]}", f"Volume{{{uuid.uuid4()}}}"):
+        dosdev(name, str(proj))
+        # positive control: the device REALLY maps onto the project, so the refusal is not vacuous
+        assert _qdd(name) == ["\\??\\" + str(proj)]
+        assert os.path.exists(rf"\\?\{name}\secret.txt")  # noqa: PTH110
+        roots = [rf"\\?\{name}", rf"\\?\{name}" + "\\", rf"\\.\{name}" + "\\"]
+        roots += [rf"\\?\{name}\.venv", rf"\\?\GLOBALROOT\??\{name}"]
+        plain = tmp_path / "plain"
+        plain.mkdir(exist_ok=True)
+        with _instrument() as rec:
+            for root in roots:
+                for call in ALL_ROOT_APIS:
+                    with pytest.raises(hx.ExcludedPathError):
+                        call(root)
+                with pytest.raises(hx.ExcludedPathError):
+                    muc.measure(root, tmp_path / "o1", str(plain))
+                with pytest.raises(hx.ExcludedPathError):
+                    muc.measure(str(plain), tmp_path / "o2", root)
+                with pytest.raises(hx.ExcludedPathError):
+                    muc.measure(str(plain), Path(root) / "out", str(plain))
+                with pytest.raises(hx.ExcludedPathError):
+                    muc.main([str(plain), str(tmp_path / "o3"), "--home", root])
+        assert [p for p in rec.paths if name.lower() in p.lower()] == [], "the device was touched"
+        assert "scandir" not in rec.apis
+        assert not (proj / "out").exists()
+
+
+STRING_ONLY_REFUSALS = [
+    (r"\\server\share\x", "only X:"),
+    (r"\\localhost\C$\x", "only X:"),
+    (r"\\?\UNC\server\share\x", "only X:"),
+    (r"\\?\unc\server\share\x", "only X:"),
+    (r"\\.\C:\x", "only X:"),
+    (r"\\.\RCLMNOPE\x", "only X:"),
+    (r"\\?\RCLMNOPE\x", "only X:"),
+    (r"\\?\GLOBALROOT\Device\HarddiskVolume1\x", "only X:"),
+    (r"\\?\GLOBALROOT\??\RCLMNOPE\x", "only X:"),
+    (r"\\?\Volume{00000000-1111-2222-3333-444444444444}\x", "only X:"),
+    (r"\\.\PhysicalDrive0", "only X:"),
+    (r"\\.\pipe\x", "only X:"),
+    ("//?/UNC/server/share/x", "only X:"),
+    ("//./pipe/x", "only X:"),
+    ("CON", "only X:"),  # abspath turns a bare device name into \\.\CON
+    (r"C:\fx\NUL", "only X:"),  # ... and \\.\NUL
+    (r"C:\fx\nul.txt\x", "only X:|DOS device name"),
+    (r"C:\fx\COM1", "only X:|DOS device name"),
+    ("C:\\fx\\x\x00", "NUL"),
+    (r"C:\fx\what?", "not valid in a file name"),
+    ("C:x", "drive-relative"),
+    ("C:", "drive-relative"),
+    ("c:fx/x", "drive-relative"),
+    (r"\\?\C:x", "only X:"),
+]
+
+
+@pytest.mark.parametrize(("path", "match"), STRING_ONLY_REFUSALS)
+def test_allowlist_refuses_every_other_form_by_string_alone(path: str, match: str) -> None:
+    with _instrument() as rec:
+        for call in ALL_ROOT_APIS:
+            with pytest.raises(hx.ExcludedPathError, match=match):
+                call(path)
+    assert rec.apis == [], "a filesystem call was made to refuse a non-allowlisted form"
+
+
+def test_allowlist_helper_refuses_dot_segments_even_though_abspath_strips_them() -> None:
+    """abspath strips `..` and trailing dots even in verbatim paths; the allowlist must not rely."""
+    assert os.path.abspath(r"\\?\C:\fx\..\..\x") == r"\\?\C:\x"  # noqa: PTH100
+    for absolute in (r"C:\fx\..\x", r"C:\fx\.\x", "C:\\fx\\a.\\x", "C:\\fx\\a \\x", r"C:\fx\a|b"):
+        with pytest.raises(hx.ExcludedPathError, match="dot segment"):
+            hx._allowlisted_form(absolute, absolute)
+    assert hx._allowlisted_form(r"\\?\C:\fx\ok", r"\\?\C:\fx\ok") == r"C:\fx\ok"
+
+
+def test_extended_length_drive_form_is_accepted_when_plain_and_refused_when_excluded(
+    tmp_path: Path,
+) -> None:
+    _mk(tmp_path / "keep.txt", "kk")
+    ext = "\\\\?\\" + str(tmp_path)
+    assert hx.require_safe_root(ext) == str(tmp_path)  # normalised to X:\...
+    assert [e.name for e in hx.guarded_walk(ext)] == ["keep.txt"]
+    bad = "\\\\?\\" + str(tmp_path / "fr-en-fake" / "sub")
+    with _instrument() as rec:
+        for call in ALL_ROOT_APIS:
+            with pytest.raises(hx.ExcludedPathError, match="hard-excluded"):
+                call(bad)
+    assert rec.apis == []
+
+
+def test_extended_length_form_of_a_subst_drive_onto_an_excluded_dir_is_refused(
+    tmp_path: Path, subst: Any
+) -> None:
+    target = _fake_project(tmp_path)
+    letter = subst(target)
+    for root in ("\\\\?\\" + f"{letter}:\\", rf"\\?\{letter}:\.venv", rf"\\?\{letter}:\secret.txt"):
+        for call in ALL_ROOT_APIS:
+            with pytest.raises(hx.ExcludedPathError, match="subst target"):
+                call(root)
+
+
+def _volume_device(path: Path) -> str:
+    targets = _qdd(os.path.splitdrive(path)[0])
+    if not targets or not hx._LOCAL_VOLUME.fullmatch(targets[0]):
+        pytest.skip(f"{path} is not on a plain local volume: {targets}")
+    return targets[0]
+
+
+def test_raw_target_drive_onto_a_subdirectory_is_refused(tmp_path: Path, dosdev: Any) -> None:
+    """Q02: `\\Device\\HarddiskVolumeN\\<dir>` starts like a volume but is a directory."""
+    proj = _fake_project(tmp_path)
+    letter = _free_letter()
+    if letter is None:
+        pytest.skip("no free drive letter")
+    sub = os.path.splitdrive(proj)[1]
+    dosdev(f"{letter}:", _volume_device(proj) + sub, raw=True)
+    assert os.path.exists(f"{letter}:\\secret.txt")  # noqa: PTH110 -- control: it IS the project
+    for call in ALL_ROOT_APIS:
+        for root in (f"{letter}:\\", f"{letter}:\\.venv", rf"\\?\{letter}:\.venv"):
+            with pytest.raises(hx.ExcludedPathError, match="maps to"):
+                call(root)
+
+
+def test_stacked_excluded_definition_on_top_of_a_plain_drive_is_refused(
+    tmp_path: Path, dosdev: Any
+) -> None:
+    """Q06: the FIRST multi-sz string is the active mapping, an excluded one is pushed on top."""
+    proj = _fake_project(tmp_path)
+    letter = _free_letter()
+    if letter is None:
+        pytest.skip("no free drive letter")
+    dosdev(f"{letter}:", _volume_device(proj), raw=True)  # plain drive ...
+    dosdev(f"{letter}:", str(proj))  # ... with the excluded project pushed on top
+    targets = _qdd(f"{letter}:")
+    assert targets is not None
+    assert len(targets) == 2
+    assert targets[0] == "\\??\\" + str(proj)
+    assert hx._LOCAL_VOLUME.fullmatch(targets[-1])  # what a last-string reader would see
+    for call in ALL_ROOT_APIS:
+        with pytest.raises(hx.ExcludedPathError, match="subst target"):
+            call(f"{letter}:\\")
+
+
+def test_excluded_definition_hidden_under_a_plain_one_is_refused(
+    tmp_path: Path, dosdev: Any
+) -> None:
+    """Every further multi-sz string must be a HarddiskVolume too: refuse the conservative way."""
+    proj = _fake_project(tmp_path)
+    letter = _free_letter()
+    if letter is None:
+        pytest.skip("no free drive letter")
+    dosdev(f"{letter}:", str(proj))  # excluded first ...
+    dosdev(f"{letter}:", _volume_device(proj), raw=True)  # ... a plain volume pushed on top
+    targets = _qdd(f"{letter}:")
+    assert targets is not None
+    assert len(targets) == 2
+    assert hx._LOCAL_VOLUME.fullmatch(targets[0])
+    for call in ALL_ROOT_APIS:
+        with pytest.raises(hx.ExcludedPathError, match="stacked mapping"):
+            call(f"{letter}:\\")
+
+
+def test_query_dos_device_returns_every_string_of_the_multi_sz(tmp_path: Path, dosdev: Any) -> None:
+    letter = _free_letter()
+    if letter is None:
+        pytest.skip("no free drive letter")
+    dosdev(f"{letter}:", _volume_device(tmp_path), raw=True)
+    dosdev(f"{letter}:", str(tmp_path))
+    got = hx._query_dos_device(letter)
+    assert got is not None
+    assert got == [
+        "\\??\\" + str(tmp_path),
+        _volume_device(tmp_path),
+    ]
+
+
+def test_safe_root_reports_the_roots_file_id(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    st = os.lstat(real)
+    safe = hx.require_safe_root(str(real))
+    assert safe.file_id == (st.st_ino, st.st_dev)
+    assert safe.file_id[0] != 0
+    assert hx.require_safe_root(str(real / "not-yet")).file_id is None
+
+
+@pytest.mark.parametrize("api", ["walk", "venvs", "listdir"])
+def test_ancestor_swapped_after_validation_is_caught_at_the_roots_first_scan(
+    tmp_path: Path, junction: Any, monkeypatch: pytest.MonkeyPatch, api: str
+) -> None:
+    """M1: root R\\mid\\inner validated; R\\mid is then swapped for a junction onto a project that
+    also has an `inner`. The root itself lstat's as a plain directory, only its id differs."""
+    target = tmp_path / "fr-en-fake"
+    _mk(target / "inner" / "secret-inner.txt", "s")
+    _mk(target / "inner" / "pyvenv.cfg", "home = x")
+    base = tmp_path / "R"
+    _mk(base / "mid" / "inner" / "ok.txt", "o")
+    root = str(base / "mid" / "inner")
+    real_safe = hx.require_safe_root
+
+    def swap_after(path: str) -> Any:
+        out = real_safe(path)
+        (base / "mid").rename(base / "mid_old")
+        junction(base / "mid", target)
+        return out
+
+    monkeypatch.setattr(hx, "require_safe_root", swap_after)
+    counters: hx.Counters = defaultdict(int)
+    calls = {
+        "walk": lambda: list(hx.guarded_walk(root, counters=counters)),
+        "venvs": lambda: hx.find_venvs(root, counters=counters),
+        "listdir": lambda: hx.guarded_listdir(root, counters),
+    }
+    assert calls[api]() == []
+    assert counters["reparse_points_skipped"] == 1
+
+
+def test_find_venvs_does_not_scan_dir_swapped_for_another_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I04: a directory replaced by a different (plain) one between listing and scan is skipped."""
+    home = tmp_path / "home"
+    _mk(home / "a" / "pyvenv.cfg", "home = x")
+    real_listdir = hx._listdir
+    swapped: list[bool] = []
+
+    def swapping(directory: str, counters: Any = None, expected_id: Any = None) -> Any:
+        out = real_listdir(directory, counters, expected_id)
+        if directory == str(home) and not swapped:
+            swapped.append(True)
+            (home / "a").rename(home / "a_old")
+            _mk(home / "a" / "pyvenv.cfg", "home = y")  # same name, a different directory object
+            (home / "a_old" / "pyvenv.cfg").unlink()  # the old one is not a venv any more
+        return out
+
+    monkeypatch.setattr(hx, "_listdir", swapping)
+    counters: hx.Counters = defaultdict(int)
+    assert hx.find_venvs(str(home), counters=counters) == []
+    assert counters["reparse_points_skipped"] == 1
+
+
+def test_lstat_error_before_scanning_a_directory_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L02: if the pre-scan lstat errors (not just not-found) the directory is not listed."""
+    d = tmp_path / "d"
+    _mk(d / "f.txt", "x")
+    real_lstat = os.lstat
+    scanned: list[str] = []
+
+    def flaky(path: Any, *a: Any, **k: Any) -> Any:
+        if os.fspath(path) == str(d):
+            raise PermissionError(13, "Access is denied")
+        return real_lstat(path, *a, **k)
+
+    real_scandir = os.scandir
+
+    def spy(path: Any = ".") -> Any:
+        scanned.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "lstat", flaky)
+    monkeypatch.setattr(os, "scandir", spy)
+    counters: hx.Counters = defaultdict(int)
+    assert hx._listdir(str(d), counters) == []
+    assert counters["unreadable_dirs"] == 1
+    assert scanned == []
+
+
+def test_non_first_multi_sz_string_must_be_a_whole_volume_name(tmp_path: Path, dosdev: Any) -> None:
+    """A stacked string that merely STARTS like a volume (`\\Device\\HarddiskVolumeN\\<dir>`)."""
+    proj = _fake_project(tmp_path)
+    letter = _free_letter()
+    if letter is None:
+        pytest.skip("no free drive letter")
+    volume = _volume_device(proj)
+    dosdev(f"{letter}:", volume + os.path.splitdrive(proj)[1], raw=True)  # the excluded dir below
+    dosdev(f"{letter}:", volume, raw=True)  # a plain volume on top: the active mapping
+    targets = _qdd(f"{letter}:")
+    assert targets is not None
+    assert len(targets) == 2
+    assert hx._LOCAL_VOLUME.fullmatch(targets[0]) and not hx._LOCAL_VOLUME.fullmatch(targets[1])
+    for call in ALL_ROOT_APIS:
+        with pytest.raises(hx.ExcludedPathError, match="stacked mapping"):
+            call(f"{letter}:\\")
+
+
+def test_root_id_compares_the_device_too(tmp_path: Path) -> None:
+    d = tmp_path / "d"
+    _mk(d / "f.txt", "x")
+    st = os.lstat(d)
+    counters: hx.Counters = defaultdict(int)
+    assert [e.name for e in hx._listdir(str(d), counters, (st.st_ino, st.st_dev))] == ["f.txt"]
+    assert hx._listdir(str(d), counters, (st.st_ino, st.st_dev + 1)) == []
+    assert counters["reparse_points_skipped"] == 1
+
+
+def test_root_that_did_not_exist_at_validation_but_is_a_junction_by_scan_time_is_not_followed(
+    tmp_path: Path, junction: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No root id exists then, so the reparse check right before the scan is the only defence."""
+    target = tmp_path / "fr-en-fake"
+    _mk(target / "secret-excluded.txt", "s")
+    root = tmp_path / "not-yet"
+    real_safe = hx.require_safe_root
+
+    def create_after_validation(path: str) -> Any:
+        out = real_safe(path)
+        assert out.file_id is None
+        junction(root, target)
+        return out
+
+    monkeypatch.setattr(hx, "require_safe_root", create_after_validation)
+    counters: hx.Counters = defaultdict(int)
+    assert list(hx.guarded_walk(str(root), counters=counters)) == []
+    assert counters["reparse_points_skipped"] == 1
+
+
+def test_allowlist_helper_refuses_a_colon_past_the_drive() -> None:
+    with pytest.raises(hx.ExcludedPathError, match="dot segment"):
+        hx._allowlisted_form(r"C:\fx\a:b", r"C:\fx\a:b")
+    with pytest.raises(hx.ExcludedPathError, match="dot segment"):
+        hx._allowlisted_form(r"a\C:\x", r"C:\cwd\a\C:\x")
