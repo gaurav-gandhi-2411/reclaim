@@ -195,8 +195,21 @@ function Remove-DirectoryWithRetry {
 Write-Output "==> [2/6] Provisioning a clean build venv (uv sync --extra ai --no-dev)..."
 Remove-DirectoryWithRetry -Path $BuildVenvPath
 $env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath
-uv sync --extra ai --no-dev
-if ($LASTEXITCODE -ne 0) { throw "uv sync --extra ai --no-dev failed (exit $LASTEXITCODE)" }
+. "$PSScriptRoot\uv_sync_retry.ps1"
+# Retries ONLY the transient PE-resource error (builds 15 and 16); output is captured so it can be
+# classified, and echoed unchanged. Native stderr is merged under 'Continue' so PS 5.1 does not
+# turn a stderr line into a terminating error before the exit code is read.
+$uvSyncResult = Invoke-UvSyncWithRetry -Invoke {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $lines = @(uv sync --extra ai --no-dev 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prevEap }
+    $lines | ForEach-Object { Write-Host $_ }
+    [pscustomobject]@{ ExitCode = $code; Output = $lines }
+}
+if ($uvSyncResult.ExitCode -ne 0) { throw "uv sync --extra ai --no-dev failed (exit $($uvSyncResult.ExitCode))" }
 uv pip install --python "$BuildVenvPath\Scripts\python.exe" "nuitka==$NuitkaVersion"
 if ($LASTEXITCODE -ne 0) { throw "nuitka==$NuitkaVersion install into the build venv failed (exit $LASTEXITCODE)" }
 $installedNuitka = (& "$BuildVenvPath\Scripts\python.exe" -c "import importlib.metadata as m; print(m.version('nuitka'))").Trim()

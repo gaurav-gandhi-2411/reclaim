@@ -1,0 +1,40 @@
+# Retry helpers for the build's `uv sync` step, dot-sourced by build_installer.ps1 (and by
+# tests/test_build_uv_sync_retry.py, which drives them with fake output and never runs uv).
+#
+# Builds 15 and 16 each died within ~5s of `uv sync` with
+#   error: Failed to update Windows PE resources: ...\uv-trampoline-NNNN.exe
+#     Caused by: The system cannot open the device or file specified. (os error -2147024786)
+# -2147024786 is 0x8007006E (ERROR_OPEN_FAILED). Believed to be a third party (Defender) briefly
+# holding a just-written exe; an immediate relaunch passed both times. ONLY this error is retried:
+# any other uv failure must still fail at once, as before.
+
+function Test-TransientUvPeError {
+    # True when uv's captured output shows the transient PE-resource failure.
+    param([AllowNull()][AllowEmptyString()][string[]]$OutputLines)
+    $text = ($OutputLines -join "`n")
+    return ($text -match 'Failed to update Windows PE resources') -or
+        ($text -match 'uv-trampoline[^\r\n]*\.exe') -or
+        ($text -match '-2147024786')
+}
+
+function Invoke-UvSyncWithRetry {
+    # $Invoke must return an object with .ExitCode and .Output (string[]). Up to $MaxAttempts
+    # attempts in total; sleeps $DelaySeconds[i] before attempt i+2 (default 5s then 15s).
+    param(
+        [Parameter(Mandatory)][scriptblock]$Invoke,
+        [int]$MaxAttempts = 3,
+        [int[]]$DelaySeconds = @(5, 15),
+        [scriptblock]$Sleep = { param($s) Start-Sleep -Seconds $s }
+    )
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $result = & $Invoke
+        if ($result.ExitCode -eq 0) { return $result }
+        if ($attempt -eq $MaxAttempts -or -not (Test-TransientUvPeError -OutputLines $result.Output)) {
+            return $result
+        }
+        $delay = $DelaySeconds[[math]::Min($attempt - 1, $DelaySeconds.Count - 1)]
+        Write-Host ("    uv sync attempt $($attempt + 1)/$MaxAttempts after transient PE-resource " +
+            "error (exit $($result.ExitCode)); retrying in ${delay}s...")
+        & $Sleep $delay
+    }
+}
