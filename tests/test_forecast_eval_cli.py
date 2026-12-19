@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from evals.forecast import run_forecast_eval as cli
+from evals.forecast import synthetic
 from evals.forecast.series import DAY_S, Series
 
 
@@ -90,6 +91,21 @@ def test_report_refuses_when_sha_unknown_or_tree_dirty(
     assert cli.main([*argv, "--allow-dirty"]) == 0
     rep = json.loads(out.read_text(encoding="utf-8"))
     assert rep["provenance"]["git_sha"] == "b" * 40 + " (dirty)"
+
+
+def test_baseline_histories_carry_opaque_keys_not_series_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, str]] = []
+    real = cli.bt.backtest
+
+    def spy(s: Series, f: object, **kw: object) -> object:
+        seen.append((s.name, str(kw["history_key"])))
+        return real(s, f, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli.bt, "backtest", spy)
+    cli.run_backtests(synthetic.all_synthetic()[:2], 0.9)
+    assert {k for _, k in seen} == {"s0", "s1"} and not any(n == k for n, k in seen)
 
 
 def test_git_state_fails_closed_outside_a_repository(
