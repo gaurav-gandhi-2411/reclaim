@@ -41,7 +41,9 @@ pwsh packaging/build_installer.ps1
 Runs unattended in 6 steps: reports current machine state (free RAM, instantaneous CPU%, any
 process with >30s cumulative CPU time) so contention is visible before committing to a build;
 provisions a clean build venv (`uv sync --extra ai --no-dev`, asserts the dev toolchain is
-genuinely absent); pre-flight-checks free RAM and picks `--jobs` (6 if free RAM ≥16GB at
+genuinely absent; the `uv sync` is retried, up to 3 attempts in total with 5 s then 15 s backoff, on
+the transient "Failed to update Windows PE resources ... uv-trampoline" error only, which hit builds
+15 and 16 -- any other uv failure fails at once; see `packaging/uv_sync_retry.ps1`); pre-flight-checks free RAM and picks `--jobs` (6 if free RAM ≥16GB at
 preflight, else 4 — only meaningful on a verified-quiet machine, since raising parallelism under
 real contention just adds more processes competing for the same starved cores); best-effort adds
 Windows Defender exclusions; runs the monitored Nuitka compile (aborts within

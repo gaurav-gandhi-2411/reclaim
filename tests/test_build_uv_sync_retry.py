@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+# Drives packaging/uv_sync_retry.ps1 (the build's uv-sync retry helpers) through a tiny PowerShell
+# harness with FAKE uv output. Never runs uv or a build; the only process started is powershell.
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_REPO_ROOT = Path(__file__).parent.parent
+_HELPER = _REPO_ROOT / "packaging" / "uv_sync_retry.ps1"
+_PS = shutil.which("powershell") or shutil.which("pwsh")
+
+pytestmark = pytest.mark.skipif(_PS is None, reason="PowerShell not available")
+
+_PE_ERROR = (
+    "error: Failed to update Windows PE resources: D:\\x\\.tmpAB\\uv-trampoline-25460.exe",
+    "  Caused by: The system cannot open the device or file specified. (os error -2147024786)",
+)
+_OTHER_ERROR = ("error: No solution found when resolving dependencies",)
+
+
+def _run(tmp_path: Path, body: str) -> dict[str, object]:
+    """Run `body` after dot-sourcing the helper; the body must end by emitting JSON via $out."""
+    harness = tmp_path / "harness.ps1"
+    harness.write_text(
+        f'. "{_HELPER}"\n{body}\n$out | ConvertTo-Json -Compress -Depth 5\n', encoding="utf-8"
+    )
+    assert _PS is not None
+    proc = subprocess.run(  # noqa: S603 -- fixed args, hermetic harness in tmp_path
+        [_PS, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])  # type: ignore[no-any-return]
+
+
+def _ps_lines(lines: tuple[str, ...]) -> str:
+    return "@(" + ",".join("'" + s.replace("'", "''") + "'" for s in lines) + ")"
+
+
+def _retry_body(outcomes: list[tuple[int, tuple[str, ...]]]) -> str:
+    """PowerShell that feeds `outcomes` (exit, output) to the retry loop with a recording sleep."""
+    queue = ",".join(f"@{{ExitCode={code}; Output={_ps_lines(out)}}}" for code, out in outcomes)
+    return (
+        f"$script:q = @({queue}); $script:i = 0; $script:sleeps = @()\n"
+        "$r = Invoke-UvSyncWithRetry -Invoke { $x = $script:q[$script:i]; $script:i++; "
+        "[pscustomobject]$x } -Sleep { param($s) $script:sleeps += $s }\n"
+        "$out = @{exit=$r.ExitCode; calls=$script:i; sleeps=@($script:sleeps)}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (_PE_ERROR, True),
+        (("Failed to update Windows PE resources",), True),
+        (("Caused by: ... (os error -2147024786)",), True),
+        (_OTHER_ERROR, False),
+        (("error: network unreachable (os error 10060)",), False),
+        ((), False),
+    ],
+)
+def test_transient_classification(tmp_path: Path, lines: tuple[str, ...], expected: bool) -> None:
+    body = f"$out = @{{t = [bool](Test-TransientUvPeError -OutputLines {_ps_lines(lines)})}}"
+    assert _run(tmp_path, body)["t"] is expected
+
+
+def test_retries_twice_then_succeeds_with_backoff(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path, _retry_body([(2, _PE_ERROR), (2, _PE_ERROR), (0, ("Installed 1 package",))])
+    )
+    assert out == {"exit": 0, "calls": 3, "sleeps": [5, 15]}
+
+
+def test_gives_up_after_three_attempts(tmp_path: Path) -> None:
+    out = _run(tmp_path, _retry_body([(2, _PE_ERROR)] * 3))
+    assert out == {"exit": 2, "calls": 3, "sleeps": [5, 15]}
+
+
+def test_other_failure_is_not_retried(tmp_path: Path) -> None:
+    out = _run(tmp_path, _retry_body([(2, _OTHER_ERROR), (0, ())]))
+    assert out == {"exit": 2, "calls": 1, "sleeps": []}
+
+
+def test_success_first_try_never_sleeps(tmp_path: Path) -> None:
+    assert _run(tmp_path, _retry_body([(0, ())])) == {"exit": 0, "calls": 1, "sleeps": []}
+
+
+def test_build_script_wires_the_helper_and_keeps_flags() -> None:
+    text = (_REPO_ROOT / "packaging" / "build_installer.ps1").read_text(encoding="utf-8")
+    assert 'uv_sync_retry.ps1"' in text
+    assert "Invoke-UvSyncWithRetry" in text
+    assert "uv sync --extra ai --no-dev 2>&1" in text
