@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import msvcrt
 import os
@@ -20,6 +21,7 @@ from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
+    copy_is_redundant,
     definitely_exists,
     still_present,
     still_present_message,
@@ -829,6 +831,68 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
                 f"destination {post_size} bytes"
             )
         _remove_source_after_copy(src, dst, long_src, is_dir=False)
+
+
+def _inside_vault_root(vault_path: Path, vault_root: Path) -> bool:
+    """True only when `vault_path` is strictly inside `vault_root` (pure string work on the
+    extended, case-folded forms; `..` is already collapsed by `to_extended`)."""
+    root = os.path.normcase(to_extended(vault_root)).rstrip("\\")
+    target = os.path.normcase(to_extended(vault_path)).rstrip("\\")
+    return target.startswith(root + "\\")
+
+
+def _discard_redundant_vault_copy(vault_path: Path, vault_root: Path) -> str | None:
+    """Removes ONE item's vault copy (never anything outside `vault_root`, never through a
+    reparse point) and returns None when it is provably gone, else a short description of why
+    not. A copy that is only partly removed is reported as not removed. Also takes away the
+    now-empty `<batch>` parent, which `rmdir` refuses unless it is empty."""
+    if not _inside_vault_root(vault_path, vault_root):
+        return f"{vault_path} is not inside the vault directory {vault_root}"
+    long_dst = to_extended(vault_path)
+    try:
+        if os.path.isdir(long_dst) and not _is_reparse_point(long_dst):  # noqa: PTH112
+            rmtree_reparse_point_safe(long_dst)
+        else:
+            unlink_clear_readonly(long_dst)
+    except OSError as exc:
+        return str(exc)
+    if still_present(long_dst):
+        return "it is still on disk after the removal"
+    parent = Path(vault_path).parent
+    if _inside_vault_root(parent, vault_root):
+        # Not empty (a sibling item's copy) or in use: only a shared directory is left.
+        with contextlib.suppress(OSError):
+            os.rmdir(to_extended(parent))  # noqa: PTH106
+    return None
+
+
+def _settle_vault_residue(
+    source: Path, vault_path: Path, vault_root: Path, *, exact: bool
+) -> tuple[bool, str | None]:
+    """After a FAILED vault move: decides what happens to whatever the move left at `vault_path`.
+    Returns `(keep, note)`.
+
+    - nothing there (or nothing provably there) -> `(False, None)`;
+    - the source still holds everything the copy holds (`copy_is_redundant`, fresh listings,
+      fail closed) -> the copy is an orphan duplicate and is removed -> `(False, None)`; if it
+      cannot be removed it is kept and `note` says the copy is redundant and must be deleted by
+      hand, so `reclaim recover` lists it instead of leaving silent debris;
+    - anything else (the source lost files, unreadable entries, a reparse point) -> the copy may
+      be the only copy of some bytes: keep it -> `(True, None)`.
+    """
+    if not definitely_exists(to_extended(vault_path)):
+        # Absent, or unreadable: an entry that cannot even be lstat'ed is not claimed as a kept
+        # copy (ADR-0047, same polarity as `kept_vault_copies`); nothing is deleted either way.
+        return False, None
+    if not copy_is_redundant(source, vault_path, exact=exact):
+        return True, None
+    problem = _discard_redundant_vault_copy(vault_path, vault_root)
+    if problem is None:
+        return False, None
+    return True, (
+        f"the vault copy {vault_path} is redundant (the original is complete) but could not be "
+        f"removed ({problem}); delete the vault copy by hand"
+    )
 
 
 def _rename_only(category_group: str, category: str = "") -> dict[str, bool]:
@@ -2154,12 +2218,27 @@ def apply_batch(
                 # `SourceStillPresentError` is raised only after the copy was verified, so the
                 # copy exists by construction; no re-stat is needed (and an unreadable vault
                 # entry must not be read as "exists" -- see `definitely_exists`).
-                keep_vault_copy = (
-                    isinstance(exc, SourceStillPresentError) and vault_path is not None
-                )
+                # Vault-no-orphan fix (ADR-0047 addendum): whatever the failed move left at the
+                # vault path is settled from FRESH listings, not from the exception type. A copy
+                # that only duplicates a still-complete source is removed (a plain failure); a
+                # copy that may hold the only bytes of a file the source lost is kept; a
+                # redundant copy that cannot be removed is kept and says so.
+                failure_text = str(exc)
+                keep_vault_copy = False
+                if item_method == "vault" and vault_path is not None:
+                    keep_vault_copy, residue_note = _settle_vault_residue(
+                        candidate.path,
+                        vault_path,
+                        resolved_vault_dir,
+                        exact=isinstance(exc, SourceStillPresentError),
+                    )
+                    if residue_note is not None:
+                        failure_text = f"{failure_text}; {residue_note}"
                 _append_and_sync(
                     manifest_fh,
-                    _failed_manifest_entry(intent_entry, str(exc), keep_vault_copy=keep_vault_copy),
+                    _failed_manifest_entry(
+                        intent_entry, failure_text, keep_vault_copy=keep_vault_copy
+                    ),
                 )
                 items.append(
                     ItemApplyResult(
@@ -2170,7 +2249,7 @@ def apply_batch(
                         tier=candidate.tier,
                         method=item_method,
                         succeeded=False,
-                        error=str(exc),
+                        error=failure_text,
                         vault_path=vault_path if keep_vault_copy else None,
                     )
                 )
@@ -2203,11 +2282,15 @@ def apply_batch(
                 # close out the intent as aborted, never leave it dangling for `reclaim.recovery`.
                 # ADR-0047: a vault move that left the source in place while the vault copy exists
                 # keeps that copy and is flagged `needs_review` (both copies exist).
-                keep_vault_copy = (
-                    item_method == "vault"
-                    and vault_path is not None
-                    and definitely_exists(vault_path)
-                )
+                # Settled like the failure path above (a redundant copy is removed, an unreadable
+                # vault entry counts as present, never as absent).
+                keep_vault_copy = False
+                if item_method == "vault" and vault_path is not None:
+                    keep_vault_copy, residue_note = _settle_vault_residue(
+                        candidate.path, vault_path, resolved_vault_dir, exact=True
+                    )
+                    if residue_note is not None:
+                        postcondition_error = f"{postcondition_error}; {residue_note}"
                 _append_and_sync(
                     manifest_fh,
                     _failed_manifest_entry(

@@ -57,6 +57,10 @@ _ALLOWED_HOMES_EXECUTOR = {
     "unlink_clear_readonly",
     "rmtree_reparse_point_safe",
     "apply_batch",
+    # ADR-0047 addendum: removes the empty `<batch>` parent left by a discarded redundant vault
+    # copy with a bare `os.rmdir` (which refuses a non-empty directory, so a sibling item's copy
+    # is never touched); the copy itself goes through the two wrappers above.
+    "_discard_redundant_vault_copy",
 }
 _ALLOWED_HOMES_PURGE = {"purge_expired"}
 

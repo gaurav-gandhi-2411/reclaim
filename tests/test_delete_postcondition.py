@@ -7,6 +7,7 @@ from __future__ import annotations
 # file or by a delete that silently does nothing. Nothing here mocks the filesystem.
 import json
 import os
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -319,12 +320,13 @@ def test_vault_move_that_did_nothing_is_failed_not_vaulted(
     assert list(fold_latest_manifest_entries(tmp_path / "manifest.jsonl")) == []
 
 
-def test_vault_copy_kept_and_flagged_when_source_still_present_after_move(
+def test_vault_copy_removed_when_source_still_complete_after_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A copy that landed in the vault next to a source that is still there (a move that copied
-    but could not delete): the item FAILS, the vault copy is KEPT, and the manifest says
-    `needs_review` -- never a `done` entry that claims it was moved."""
+    """A copy that landed in the vault next to a source that is still there and COMPLETE (a move
+    that copied but could not delete): the item FAILS, the redundant vault copy is REMOVED (no
+    orphan), and the manifest says `aborted` with no vault_path -- never a `done` entry that
+    claims it was moved (ADR-0047 addendum; this used to keep the copy as `needs_review`)."""
     target = _make_file(tmp_path / "src" / "both ", 100)
 
     def copy_only(src: Path, dst: Path, **_k: object) -> None:
@@ -339,19 +341,45 @@ def test_vault_copy_kept_and_flagged_when_source_still_present_after_move(
     item = report.items[0]
     assert item.succeeded is False and report.bytes_moved == 0 and report.bytes_freed == 0
     assert item.error is not None and item.error.startswith("still_present_after_delete")
-    assert item.vault_path is not None and _present(item.vault_path), "vault copy must be kept"
+    assert item.vault_path is None and _vault_files(tmp_path) == []
     assert _present(target)
     entries = read_manifest_entries(tmp_path / "manifest.jsonl")
-    assert [e.phase for e in entries] == ["intent", "needs_review"]
-    assert entries[-1].vault_path == item.vault_path
+    assert [e.phase for e in entries] == ["intent", "aborted"]
     assert list(fold_latest_manifest_entries(tmp_path / "manifest.jsonl")) == []
 
 
-def test_copy_fallback_source_held_keeps_vault_copy_and_fails(
+def _vault_files(tmp_path: Path) -> list[str]:
+    """Every file or directory left anywhere under the test vault (empty list = no debris)."""
+    vault = tmp_path / "vault"
+    if not _present(vault):
+        return []
+    return sorted(
+        os.path.join(d, n)  # noqa: PTH118
+        for d, dirs, files in os.walk(_x(vault))
+        for n in [*dirs, *files]
+    )
+
+
+def _apply_partial_dir_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, Path, Path]:
+    """A dir whose late source removal fails part-way: `free.bin` (sorts first) is removed, then
+    the held `held ` stops `rmtree`. Returns (report, source dir, held file)."""
+    monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
+    top = tmp_path / "src" / "dir."
+    held = _make_file(top / "held ", 40)
+    _make_file(top / "free.bin", 60)
+    with _held_open(held):
+        report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=100, retention_days=30)])
+    return report, top, held
+
+
+def test_copy_fallback_source_held_removes_redundant_vault_copy_and_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Real hold: the OS refuses the rename and the source delete (handle without
-    FILE_SHARE_DELETE), so the copy fallback copies and then cannot remove the source."""
+    FILE_SHARE_DELETE), so the copy fallback copies and then cannot remove the source. The
+    source is still whole, so the vault copy is a pure duplicate: removed, plain failure."""
     monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
     target = _make_file(tmp_path / "src" / "av.", 100)
     with _held_open(target):
@@ -360,10 +388,10 @@ def test_copy_fallback_source_held_keeps_vault_copy_and_fails(
     item = report.items[0]
     assert item.succeeded is False and report.bytes_moved == 0
     assert item.error is not None and item.error.startswith("still_present_after_delete")
-    assert item.vault_path is not None and _present(item.vault_path)
+    assert item.vault_path is None and _vault_files(tmp_path) == []
     assert _present(target)
     entries = read_manifest_entries(tmp_path / "manifest.jsonl")
-    assert [e.phase for e in entries] == ["intent", "needs_review"]
+    assert [e.phase for e in entries] == ["intent", "aborted"]
 
 
 def test_copy_fallback_dir_with_held_file_keeps_full_vault_copy(
@@ -1169,10 +1197,7 @@ def test_recover_lists_a_kept_vault_copy_with_path_and_reason(
     from reclaim import cli
     from reclaim.recovery import compute_reconciliation
 
-    monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
-    target = _make_file(tmp_path / "src" / "av.", 100)
-    with _held_open(target):
-        report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+    report, target, _held = _apply_partial_dir_held(tmp_path, monkeypatch)
     kept_path = report.items[0].vault_path
     assert kept_path is not None
 
@@ -1181,6 +1206,7 @@ def test_recover_lists_a_kept_vault_copy_with_path_and_reason(
     kept = preview.kept_copies[0]
     assert kept.vault_path == kept_path and kept.original_path == target
     assert kept.reason.startswith("still_present_after_delete")
+    assert kept.original_state == "differs"
 
     code = cli.main(
         [
@@ -1204,10 +1230,7 @@ def test_recover_does_not_list_a_kept_copy_that_is_gone_or_unreadable(
 ) -> None:
     from reclaim.recovery import kept_vault_copies
 
-    monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
-    target = _make_file(tmp_path / "src" / "av.", 100)
-    with _held_open(target):
-        report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+    report, _target, _held = _apply_partial_dir_held(tmp_path, monkeypatch)
     kept_path = report.items[0].vault_path
     assert kept_path is not None
     manifest = tmp_path / "manifest.jsonl"
@@ -1216,7 +1239,7 @@ def test_recover_does_not_list_a_kept_copy_that_is_gone_or_unreadable(
     _unreadable_lstat(monkeypatch, "vault")
     assert kept_vault_copies(manifest) == (), "an unknowable copy is not claimed to exist"
     monkeypatch.undo()
-    os.unlink(_x(kept_path))  # noqa: PTH108 -- test-owned fixture under tmp_path
+    shutil.rmtree(_x(kept_path))  # test-owned fixture under tmp_path
     assert kept_vault_copies(manifest) == ()
 
 
@@ -1367,10 +1390,7 @@ def test_api_recovery_status_surfaces_a_kept_vault_copy(
 ) -> None:
     from test_manifest_schema_versioning import _make_test_api_client
 
-    monkeypatch.setattr(executor_module, "_preflight_skip_reason", lambda *a, **k: None)
-    target = _make_file(tmp_path / "src" / "av.", 100)
-    with _held_open(target):
-        report = _apply(tmp_path, [_candidate(target, retention_days=30)])
+    report, target, _held = _apply_partial_dir_held(tmp_path, monkeypatch)
     kept_path = report.items[0].vault_path
     assert kept_path is not None
     client = _make_test_api_client(tmp_path, manifest_path=tmp_path / "manifest.jsonl")
@@ -1382,6 +1402,7 @@ def test_api_recovery_status_surfaces_a_kept_vault_copy(
     assert body["kept_copies"][0]["vault_path"] == str(kept_path)
     assert body["kept_copies"][0]["original_path"] == str(target)
     assert body["kept_copies"][0]["reason"].startswith("still_present_after_delete")
+    assert body["kept_copies"][0]["original_state"] == "differs"
 
 
 def test_api_recovery_status_has_no_kept_copies_on_a_clean_manifest(tmp_path: Path) -> None:

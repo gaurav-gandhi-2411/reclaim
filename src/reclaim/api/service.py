@@ -2463,6 +2463,7 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
                 original_path=str(kept.original_path),
                 vault_path=str(kept.vault_path),
                 reason=kept.reason,
+                original_state=kept.original_state,
             )
             for kept in report.kept_copies
         ],

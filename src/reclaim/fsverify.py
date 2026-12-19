@@ -16,6 +16,7 @@ from __future__ import annotations
 # GetFullPathNameW, which strips the trailing dot/space this module exists to keep.
 import ntpath
 import os
+import stat
 from pathlib import Path
 from typing import Literal
 
@@ -118,3 +119,72 @@ def verify_removed(path: str | os.PathLike[str], what: str) -> None:
     """Raises `StillPresentAfterDeleteError` unless `path` is provably gone."""
     if still_present(path):
         raise StillPresentAfterDeleteError(still_present_message(path, what))
+
+
+# --- Is a copy redundant? (vault no-orphan fix, ADR-0047 addendum) ---------------------------
+#
+# After a copy-based vault move fails, the vault copy may be an orphan (the source is still whole,
+# so the copy only duplicates it) or the ONLY copy of files the failed removal already took from
+# the source. `copy_is_redundant` answers that from two fresh listings, and it fails closed: any
+# entry it cannot lstat, any reparse point on either side, any difference in kind/size means "not
+# redundant", i.e. the copy is kept.
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+# relative path ("." is the root itself) -> (kind, size); size is 0 for a directory.
+TreeListing = dict[str, tuple[str, int]]
+
+
+def tree_listing(path: str | os.PathLike[str]) -> TreeListing | None:
+    """Every entry under `path` with its kind ("file"/"dir"/"reparse") and size, taken with
+    `lstat` semantics: a reparse point (junction, symlink) is listed as itself and never entered.
+    Returns None when anything could not be read (including a missing root): a listing that might
+    be incomplete must never be compared as if it were whole."""
+    root = to_extended(path)
+    try:
+        root_st = os.lstat(root)
+    except OSError:
+        return None
+    if getattr(root_st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return {".": ("reparse", root_st.st_size)}
+    if not stat.S_ISDIR(root_st.st_mode):
+        return {".": ("file", root_st.st_size)}
+    listing: TreeListing = {".": ("dir", 0)}
+    stack: list[tuple[str, str]] = [(root, "")]
+    try:
+        while stack:
+            directory, rel_dir = stack.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    rel = rel_dir + "\\" + entry.name if rel_dir else entry.name
+                    st = entry.stat(follow_symlinks=False)
+                    if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+                        listing[rel] = ("reparse", st.st_size)
+                    elif stat.S_ISDIR(st.st_mode):
+                        listing[rel] = ("dir", 0)
+                        stack.append((entry.path, rel))
+                    else:
+                        listing[rel] = ("file", st.st_size)
+    except OSError:
+        return None
+    return listing
+
+
+def copy_is_redundant(
+    source: str | os.PathLike[str], copy: str | os.PathLike[str], *, exact: bool = True
+) -> bool:
+    """True only when the vault `copy` provably holds nothing the `source` lacks: both listings
+    are fresh and complete, neither holds a reparse point, and every entry of the copy exists in
+    the source with the same kind and size. `exact` (a copy verified whole before the failed
+    removal) additionally requires the source to hold no entry the copy lacks; a partial copy (the
+    copy itself failed midway) is checked as a subset only. Anything unreadable or different
+    returns False (fail closed toward keeping the copy)."""
+    source_listing = tree_listing(source)
+    copy_listing = tree_listing(copy)
+    if source_listing is None or copy_listing is None:
+        return False
+    if any(kind == "reparse" for kind, _ in (*source_listing.values(), *copy_listing.values())):
+        return False
+    if any(source_listing.get(rel) != value for rel, value in copy_listing.items()):
+        return False
+    return not exact or source_listing.keys() == copy_listing.keys()

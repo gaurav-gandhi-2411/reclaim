@@ -583,6 +583,9 @@ class KeptCopyOut(BaseModel):
     original_path: str
     vault_path: str
     reason: str
+    # "matches" (original identical: two duplicates) | "missing" | "differs" | "unknown" (the
+    # vault copy may be the ONLY copy): ADR-0047 addendum.
+    original_state: str = "unknown"
 
 
 class RecoveryStatusResponse(BaseModel):
