@@ -36,25 +36,28 @@ def backtest(
     threshold_frac: float = THRESHOLD_FRAC,
     min_history_days: float = MIN_HISTORY_DAYS,
     horizon_days: float = HORIZON_DAYS,
+    history_key: str = "series",
 ) -> list[OriginResult]:
-    """Origins start at t0 + min_history_days and step 24 h while samples remain after them.
-    Origins where the disk is already at/over the threshold are skipped (nothing to forecast)."""
+    """Origins start at t0 + min_history_days and step 24 h until the series' FIRST crossing (or
+    its last sample if it never crosses). Nothing after the first crossing is an origin: once
+    the disk has been full, "days until it fills" is no longer the question being asked, and
+    re-dips would otherwise add origins whose truth is a second, unrelated crossing.
+
+    The forecaster gets a History (t/used/total + the opaque `history_key`), never the Series."""
     if not series.t:
         return []
+    first = first_crossing(series, float("-inf"), threshold_frac)
+    end = series.t[-1] if first is None else first
     out: list[OriginResult] = []
     origin = series.t[0] + min_history_days * DAY_S
-    while origin < series.t[-1]:
-        history = series.upto(origin)
+    while origin < end:
+        history = series.upto(origin, history_key)
         if history.t and history.t[-1] > origin:
             raise AssertionError("future sample leaked into the forecaster's history")
-        if history.used[-1] < history.total[-1] * threshold_frac:
-            window = min(horizon_days, (series.t[-1] - origin) / DAY_S)
-            crossing = first_crossing(series, origin, threshold_frac)
-            truth = None if crossing is None else (crossing - origin) / DAY_S
-            if truth is not None and truth > horizon_days:
-                truth = None  # beyond the cap: censored at the horizon
-            out.append(
-                OriginResult(series.name, origin, forecaster.forecast(history), truth, window)
-            )
+        window = min(horizon_days, (series.t[-1] - origin) / DAY_S)
+        truth = None if first is None else (first - origin) / DAY_S
+        if truth is not None and truth > horizon_days:
+            truth = None  # beyond the cap: censored at the horizon
+        out.append(OriginResult(series.name, origin, forecaster.forecast(history), truth, window))
         origin += STEP_S
     return out
