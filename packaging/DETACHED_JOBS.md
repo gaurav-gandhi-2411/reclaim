@@ -104,7 +104,7 @@ stopped at `[5/6] Running Nuitka`, because the build writes Nuitka's output to
 scratch clone under `%TEMP%\claude`, deleted by the session 11 minutes later, so the cause was
 lost, and nobody was told the build had failed.
 
-Now every end other than `done` (`failed`, `aborted`, `gave_up`, `error`, `suspect`, and an
+Now every end other than `done` and an operator `cancelled` (`failed`, `aborted`, `gave_up`, `error`, `suspect`, and an
 `orphaned` job when `status`, `forget` or the next `launch` proves and records it, see
 "Orphaned jobs") does this. Every step is best effort and in its own `try`: one that fails is
 named in the notes and the next still runs, and the end state is recorded once (a second
@@ -161,6 +161,34 @@ toast appears on the signed-in desktop.
 --evidence D:\reclaim-build\b16\packaging\build\nuitka_build_telemetry.csv
 ```
 
+## Cancelling a job on purpose (`cancel`, state `cancelled`)
+
+**Only genuine failures toast.** A job someone stops deliberately (a verify superseded by a
+newer commit, a build started by mistake) is not a failure and must not raise "Reclaim background
+job failed". The runner owns the child, so a cancel is a request, not a kill:
+
+```powershell
+& .venv\Scripts\python.exe packaging\detached_job.py cancel verify-bff0752 --reason "superseded by 1a2b3c4"
+```
+
+- `cancel NAME [--reason TEXT]` validates NAME like `status`/`forget` (a literal job name inside
+  `D:\reclaim-build\jobs`), refuses (exit 1, message on stderr) a job that does not exist or has
+  already ended (any terminal state, `cancelled` included), and otherwise writes
+  `D:\reclaim-build\jobs\<name>\cancel.request` atomically (JSON: `requested` time, `reason`,
+  `requested_by_pid`) and exits 0. It ends nothing itself and never uses a process-wide kill.
+- The runner looks for the file on every start-gate iteration and on every watch sample, so a
+  waiting job never starts and a running job is noticed within one `--sample-seconds`
+  (no extra loop; `Runner.kill` ends the child tree, the same PID-scoped kill an abort uses).
+  The job then ends `state=cancelled` with the reason `cancelled by operator: <reason>` (plus
+  `; the child tree was not confirmed dead` if the kill could not be confirmed).
+- A cancel never relabels a real outcome: a child that exits on its own before the request is
+  seen is judged as usual (`done`, `failed`, `suspect`).
+- A cancel deletes nothing: `runner.log` says `cleanup SKIPPED: cancelled by operator; partial
+  output left in place`. It makes no `failed\<name>` folder and shows no toast; the `END
+  state=cancelled` line is still written.
+- `status` reports `cancelled` as finished, not done (exit 1, like `failed`); `forget` accepts it
+  like any finished job. Every other non-`done` end is unchanged: it keeps its evidence and toasts.
+
 ## Launching from Git Bash
 
 Git Bash rewrites POSIX-looking arguments before Python sees them: `/c` becomes `C:/`,
@@ -190,8 +218,8 @@ From the repo root, with the venv's Python (the runner itself uses only the stan
 & .venv\Scripts\python.exe packaging\detached_job.py forget verify-bff0752   # after it ends
 ```
 
-`status` exits 0 for `done`, 1 for `failed`/`aborted`/`gave_up`/`error`/`suspect`/`orphaned`
-(a recorded end state), 2 while waiting or running, 3 for `stale` (the runner stopped sampling:
+`status` exits 0 for `done`, 1 for `failed`/`aborted`/`gave_up`/`error`/`suspect`/`orphaned`/
+`cancelled` (a recorded end state), 2 while waiting or running, 3 for `stale` (the runner stopped sampling:
 no heartbeat for 3 periods plus a minute, or no status at all that long after launch) and 4 for
 `orphaned` proved and recorded by that very call (below). Everything is under
 `D:\reclaim-build\jobs\<name>\`:
@@ -202,6 +230,7 @@ no heartbeat for 3 periods plus a minute, or no status at all that long after la
 | `status.json` | state, child PID, last free RAM, heartbeat, end reason, expected artifacts with their SHA-256 |
 | `runner.log` | gate samples, running samples, abort and cleanup lines, and a final `END state=... rc=...` line |
 | `output.log` | the command's stdout and stderr |
+| `cancel.request` | only while an operator cancel is pending or after one (see "Cancelling a job") |
 
 A session polls `status` or the log files; it never waits on the job from a background shell
 (the waiter could be reaped, though the job would not). A `--name` can be used once.

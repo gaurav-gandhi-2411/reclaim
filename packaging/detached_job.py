@@ -28,17 +28,24 @@ The job keeps its own watchdog instead:
   output in place) unless every evidence path was kept in full. Declare a build's own logs as
   --evidence: build 15's Nuitka logs lived in a scratch clone that was deleted, so its cause
   was lost.
+- operator cancel: `cancel NAME` writes JOBS_ROOT\\NAME\\cancel.request; the runner (never the
+  cancelling command) sees it at the next start-gate or watch sample, ends the child tree itself
+  and finishes `cancelled`. Only genuine failures toast: `cancelled` keeps no failure dir and
+  shows no toast, and the abort cleanup is skipped (a cancel deletes nothing). A child that
+  exits on its own before the request is seen is judged as usual; a cancel never relabels it.
 
 Usage (venv python; see packaging/DETACHED_JOBS.md):
   detached_job.py launch --name NAME --expect-file PATH|--expect-line TEXT [options] -- COMMAND...
-  detached_job.py status NAME   # exit 0 done, 1 failed/aborted/suspect/orphaned (recorded),
-                                # 2 waiting/running, 3 stale, 4 orphaned (proved and recorded
-                                # by this very call, with its failure dir and toast)
+  detached_job.py status NAME   # exit 0 done, 1 failed/aborted/suspect/orphaned/cancelled
+                                # (recorded), 2 waiting/running, 3 stale, 4 orphaned (proved and
+                                # recorded by this very call, with its failure dir and toast)
+  detached_job.py cancel NAME [--reason TEXT]   # ask a waiting/running job to end `cancelled`
   detached_job.py forget NAME   # deletes a finished or proved-orphaned job's scheduled task (not
                                 # its logs); an orphan is first recorded as state=orphaned
   (`launch` also records any other job it can prove orphaned before it starts.)
 Each job writes to JOBS_ROOT\\NAME\\: spec.json, status.json (state + heartbeat), runner.log
-(gate, samples, abort, END line), output.log (the command's stdout and stderr).
+(gate, samples, abort, END line), output.log (the command's stdout and stderr), and
+cancel.request while an operator cancel is pending.
 """
 
 from __future__ import annotations
@@ -77,7 +84,10 @@ EVIDENCE_CAP_BYTES = 256 * 2**20  # per failed job: logs, not a whole build tree
 MAX_EVIDENCE_ENTRIES = 100_000
 MAX_EVIDENCE_NOTES = 1_000
 TASK_PREFIX = "ReclaimJob-"
-TERMINAL = ("done", "failed", "aborted", "gave_up", "error", "suspect", "orphaned")
+TERMINAL = ("done", "failed", "aborted", "gave_up", "error", "suspect", "orphaned", "cancelled")
+# Ends that are not failures: finish() keeps no failure dir and shows no toast for these.
+QUIET_ENDS = ("done", "cancelled")
+CANCEL_FILE = "cancel.request"
 ABORT_RAM_MIN_GB = 0.5  # below this the abort would fire only after the machine is starved
 # Lowest allowed start gate per declared job kind. A build or full verify peaks at several GB, so
 # 8 GB is its floor. A soak runs the app (under 1 GB resident in every soak so far) and nothing
@@ -810,6 +820,20 @@ class Runner:
         self.evidence_notes: list[str] | None = None  # set once copy_evidence ran to the end
         self.evidence_complete = False
 
+    def cancel_requested(self) -> str | None:
+        """The operator's reason when cancel.request exists, else None. The file's existence is
+        the request: an unreadable or malformed one still cancels (with a note), because a
+        request that cannot be read must not be ignored."""
+        path = self.dir / CANCEL_FILE
+        if not path.exists():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            reason = data.get("reason") if isinstance(data, dict) else None
+            return str(reason) if reason else "no reason given"
+        except (OSError, ValueError):
+            return "request file unreadable"
+
     def keep_evidence(self) -> bool:
         """Copy the declared evidence now, before an abort's cleanup can remove any of it. True
         only when EVERY declared path was kept in full; the caller must not delete otherwise."""
@@ -894,6 +918,10 @@ class Runner:
         self.save(state="waiting", runner_pid=os.getpid())
         ok, start = 0, time.monotonic()
         while ok < 3:
+            asked = self.cancel_requested()
+            if asked is not None:  # never started: nothing to kill, nothing to clean
+                self.log("cancel requested before the job started; the command never ran")
+                return self.finish("cancelled", None, f"cancelled by operator: {asked}")
             ram, free = self.sample()
             breaches = disk_breaches(free, floors)
             ok = start_gate_step(ok, ram, s["start_ram_gb"], not breaches)
@@ -923,7 +951,7 @@ class Runner:
                 # from any other console can reach the job.
                 creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
             )
-            job, rc, reason = None, -1, ""
+            job, rc, reason, cancelled = None, -1, "", None
             try:
                 job = _job_for(int(child._handle))  # type: ignore[attr-defined]
                 self.log(f"started child pid={child.pid} job_object={'yes' if job else 'NO'}")
@@ -931,9 +959,17 @@ class Runner:
                 if job is None:  # without it a dying runner would leave the job running unwatched
                     reason = "could not put the job in a Job Object"
                 else:
-                    rc, reason = self._watch(child, floors)
+                    rc, reason, cancelled = self._watch(child, floors)
             except BaseException as e:
                 reason = f"watchdog failed: {type(e).__name__}: {e}"
+            if cancelled is not None:  # an operator's stop is not an abort: no cleanup below
+                self.log(f"CANCEL: requested by operator ({cancelled}); ending the child tree")
+                dead = self.kill(child, job)
+                why = f"cancelled by operator: {cancelled}"
+                if not dead:
+                    why += "; the child tree was not confirmed dead"
+                self.log("cleanup SKIPPED: cancelled by operator; partial output left in place")
+                return self.finish("cancelled", None, why)
             if reason:
                 self.log(f"ABORT: {reason}")
                 dead = self.kill(child, job)
@@ -978,21 +1014,29 @@ class Runner:
             self.log(f"CHECK FAILED: {u}")
         return ("suspect", "; ".join(unmet)) if unmet else ("done", "")
 
-    def _watch(self, child: subprocess.Popen[bytes], floors: dict[str, float]) -> tuple[int, str]:
-        """Sample until the child exits (its rc, "") or a floor is crossed (-1, the reason)."""
+    def _watch(
+        self, child: subprocess.Popen[bytes], floors: dict[str, float]
+    ) -> tuple[int, str, str | None]:
+        """Sample until the child exits (its rc, "", None), a floor is crossed (-1, the reason,
+        None) or the operator asks for a cancel (-1, "", the operator's reason). The request is
+        looked for once per sample, so it is noticed within one sample_seconds; a child that
+        exits first is judged as usual."""
         s, low = self.spec, 0
         while True:
             with contextlib.suppress(subprocess.TimeoutExpired):
-                return child.wait(timeout=s["sample_seconds"]), ""
+                return child.wait(timeout=s["sample_seconds"]), "", None
+            asked = self.cancel_requested()
+            if asked is not None:
+                return -1, "", asked
             ram, free = self.sample()
             low = low_ram_step(low, ram, s["abort_ram_gb"])
             breaches = disk_breaches(free, floors)
             self.log(f"sample free_ram={ram:.2f}GB disks={_fmt(free)} low={low}")
             self.save(free_ram_gb=round(ram, 2))
             if low >= 2:
-                return -1, f"free RAM {ram:.2f} GB < {s['abort_ram_gb']} GB for 2 samples"
+                return -1, f"free RAM {ram:.2f} GB < {s['abort_ram_gb']} GB for 2 samples", None
             if breaches:
-                return -1, f"disk floor crossed on {breaches} ({_fmt(free)})"
+                return -1, f"disk floor crossed on {breaches} ({_fmt(free)})", None
 
     def kill(self, child: subprocess.Popen[bytes], job: int | None) -> bool:
         """End the child tree; True once the child is confirmed gone."""
@@ -1038,7 +1082,7 @@ class Runner:
             return 0 if recorded == "done" else 1
         self.save(state=state, rc=rc, reason=reason, ended=_now().isoformat())
         self.log(f"END state={state} rc={rc} reason={reason or '-'}")
-        if state != "done":
+        if state not in QUIET_ENDS:  # only genuine failures keep evidence and toast
             try:
                 # After the END line, so the kept runner.log and status.json are the final ones.
                 dest, notes = keep_failure(
@@ -1234,6 +1278,47 @@ def status(a: argparse.Namespace) -> int:
     if st["state"] in TERMINAL:
         return 0 if st["state"] == "done" else 1
     return 3 if st["state"] == "stale" else 2
+
+
+def cancel(a: argparse.Namespace) -> int:
+    """Record an operator cancel for a job that has not ended: writes cancel.request (requested
+    time, reason, this process's pid) atomically and returns. It ends nothing itself; the job's
+    own runner sees the file at its next sample and ends its child tree. Exit 0 recorded, 1
+    refused (unknown or already finished job), 2 bad name."""
+    if not valid_name(a.name):
+        return 2
+    job_dir = JOBS_ROOT / a.name
+    if not (job_dir / "spec.json").is_file():
+        _say(f"refusing: no job named {a.name}", err=True)
+        return 1
+    try:
+        state = json.loads((job_dir / "status.json").read_text(encoding="utf-8")).get("state")
+    except FileNotFoundError:
+        state = None  # launched, runner not started yet: the start gate will see the request
+    except (OSError, ValueError, AttributeError):
+        _say(f"refusing: status.json of {a.name} is unreadable; cannot tell if it ended", err=True)
+        return 1
+    if state in TERMINAL:
+        _say(f"refusing: job {a.name} already ended (state={state})", err=True)
+        return 1
+    request = {
+        "requested": _now().isoformat(),
+        "reason": a.reason,
+        "requested_by_pid": os.getpid(),
+    }
+    tmp = job_dir / (CANCEL_FILE + ".tmp")
+    try:
+        tmp.unlink(missing_ok=True)  # as Runner.save: never write through a link at this name
+        tmp.write_text(json.dumps(request, indent=1), encoding="utf-8")
+        tmp.replace(job_dir / CANCEL_FILE)
+    except OSError as e:
+        _say(f"error: could not record the cancel request: {e}", err=True)
+        return 1
+    _say(
+        f"cancel request recorded for {a.name} ({job_dir / CANCEL_FILE}); the job's runner ends"
+        " it within one sample period and it will show state=cancelled"
+    )
+    return 0
 
 
 def stale_after_s(name: str) -> float:
@@ -1452,6 +1537,9 @@ def main(argv: list[str] | None = None) -> int:
     la.add_argument("command", nargs=argparse.REMAINDER)
     for name in ("status", "forget"):
         sub.add_parser(name).add_argument("name")
+    ca = sub.add_parser("cancel")
+    ca.add_argument("name")
+    ca.add_argument("--reason", default="operator cancel", help="why; recorded in the job's end")
     sub.add_parser("run").add_argument("job_dir")
     a = p.parse_args(argv)
     if a.cmd == "launch":
@@ -1464,6 +1552,8 @@ def main(argv: list[str] | None = None) -> int:
         return status(a)
     if a.cmd == "forget":
         return forget(a)
+    if a.cmd == "cancel":
+        return cancel(a)
     return Runner(Path(a.job_dir)).run()
 
 
