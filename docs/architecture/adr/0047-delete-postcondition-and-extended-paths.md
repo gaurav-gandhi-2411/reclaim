@@ -293,9 +293,7 @@ or scheduled purge was counted as purged and freed without checking the vault co
   would put "last result code N" on the weekly-task card as noise. Instead the auto-clean toast
   says "N item(s) could not be removed" when entries failed (and fires even when 0 B were freed,
   then titled "Reclaim could not clean some items"), so an unattended partial clean is visible.
-  "item", not "file": the count includes folders. Known, pre-existing: a folder that cannot be
-  listed is counted twice (`cannot_list_directory` and `still_present_after_delete`). Tests:
-  `tests/test_autoclean_cli.py`.
+  "item", not "file": the count includes folders. Tests: `tests/test_autoclean_cli.py`.
 - A run that leaves anything behind says so (`partial`/`failed`, counts, paths, reasons) instead of
   `cleaned`; `bytes_removed` counts only verified removals. A pre-existing item that used to read
   `cleaned` with a silently unreadable subtree now reads `partial`/`failed`.
