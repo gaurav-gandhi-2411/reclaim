@@ -41,6 +41,11 @@ def measure(cache: str, out_dir: Path, home: str) -> dict[str, Any]:
     home = hx.require_safe_root(home)
     out_dir = Path(hx.require_safe_root(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Pin OUT_DIR's identity now that it exists; the write after the long walk must find the same
+    # directory (an out_dir swapped for a junction meanwhile would take the write).
+    out_id = hx.require_safe_root(out_dir).file_id
+    if out_id is None:
+        raise hx.ExcludedPathError(f"output dir {out_dir} does not exist after mkdir; refusing")
     t0 = time.monotonic()
     counters: hx.Counters = defaultdict(int)
     search_counters: hx.Counters = defaultdict(int)
@@ -134,7 +139,13 @@ def measure(cache: str, out_dir: Path, home: str) -> dict[str, Any]:
         "excluded_entries_skipped": skipped,
         "elapsed_s": round(time.monotonic() - t0, 1),
     }
-    (out_dir / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    # Re-validate right before the write: the walk may have taken minutes, and the write must not
+    # land in an excluded project through a junction swapped in for OUT_DIR (or an ancestor).
+    if hx.require_safe_root(out_dir).file_id != out_id:
+        raise hx.ExcludedPathError(f"output dir {out_dir} changed during the run; refusing")
+    tmp = out_dir / f"result.json.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(result, indent=1), encoding="utf-8")
+    tmp.replace(out_dir / "result.json")
     return result
 
 

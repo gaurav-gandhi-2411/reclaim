@@ -728,6 +728,11 @@ def test_non_local_drive_targets_are_refused(
 
 def test_local_volume_target_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hx, "_query_dos_device", lambda letter: [r"\Device\HarddiskVolume12"])
+
+    def not_found(path: Any, *a: Any, **k: Any) -> Any:
+        raise FileNotFoundError(2, "gone", None, 2)  # the fake drive has no real root to lstat
+
+    monkeypatch.setattr(os, "lstat", not_found)
     assert hx.require_safe_root(r"Z:\anything\ok") == r"Z:\anything\ok"
 
 
@@ -852,7 +857,7 @@ def test_ancestor_lstat_error_other_than_not_found_refuses(
     ancestor = str(tmp_path)
 
     def flaky(path: Any, *a: Any, **k: Any) -> Any:
-        if os.fspath(path) == ancestor:
+        if os.fspath(path).removeprefix("\\\\?\\") == ancestor:  # lstat goes via the \\?\ form
             raise PermissionError(13, "Access is denied")
         return real_lstat(path, *a, **k)
 
@@ -1246,3 +1251,153 @@ def test_allowlist_helper_refuses_a_colon_past_the_drive() -> None:
         hx._allowlisted_form(r"C:\fx\a:b", r"C:\fx\a:b")
     with pytest.raises(hx.ExcludedPathError, match="dot segment"):
         hx._allowlisted_form(r"a\C:\x", r"C:\cwd\a\C:\x")
+
+
+# ------------------------------------------------ round 4: out_dir swap, long paths, slashes
+
+
+def _rmdir_junction(link: Path) -> None:
+    """Remove a junction (only the link, never its target) with `cmd /c rmdir`."""
+    subprocess.run(  # noqa: S603 -- fixed argv, tmp_path argument
+        [os.path.expandvars(r"%ComSpec%"), "/c", "rmdir", str(link)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_out_dir_swapped_for_a_junction_during_the_run_gets_no_result_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _build(tmp_path)
+    proj = _fake_project(tmp_path)
+    out = tmp_path / "out"
+    real_find = hx.find_venvs
+
+    def find_and_swap(*a: Any, **k: Any) -> list[str]:
+        out.rename(tmp_path / "out_moved")
+        r = subprocess.run(  # noqa: S603 -- fixed argv, tmp_path arguments
+            [os.path.expandvars(r"%ComSpec%"), "/c", "mklink", "/J", str(out), str(proj)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r.returncode != 0:
+            pytest.skip(f"mklink /J unavailable: {r.stderr or r.stdout}")
+        return real_find(*a, **k)
+
+    monkeypatch.setattr(hx, "find_venvs", find_and_swap)
+    try:
+        with pytest.raises(hx.ExcludedPathError):
+            muc.measure(str(tree["cache"]), out, str(tree["home"]))
+        assert sorted(p.name for p in proj.iterdir()) == [".venv", "secret.txt"]
+        assert not list(proj.glob("result.json*"))
+    finally:
+        if os.path.lexists(out) and os.lstat(out).st_file_attributes & 0x400:
+            _rmdir_junction(out)
+
+
+def test_out_dir_replaced_by_another_directory_during_the_run_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _build(tmp_path)
+    out = tmp_path / "out"
+    real_find = hx.find_venvs
+
+    def find_and_replace(*a: Any, **k: Any) -> list[str]:
+        out.rename(tmp_path / "out_moved")
+        out.mkdir()
+        return real_find(*a, **k)
+
+    monkeypatch.setattr(hx, "find_venvs", find_and_replace)
+    with pytest.raises(hx.ExcludedPathError, match="changed during the run"):
+        muc.measure(str(tree["cache"]), out, str(tree["home"]))
+    assert not (out / "result.json").exists()
+
+
+@pytest.mark.parametrize(
+    "absolute",
+    ["C:\\fx\\CONIN$", "C:\\fx\\conout$.txt", "C:\\fx\\a\x01b", "C:\\fx\\a\x1fb"],
+)
+def test_allowlist_helper_refuses_console_devices_and_control_characters(absolute: str) -> None:
+    with pytest.raises(hx.ExcludedPathError, match="dot segment"):
+        hx._allowlisted_form(absolute, absolute)
+
+
+def test_measure_writes_result_json_through_a_temp_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _build(tmp_path)
+    out = tmp_path / "out"
+    replaced: list[tuple[str, str]] = []
+    real_replace = Path.replace
+
+    def spy(self: Path, target: Any) -> Any:
+        replaced.append((self.name, Path(target).name))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", spy)
+    muc.measure(str(tree["cache"]), out, str(tree["home"]))
+    assert len(replaced) == 1
+    assert replaced[0][0] != "result.json"
+    assert replaced[0][1] == "result.json"
+    assert sorted(p.name for p in out.iterdir()) == ["result.json"]
+    assert "cache_files" in json.loads((out / "result.json").read_text(encoding="utf-8"))
+
+
+def _long_dir(tmp_path: Path) -> str:
+    """`\\\\?\\` path of a real directory chain well past MAX_PATH (259) under tmp_path."""
+    base = "\\\\?\\" + str(tmp_path / "deep")
+    for i in range(7):
+        base += "\\" + f"seg{i}_" + "q" * 34
+    Path(base).mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def test_junction_ancestor_beyond_max_path_is_refused(tmp_path: Path, junction: Any) -> None:
+    proj = _fake_project(tmp_path)
+    link = junction(Path(_long_dir(tmp_path)) / "lnk", proj)
+    plain = str(link)[4:] + "\\.venv"
+    assert len(plain) > 259
+    with pytest.raises(hx.ExcludedPathError, match="junction/symlink"):
+        hx.require_safe_root(plain)
+    with pytest.raises(hx.ExcludedPathError, match="junction/symlink"):
+        list(hx.guarded_walk(plain))
+
+
+def test_long_nonexistent_output_path_with_clean_ancestors_is_accepted(tmp_path: Path) -> None:
+    base = _long_dir(tmp_path)[4:]
+    target = base + "\\not-yet\\out"
+    assert len(target) > 259
+    safe = hx.require_safe_root(target)
+    assert safe == target
+    assert safe.file_id is None
+    assert hx.require_safe_root(base).file_id is not None
+
+
+@pytest.mark.parametrize("err", [3, 5, 123])
+def test_ancestor_lstat_other_winerror_refuses_even_as_file_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: int
+) -> None:
+    real_lstat = os.lstat
+    missing = str(tmp_path / "child")
+
+    def fake(path: Any, *a: Any, **k: Any) -> Any:
+        if os.fspath(path).removeprefix("\\\\?\\") == missing:
+            raise FileNotFoundError(2, "gone", None, err)  # errno ENOENT, winerror `err`
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, "lstat", fake)
+    with pytest.raises(hx.ExcludedPathError, match="cannot verify"):
+        hx.require_safe_root(missing)
+
+
+def test_forward_slash_absolute_roots_are_accepted(tmp_path: Path) -> None:
+    root = tmp_path / "plain"
+    root.mkdir()
+    slashed = str(root).replace("\\", "/")
+    assert slashed[1:3] == ":/"
+    safe = hx.require_safe_root(slashed)
+    assert safe == str(root)
+    assert safe.file_id == (os.lstat(root).st_ino, os.lstat(root).st_dev)
+    assert hx.require_safe_root("//?/" + slashed) == str(root)

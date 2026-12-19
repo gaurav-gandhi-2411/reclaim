@@ -42,6 +42,7 @@ _DRIVE_RELATIVE = re.compile(r"[A-Za-z]:(?![\\/])")  # `C:x`, `C:`: depends on a
 _BAD_COMPONENT_CHARS = re.compile(r'[<>"|?*:\x00-\x1f]')
 _DOS_DEVICE_STEM = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$)", re.I)
 _LOCAL_VOLUME = re.compile(r"\\Device\\HarddiskVolume\d+", re.IGNORECASE)
+_LONG_PREFIX = "\\\\?\\"  # lstat through this form works past MAX_PATH (259 characters)
 _MAX_SUBST_DEPTH = 8  # a subst chain this long is a loop or an attack: refuse
 
 
@@ -255,11 +256,15 @@ def require_safe_root(path: str | os.PathLike[str]) -> SafeRoot:
     3. The drive letter is resolved with QueryDosDeviceW (no access to the target): every string of
        the mapping must be a HarddiskVolume, except that the active (first) one may be a `subst`
        target, which is checked like a root itself (steps 1-4, recursively); all else is refused.
-    4. `lstat` each ancestor from the drive down (non-excluded strings by step 1, so statting them
-       is allowed) and the path itself; refuse if any is a reparse point (junction/symlink), since
-       an innocent name can point into a project. A component that does not exist ends the walk
-       (an output dir that is still to be created). Any other lstat error refuses (fail closed).
+    4. `lstat` (through the `\\\\?\\` form, so long paths work) each ancestor from the drive down
+       (non-excluded strings by step 1, so statting them is allowed) and the path itself; refuse if
+       any is a reparse point (junction/symlink), since an innocent name can point into a project.
+       Only a genuine not-found (winerror 2) ends the walk (an output dir that is still to be
+       created); winerror 3, access denied and every other lstat error refuse (fail closed).
        The path's own (st_ino, st_dev) is returned on the result as `file_id`.
+
+    Residual: after a mid-walk drive remap or ancestor swap, the file-id comparison made at a
+    walk's first scan costs one `lstat` inside the (then different) target: no scan, no yield.
     """
     return _require_safe(path, 0)
 
@@ -273,10 +278,15 @@ def _require_safe(path: str | os.PathLike[str], depth: int) -> SafeRoot:
     chain = _ancestor_chain(absolute)
     for p in chain:
         try:
-            st = os.lstat(p)
-        except (FileNotFoundError, NotADirectoryError):
-            break
+            # `\\?\` form so a path past MAX_PATH is checked, not mistaken for "does not exist".
+            st = os.lstat(_LONG_PREFIX + p)
         except OSError as exc:
+            # Only a genuine not-found (ERROR_FILE_NOT_FOUND) on this component ends the walk:
+            # every ancestor above it was already checked, so the rest is an output dir still to be
+            # created. winerror 3 (path not found: a parent is "missing" yet it was just lstat'ed),
+            # 267, access denied and anything else cannot be told apart from a hidden link: refuse.
+            if isinstance(exc, FileNotFoundError) and getattr(exc, "winerror", None) == 2:
+                break
             raise ExcludedPathError(f"cannot verify {p} is not a link ({exc}); refusing") from exc
         if st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ExcludedPathError(
