@@ -1,46 +1,87 @@
 from __future__ import annotations
 
-# Ship-gate cases: hand-built fixtures for each term, then the adversarial candidates from the
-# hostile review (each must be refused, with the reason that names the term that caught it).
+# Ship-gate cases: hand-built coherent fixtures, one term per test, each pinned at its boundary.
+# (The adversarial candidates from both hostile reviews are in test_forecast_eval_adversarial.py.)
+#
+# Fixture shape. A "coherent" series has one origin per day d = 0..n-1 and a crossing on day n, so
+# truth(d) = n - d. The candidate's point is truth + err; an alert needs point <= 14, so its
+# standing alert starts ~12 d before the crossing. Baselines give bare points (no interval).
+import dataclasses
 import math
-from collections.abc import Callable
 
 import pytest
 
-from evals.forecast import backtest as bt
 from evals.forecast.backtest import OriginResult
-from evals.forecast.forecaster import Estimate, Forecaster, LastWeekDelta, LinearTrend7d, Unclear
-from evals.forecast.gate import Verdict, interval_problem, ship_gate
-from evals.forecast.series import DAY_S, History, Series
-from evals.forecast.synthetic import all_synthetic
+from evals.forecast.forecaster import Estimate, Forecast, Unclear
+from evals.forecast.gate import Verdict, _over, interval_problem, ship_gate
+from evals.forecast.metrics import ReferenceInterval
+from evals.forecast.series import DAY_S
 
-Row = tuple[float | None, float | None, float | None]  # (point, lo, hi); point None = Unclear
 Results = dict[str, dict[str, list[OriginResult]]]
+N = 80
+# Reference interval = baseline "a"'s point + [2, 8]: with a's error of 5 it misses by 7 d, so its
+# Winkler score is 6 + 10 x 7 = 76. Any sane candidate beats it; the tests that need it tight
+# build their own.
+REF = ReferenceInterval("a", 2.0, 8.0, 99, (1, 2))
 
 
-def mk(
-    fn: Callable[[int], Row],
-    n: int = 100,
-    truth: Callable[[int], float | None] = lambda d: 20.0,
-    window: float = 30.0,
+def coherent(
+    n: int = N,
+    err: float = 2.0,
+    hits: int | None = None,
+    half: float = 3.0,
     series: str = "s",
+    ivs: bool = True,
+    floor: float = 0.0,
+    abstain: range | set[int] = frozenset(),
+    window: float = 30.0,
 ) -> list[OriginResult]:
+    """Candidate rows. Origin d < hits has an interval holding the truth, the rest an interval
+    whose lo is 0.5 d above it (a miss); coverage = hits / n. `floor` lifts the point (no alerts
+    when above 14); `abstain` origins are Unclear."""
+    hits = int(0.8 * n) if hits is None else hits
     out = []
     for d in range(n):
-        p, lo, hi = fn(d)
-        f = Unclear("x") if p is None else Estimate(p, lo, hi)
-        out.append(OriginResult(series, d * DAY_S, f, truth(d), window))
+        truth = float(n - d)
+        f: Forecast
+        if d in abstain:
+            f = Unclear("x")
+        else:
+            p = max(truth + err, floor)
+            if not ivs:
+                f = Estimate(p)
+            elif d < hits:
+                f = Estimate(p, p - half, p + half)
+            else:
+                f = Estimate(p, truth + 0.5, p + half)
+        out.append(OriginResult(series, d * DAY_S, f, truth, window))
     return out
 
 
-def calibrated(err: float, hits: int) -> Callable[[int], Row]:
-    """Point = truth(20) + err. The first `hits` origins' interval holds the truth, the rest do
-    not (lo above truth but still <= point): coverage = hits / n. Median width 6 (hits > half)."""
-    return lambda d: (20 + err, 19.0, 20 + err + 1) if d < hits else (20 + err, 20.5, 20 + err + 1)
+def base(
+    err: float = 5.0,
+    n: int = N,
+    series: str = "s",
+    floor: float = 0.0,
+    abstain: range | set[int] = frozenset(),
+) -> list[OriginResult]:
+    """Baseline rows: bare points truth + err (no interval)."""
+    out = []
+    for d in range(n):
+        truth = float(n - d)
+        f: Forecast = Unclear("x") if d in abstain else Estimate(max(truth + err, floor))
+        out.append(OriginResult(series, d * DAY_S, f, truth, 30.0))
+    return out
 
 
-def point_only(err: float, abstain_below: int = 0) -> Callable[[int], Row]:
-    return lambda d: (None, None, None) if d < abstain_below else (20 + err, None, None)
+def never(
+    series: str, n: int, answer: Forecast, k: int, window: float = 30.0
+) -> list[OriginResult]:
+    """A never-crossing series: `answer` on the first k origins, Unclear on the rest."""
+    return [
+        OriginResult(series, d * DAY_S, answer if d < k else Unclear("x"), None, window)
+        for d in range(n)
+    ]
 
 
 def res(cand: list[OriginResult], a: list[OriginResult], b: list[OriginResult]) -> Results:
@@ -48,54 +89,73 @@ def res(cand: list[OriginResult], a: list[OriginResult], b: list[OriginResult]) 
 
 
 def good() -> Results:
-    return res(mk(calibrated(2, 80)), mk(point_only(5)), mk(point_only(5)))
+    return res(coherent(), base(5), base(5))
 
 
-def gate(r: Results) -> Verdict:
-    return ship_gate("cand", ["a", "b"], r)
+def gate(r: Results, ref: ReferenceInterval | None = REF) -> Verdict:
+    return ship_gate("cand", ["a", "b"], r, ref)
 
 
 def has(v: Verdict, text: str) -> bool:
     return any(text in r for r in v.reasons)
 
 
+def swap(rs: list[OriginResult], i: int, f: Forecast) -> list[OriginResult]:
+    return [dataclasses.replace(r, forecast=f) if j == i else r for j, r in enumerate(rs)]
+
+
+def add(r: Results, series: str, cand: list[OriginResult], ab: list[OriginResult] | None = None):  # type: ignore[no-untyped-def]
+    """Add `series` to every forecaster (baselines get `ab`, default nothing)."""
+    r["cand"][series] = cand
+    for name in ("a", "b"):
+        if ab is not None:
+            r[name][series] = ab
+    return r
+
+
 def test_gate_ships_a_better_calibrated_honest_candidate() -> None:
     v = gate(good())
     assert v.ship and v.reasons == [] and v.per_series_wins == {"s": True}
-    assert v.details["n_common"] == 100 and v.details["candidate_median_ae_common"] == 2.0
+    assert v.details["n_common"] == N and v.details["candidate_median_ae_common"] == 2.0
+    assert v.details["median_lead_days"] == 12.0 and v.details["missed_alerts"] == 0
 
 
-@pytest.mark.parametrize("hits,ok", [(70, True), (90, True), (69, False), (91, False)])
+@pytest.mark.parametrize("hits,ok", [(56, True), (72, True), (55, False), (73, False)])
 def test_coverage_tolerance_is_exactly_ten_points(hits: int, ok: bool) -> None:
-    v = gate(res(mk(calibrated(2, hits)), mk(point_only(5)), mk(point_only(5))))
-    assert v.ship is ok and has(v, "coverage") is (not ok)
+    v = gate(res(coherent(hits=hits), base(5), base(5)))
+    assert v.ship is ok and has(v, "coverage 0.") is (not ok)
 
 
 @pytest.mark.parametrize("order", [["a", "b"], ["b", "a"]])
-def test_every_baseline_must_be_beaten_not_just_the_first(order: list[str]) -> None:
-    r = {"cand": {"s": mk(calibrated(2, 80))}, "a": {"s": mk(point_only(5))}}
-    r["b"] = {"s": mk(point_only(1.5))}  # b is better than the candidate (MAE 1.5 < 2)
-    v = ship_gate("cand", order, r)
+def test_every_baseline_must_be_beaten_by_two_percent_not_just_the_first(order: list[str]) -> None:
+    # Candidate MAE 2.0. The bar is 0.98 x the baseline's: 2.0408... d.
+    def with_b(err: float) -> Verdict:
+        r = {"cand": {"s": coherent()}, "a": {"s": base(5)}, "b": {"s": base(err)}}
+        return ship_gate("cand", order, r, REF)
+
+    v = with_b(1.5)  # b is better than the candidate
     assert not v.ship and has(v, "does not beat b") and not has(v, "does not beat a")
-    r["b"] = {"s": mk(point_only(2))}  # a tie is not a win
-    assert not ship_gate("cand", order, r).ship
+    assert not with_b(2.0).ship  # a tie is not a win
+    v = with_b(2.04)  # 0.98 x 2.04 = 1.9992 < 2: better, but not by 2%
+    assert not v.ship and has(v, "does not beat b") and has(v, "by 2%")
+    assert with_b(2.05).ship  # 0.98 x 2.05 = 2.009 >= 2
 
 
 def test_gate_fails_closed_on_degenerate_inputs() -> None:
     r = good()
-    assert not ship_gate("cand", [], r).ship  # nothing to beat is not a win
-    assert has(ship_gate("cand", [], r), "no baselines")
-    assert has(ship_gate("cand", ["a", "a"], r), "duplicate baseline")
-    assert has(ship_gate("cand", ["a", "cand"], r), "own baseline")
-    assert has(ship_gate("cand", ["a", "zzz"], r), "without results")
-    missing = ship_gate("nope", ["a", "b"], r)  # no KeyError
+    assert not ship_gate("cand", [], r, REF).ship  # nothing to beat is not a win
+    assert has(ship_gate("cand", [], r, REF), "no baselines")
+    assert has(ship_gate("cand", ["a", "a"], r, REF), "duplicate baseline")
+    assert has(ship_gate("cand", ["a", "cand"], r, REF), "own baseline")
+    assert has(ship_gate("cand", ["a", "zzz"], r, REF), "without results")
+    missing = ship_gate("nope", ["a", "b"], r, REF)  # no KeyError
     assert missing.ship is False and has(missing, "no results") and missing.per_series_wins == {}
-    assert not ship_gate("cand", ["a", "b"], {"cand": {}, "a": {}, "b": {}}).ship
+    assert not ship_gate("cand", ["a", "b"], {"cand": {}, "a": {}, "b": {}}, REF).ship
 
 
 @pytest.mark.parametrize("n,ok", [(50, True), (49, False)])
 def test_minimum_common_support_is_fifty_pooled(n: int, ok: bool) -> None:
-    v = gate(res(mk(calibrated(2, n * 8 // 10), n), mk(point_only(5), n), mk(point_only(5), n)))
+    v = gate(res(coherent(n), base(5, n), base(5, n)))
     assert v.ship is ok and has(v, "common support n=") is (not ok)
 
 
@@ -110,258 +170,328 @@ def test_minimum_common_support_is_fifty_pooled(n: int, ok: bool) -> None:
         ((22.0, 19.0, None), "only one interval bound"),
     ],
 )
-def test_an_invalid_interval_fails_the_gate_with_a_clear_reason(row: Row, why: str) -> None:
-    base = calibrated(2, 80)
-    cand = mk(lambda d: row if d == 3 else base(d))
-    v = gate(res(cand, mk(point_only(5)), mk(point_only(5))))
-    assert not v.ship and has(v, "invalid estimate on 1 of 100") and has(v, why)
+def test_an_invalid_interval_fails_the_gate_with_a_clear_reason(
+    row: tuple[float, float | None, float | None], why: str
+) -> None:
+    cand = swap(coherent(), 3, Estimate(*row))
+    v = gate(res(cand, base(5), base(5)))
+    assert not v.ship and has(v, f"invalid estimate on 1 of {N}") and has(v, why)
 
 
 def test_interval_problem_accepts_valid_and_missing_intervals() -> None:
     assert interval_problem(Estimate(5.0)) is None
-    assert interval_problem(Estimate(5.0, 5.0, 5.0)) is None  # zero width is valid (but see width)
+    assert interval_problem(Estimate(5.0, 5.0, 5.0)) is None  # zero width is valid
 
 
-def test_a_candidate_with_no_intervals_cannot_ship() -> None:
-    v = gate(res(mk(point_only(2)), mk(point_only(5)), mk(point_only(5))))
-    assert not v.ship and has(v, "coverage n/a")
+def test_every_estimate_must_carry_an_interval_and_a_missing_one_is_a_miss() -> None:
+    bare = gate(res(coherent(ivs=False), base(5), base(5)))
+    assert not bare.ship and has(bare, f"{N} of {N} estimates carry no interval")
+    assert bare.details["coverage_pooled"] == 0.0  # all misses, not n/a
+    # 56 hits is exactly 0.70 and ships; one hit replaced by a bare point is a miss: 55 / 80.
+    ok = coherent(hits=56)
+    assert gate(res(ok, base(5), base(5))).ship
+    one_bare = swap(ok, 0, Estimate(ok[0].forecast.point_days))  # type: ignore[union-attr]
+    v = gate(res(one_bare, base(5), base(5)))
+    assert not v.ship and has(v, "1 of 80 estimates carry no interval") and has(v, "coverage 0.6")
 
 
-def test_width_is_capped_at_four_times_the_candidates_own_mae() -> None:
-    # MAE 2 -> the cap is 8 d. Every interval holds the truth and the point (coverage 0.8 via the
-    # 20 zero-width misses is irrelevant here: the median is what is capped).
-    def wide(width: float) -> Callable[[int], Row]:
-        return lambda d: (22.0, 22 - width / 2, 22 + width / 2) if d < 80 else (22.0, 22.0, 22.0)
-
-    assert gate(res(mk(wide(8.0)), mk(point_only(5)), mk(point_only(5)))).ship
-    v = gate(res(mk(wide(8.5)), mk(point_only(5)), mk(point_only(5))))
-    assert not v.ship and has(v, "median interval width 8.50 d > 4.0 x own MAE")
+def test_coverage_is_not_assessable_when_every_answer_is_beyond_the_horizon() -> None:
+    far = [dataclasses.replace(r, forecast=Estimate(100.0, 95.0, 120.0)) for r in coherent()]
+    v = gate(res(far, base(5), base(5)))
+    assert not v.ship and has(v, "coverage n/a") and has(v, "abstention")
 
 
-def test_abstaining_where_a_crossing_happens_is_capped_relative_to_the_best_baseline() -> None:
-    def case(cand_abstain: int, base_abstain: int, n: int = 200) -> bool:
-        def cand(d: int) -> Row:  # 80% of the answers hold the truth (d % 5 != 0)
-            if d < cand_abstain:
-                return (None, None, None)
-            return (22.0, 19.0, 23.0) if d % 5 else (22.0, 20.5, 23.0)
+def test_a_beyond_horizon_upper_bound_is_an_abstention_not_a_coverage_hit() -> None:
+    wide = [
+        dataclasses.replace(r, forecast=Estimate(r.forecast.point_days, 0.0, 1e6))  # type: ignore[union-attr]
+        for r in coherent()
+    ]
+    v = gate(res(wide, base(5), base(5)))
+    assert not v.ship and v.details["n_beyond_horizon"] == N and v.details["n_interval"] == 0
 
-        r = res(mk(cand, n), mk(point_only(5, base_abstain), n), mk(point_only(5, base_abstain), n))
+
+def test_the_countable_interval_count_is_at_least_fifty_and_half_the_estimates() -> None:
+    def far_first(k: int) -> Verdict:
+        """The first k origins (truth far from the crossing) answer past the horizon: they are
+        abstentions for coverage but still scored for MAE."""
+        cand = coherent(hits=71)  # d >= 35: 36 hits + 9 misses of the 45 countable = 0.8
+        for d in range(k):
+            p = cand[d].forecast.point_days  # type: ignore[union-attr]
+            cand = swap(cand, d, Estimate(p, p - 1.0, 91.0))
+        return gate(res(cand, base(5), base(5)))
+
+    assert far_first(30).ship  # 50 countable of 80
+    v = far_first(31)  # 49 countable: >= half of 80 but under the absolute floor of 50
+    assert not v.ship and has(v, "only 49 countable intervals for 80 estimates")
+
+
+def test_the_countable_interval_share_must_reach_half_of_the_estimates() -> None:
+    # 80 countable outcomes plus k estimates on a never-crossing series whose interval reaches
+    # past the observed window (undetermined, excluded): 80 / (80 + k) must be >= 0.5.
+    def with_undetermined(k: int) -> Verdict:
+        r = good()
+        und = Estimate(50.0, 40.0, 60.0)  # point beyond the 30 d window: no false crossing
+        add(r, "u", never("u", k, und, k), [])
+        return gate(r)
+
+    assert with_undetermined(80).ship
+    v = with_undetermined(81)
+    assert not v.ship and has(v, "only 80 countable intervals for 161 estimates")
+
+
+def test_per_scenario_coverage_floor_applies_from_ten_outcomes() -> None:
+    def with_t(hits: int, n: int) -> Verdict:
+        r = {"cand": {"s": coherent(hits=72), "t@1": coherent(n, hits=hits, series="t@1")}}
+        r["a"] = {"s": base(5), "t@1": base(5, n, "t@1")}
+        r["b"] = {"s": base(5), "t@1": base(5, n, "t@1")}
+        return gate(r)
+
+    assert with_t(5, 10).ship  # exactly 0.5: not below the floor
+    v = with_t(4, 10)  # 0.4 on 10 outcomes; pooled 76 / 90 = 0.84 is fine
+    assert not v.ship and has(v, "coverage 0.400 < 0.5 on scenario t") and not has(v, "outside")
+    assert with_t(3, 9).ship  # 9 outcomes: too few to judge a scenario
+
+
+def test_abstaining_near_the_crossing_is_capped_relative_to_the_best_baseline() -> None:
+    # Near origins: truth <= 30, i.e. d = 50..79 (30 of them). Abstentions sit on d = 50...
+    def case(k_cand: int, a_abs: int, b_abs: int) -> bool:
+        r = res(
+            coherent(abstain=range(50, 50 + k_cand)),
+            base(5, abstain=range(50, 50 + a_abs)),
+            base(5, abstain=range(50, 50 + b_abs)),
+        )
         return gate(r).ship
 
-    assert case(45, 25) and not case(46, 25)  # best baseline 25/200 + 0.10 = 0.225
-    assert case(60, 80) and not case(61, 80)  # baselines 40% abstain: the 0.30 ceiling binds
-    assert case(20, 0) and not case(21, 0)  # baselines never abstain: cap = 0.10 = 20/200
+    assert case(3, 0, 0) and not case(4, 0, 0)  # best baseline 0/30 + 0.10 = 3/30
+    # Different baselines: the cap follows the BEST one (0.10), not the worst (0.50 -> 0.30).
+    assert not case(4, 0, 12) and case(3, 0, 12)
+    assert not case(4, 12, 0)
+    assert case(9, 15, 15) and not case(10, 15, 15)  # both baselines 0.5: the 0.30 ceiling binds
 
 
-def test_abstaining_on_origins_with_no_crossing_is_correct_and_not_counted() -> None:
-    flat = mk(lambda d: (None, None, None), 100, lambda d: None, series="flat")
-    base_flat = mk(point_only(5), 100, lambda d: None, series="flat")  # baselines answer there
+def test_abstention_far_from_the_crossing_is_free_and_warm_up_does_not_fail_a_candidate() -> None:
+    # Review 2 M4: a candidate that needs a long window (a 21-day Theil-Sen is the example)
+    # abstains on the early origins only. Truth > 30 d there: not judged.
     r = good()
-    for name, extra in (("cand", flat), ("a", base_flat), ("b", base_flat)):
-        r[name]["flat"] = extra
+    far = coherent(abstain=range(0, 20))  # truth 80..61
+    r["cand"]["s"] = far
     v = gate(r)
     assert v.ship, v.reasons
-    assert v.details["abstention_on_crossings"] == 0.0
+    assert v.details["abstention_near_crossings"] == 0.0 and v.details["n_common"] == N - 20
 
 
-def flat_with(answer: Row, k: int) -> Results:
-    """good() plus a never-crossing series where the candidate gives `answer` on k of 100
-    origins (window 30) and abstains on the rest; the baselines answer everywhere."""
-    r = good()
-    cand = mk(lambda d: answer if d < k else (None, None, None), 100, lambda d: None, 30.0, "flat")
-    base = mk(point_only(5), 100, lambda d: None, 30.0, "flat")
-    r["cand"]["flat"], r["a"]["flat"], r["b"]["flat"] = cand, base, base
-    return r
+def test_over_has_a_one_billionth_tolerance_and_nan_is_over() -> None:
+    assert not _over(0.1, 0.1) and not _over(0.1 + 1e-12, 0.1)
+    assert _over(0.1005, 0.1) and _over(0.1 + 1e-6, 0.1)  # 1e-3 slack would pass both
+    assert _over(math.nan, 0.1) and not _over(None, 0.1)
 
 
-def test_false_crossing_rate_is_capped_at_ten_percent() -> None:
-    cries = (20.0, 18.0, 25.0)  # "full in 20 days" with the observed window 30 d: a false crossing
-    assert gate(flat_with(cries, 10)).ship  # 10 of 100 no-crossing origins: exactly the cap
-    v = gate(flat_with(cries, 11))
+def test_no_origins_near_a_crossing_means_abstention_is_not_assessable() -> None:
+    r = res(coherent(), base(5), base(5))
+    far_only = {
+        k: [x for x in v if x.truth_days and x.truth_days > 30] for k, v in r["cand"].items()
+    }
+    r["cand"] = far_only
+    v = gate({**r, "a": {"s": base(5)}})
+    assert not v.ship and has(v, "abstention not assessable")
+
+
+def test_a_candidate_that_never_warns_is_refused() -> None:
+    # Review 2 B2: point floored at 14.01 d -> no alert is ever raised.
+    def run(floor_cand: float, floor_base: float = 0.0) -> Verdict:
+        r = {"cand": {}, "a": {}, "b": {}}
+        for s in ("s", "s2"):
+            r["cand"][s] = coherent(series=s, floor=floor_cand, half=15.0)
+            r["a"][s] = base(5, series=s, floor=floor_base)
+            r["b"][s] = base(5, series=s, floor=floor_base)
+        return gate(r)
+
+    assert run(0.0).ship
+    v = run(14.01)
+    assert not v.ship and has(v, "2 of 2 crossings missed > best baseline's 0")
+    assert has(v, "no crossing was warned about")
+
+
+def test_missed_alerts_may_equal_but_not_exceed_the_best_baselines() -> None:
+    # s2 is a short series (truth 14..1, point floored at 14.01: never an alert). Both baselines
+    # miss it, so the best baseline's missed count is 1 and the candidate may miss 1, not 2.
+    def run(cand_s_floor: float) -> Verdict:
+        r = {"cand": {}, "a": {}, "b": {}}
+        r["cand"]["s"] = coherent(floor=cand_s_floor, half=15.0)
+        r["cand"]["s2"] = coherent(14, series="s2", floor=14.01, half=15.0, hits=14)
+        for b in ("a", "b"):
+            r[b]["s"] = base(5)
+            r[b]["s2"] = base(5, 14, "s2", floor=14.01)
+        # the baselines' extra miss on s2 is theirs too; only the candidate's s varies
+        return gate(r)
+
+    ok = run(0.0)
+    assert ok.ship, ok.reasons
+    assert ok.details["missed_alerts"] == 1 and ok.details["best_baseline_missed_alerts"] == 1
+    bad = run(14.01)  # now it misses s as well: 2 > 1
+    assert not bad.ship and has(bad, "2 of 2 crossings missed > best baseline's 1")
+
+
+@pytest.mark.parametrize("err,ok", [(7.0, True), (6.0, True), (8.0, False), (9.0, False)])
+def test_median_lead_on_warned_crossings_must_be_at_least_seven_days(err: float, ok: bool) -> None:
+    # Alert starts when truth + err <= 14, i.e. lead = 14 - err. Baselines are 1.5 d worse (the 2%
+    # margin) and so alert later. err 8 -> lead 6 (a miss, but not worse than the baselines').
+    half = err + 1.0
+    r = res(coherent(err=err, half=half), base(err + 1.5), base(err + 1.5))
+    v = gate(r)
+    assert v.ship is ok, v.reasons
+    assert has(v, "median lead") is (not ok)
+    assert v.details["median_lead_days"] == 14.0 - err
+
+
+def test_false_crossing_rate_is_capped_at_ten_percent_pooled_and_per_scenario() -> None:
+    def flat_with(answer: Estimate, k: int) -> Verdict:
+        r = good()
+        add(r, "flat", never("flat", 100, answer, k), [])
+        return gate(r)
+
+    cries = Estimate(20.0, 18.0, 35.0)  # "full in 20 days" with the observed window 30 d
+    assert flat_with(cries, 10).ship  # 10 of 100 no-crossing origins: exactly the cap
+    v = flat_with(cries, 11)
     assert not v.ship and has(v, "false-crossing rate 0.110 > 0.1 on pooled")
-    assert has(v, "false-crossing rate 0.110 > 0.1 on series flat")
+    assert has(v, "false-crossing rate 0.110 > 0.1 on scenario flat")
+    # A point exactly at the window end is inside it (<=): review 2 mutant 4.
+    assert not flat_with(Estimate(30.0, 28.0, 35.0), 11).ship
+    assert flat_with(Estimate(30.001, 28.0, 35.0), 11).ship
 
 
 def test_a_far_forecast_on_a_never_crossing_series_is_not_a_false_crossing() -> None:
-    assert gate(flat_with((500.0, 400.0, 600.0), 100)).ship  # beyond the window: undetermined
+    far = Estimate(50.0, 40.0, 60.0)  # past the 30 d window, inside the horizon: undetermined
+    r = good()
+    add(r, "flat", never("flat", 80, far, 80), [])
+    v = gate(r)
+    assert v.ship, v.reasons
+    assert v.details["censored_excluded_pooled"] == 80 and v.details["censored_missed_pooled"] == 0
+    assert v.details["coverage_by_scenario"] == {"s": 0.8, "flat": None}
 
 
 def test_censored_intervals_ending_inside_the_window_count_as_misses_in_coverage() -> None:
-    # 100 hits-or-misses at 0.80 plus 30 censored origins whose interval ends inside the window:
-    # the truth is known to be outside, so coverage = 80/130 = 0.615, not 0.80.
-    v = gate(flat_with((20.0, 18.0, 25.0), 10))
-    assert v.details["censored_missed_pooled"] == 10
-    r = flat_with((500.0, 400.0, 600.0), 30)  # undetermined: excluded, and counted, not missed
+    # 64 hits of 80, plus 10 censored origins whose interval ends inside the window: the truth is
+    # known to be outside, so coverage = 64 / 90, not 64 / 80.
+    r = good()
+    add(r, "flat", never("flat", 100, Estimate(20.0, 18.0, 25.0), 10), [])
     v = gate(r)
-    assert v.ship and v.details["censored_excluded_pooled"] == 30
-    assert v.details["censored_excluded_by_series"] == {"s": 0, "flat": 30}
-    assert v.details["coverage_by_series"] == {"s": 0.8, "flat": None}
-    assert v.details["coverage_pooled"] == 0.8
+    assert v.details["censored_missed_pooled"] == 10
+    assert v.details["coverage_pooled"] == pytest.approx(64 / 90)
 
 
 def stray_alerts(k: int) -> Results:
-    """A coherent crossing series (truth = 100 - d) the candidate warns about in time, plus k
+    """A coherent crossing series the candidate warns about in time (12 true alerts), plus k
     alerts on a never-crossing series whose window (5 d) is shorter than the 10 d point, so they
     are false alerts but not false crossings."""
-
-    def near(d: int) -> Row:
-        p = 100.0 - d + 1  # error 1
-        return (p, p - 2, p + 3) if d % 5 else (p, p - 0.5, p + 2)  # 80% hits
-
-    main = mk(near, 100, lambda d: 100.0 - d)
-    flat = mk(lambda d: (10.0, 9.0, 11.0) if d < k else (None, None, None), 20,
-              lambda d: None, 5.0, "flat")  # fmt: skip
-    base = mk(lambda d: (100.0 - d + 5, None, None), 100, lambda d: 100.0 - d)
-    return {
-        "cand": {"s": main, "flat": flat},
-        "a": {"s": base, "flat": []},
-        "b": {"s": base, "flat": []},
-    }
+    r = good()
+    add(r, "flat", never("flat", 20, Estimate(10.0, 9.0, 11.0), k, window=5.0), [])
+    return r
 
 
-def test_false_alert_rate_is_capped_pooled_and_per_series() -> None:
-    assert gate(stray_alerts(0)).ship  # 13 true alerts, no false ones
-    assert gate(stray_alerts(4)).ship  # 4 of 17 = 0.235 pooled; per-series n < 5: no veto
-    v = gate(stray_alerts(6))  # 6 of 19 = 0.316 pooled, and 6 of 6 on the flat series
-    assert not v.ship and has(v, "false-alert rate 0.316 > 0.25 on pooled")
-    assert has(v, "false-alert rate 1.000 > 0.25 on series flat")
+def test_false_alerts_on_a_never_crossing_scenario_are_capped_from_the_first_alert() -> None:
+    # Review 2 M2: 4 cries per series used to stay under MIN_RATE_N = 5. Nothing ever crosses on
+    # "flat", so every alert there is false: one is enough.
+    assert gate(stray_alerts(0)).ship  # 12 true alerts, no false ones
+    v = gate(stray_alerts(1))  # 1 of 13 pooled = 0.08 is fine; 1 of 1 on the scenario is not
+    assert not v.ship and has(v, "false-alert rate 1.000 > 0.25 on scenario flat")
+    assert not has(v, "on pooled")
+    v = gate(stray_alerts(6))  # 6 of 18 = 0.333 pooled too
+    assert has(v, "false-alert rate 0.333 > 0.25 on pooled")
+
+
+def _scenario_with_crossing_and_k_false_alerts(k: int) -> Results:
+    """Scenario "w" has a crossing series (no alerts raised, both baselines miss it too) and a
+    never-crossing one with k false alerts; "s" and "s2" dilute the pooled rate under the cap."""
+    r = {"cand": {}, "a": {}, "b": {}}
+    for s in ("s", "s2"):
+        r["cand"][s] = coherent(series=s)
+        r["a"][s] = r["b"][s] = base(5, series=s)
+    r["cand"]["w@2"] = coherent(10, series="w@2", floor=14.01, half=15.0, hits=10)
+    r["a"]["w@2"] = r["b"]["w@2"] = base(5, 10, "w@2", floor=14.01)
+    r["cand"]["w@1"] = never("w@1", 20, Estimate(10.0, 9.0, 11.0), k, window=5.0)
+    return r
+
+
+def test_per_scenario_rates_need_five_alerts_when_the_scenario_has_a_crossing() -> None:
+    assert gate(_scenario_with_crossing_and_k_false_alerts(4)).ship  # 4 alerts: below MIN_RATE_N
+    v = gate(_scenario_with_crossing_and_k_false_alerts(5))  # 5 of 5 false on scenario w
+    assert not v.ship and has(v, "false-alert rate 1.000 > 0.25 on scenario w")
+    assert not has(v, "on pooled")  # 5 of 31 pooled = 0.16
+
+
+def test_per_scenario_false_crossing_rate_needs_five_no_crossing_origins() -> None:
+    def run(n_origins: int) -> Verdict:
+        r = good()
+        add(r, "flat", never("flat", 100, Unclear("x"), 0), [])  # dilutes the pooled rate
+        r["cand"]["u"] = [
+            OriginResult("u", d * DAY_S, Estimate(20.0, 18.0, 25.0) if d == 0 else Unclear("x"),
+                         None, 30.0)
+            for d in range(n_origins)
+        ]  # fmt: skip
+        return gate(r)
+
+    assert run(4).ship  # 1 of 4 = 0.25 per scenario, but only 4 origins behind it
+    v = run(5)  # 1 of 5 = 0.2 > 0.1
+    assert not v.ship and has(v, "false-crossing rate 0.200 > 0.1 on scenario u")
+    assert not has(v, "on pooled")
+
+
+def tight_reference_results(widen: float) -> tuple[Results, ReferenceInterval]:
+    """Candidate and baseline "a" both exact (err 0, 50 origins); a's reference interval is
+    [p - 3, p + 3] (Winkler 6). The candidate's intervals are [p - h, p + h] around the truth."""
+    n = 50
+    cand = [
+        OriginResult("s", d * DAY_S, Estimate(float(n - d), n - d - widen, n - d + widen),
+                     float(n - d), 30.0)
+        for d in range(n)
+    ]  # fmt: skip
+    a = base(0.0, n)
+    return {"cand": {"s": cand}, "a": {"s": a}, "b": {"s": base(1.0, n)}}, ReferenceInterval(
+        "a", -3.0, 3.0, n, (1,)
+    )
+
+
+def test_winkler_score_may_equal_but_not_exceed_the_references() -> None:
+    r, ref = tight_reference_results(3.0)  # width 6 everywhere, all hits: 6.0 vs 6.0
+    v = gate(r, ref)
+    assert not has(v, "Winkler"), v.reasons  # equal passes (other terms may still object)
+    assert v.details["winkler_candidate"] == pytest.approx(v.details["winkler_reference"])
+    r, ref = tight_reference_results(3.01)  # 6.02 vs 6.0
+    assert has(gate(r, ref), "mean Winkler score")  # a hair wider than the reference: refused
+
+
+def test_winkler_needs_a_reference_a_present_baseline_and_fifty_common_origins() -> None:
+    assert has(gate(good(), None), "no reference interval given")
+    ghost = ReferenceInterval("zzz", 0.0, 0.0, 10, (1,))
+    assert has(gate(good(), ghost), "reference baseline 'zzz' has no results")
+    r = res(coherent(40), base(5, 40), base(5, 40))
+    assert has(gate(r), "Winkler support n=40 < 50")
+
+
+def test_winkler_is_compared_on_the_origins_both_candidate_and_reference_baseline_answered() -> (
+    None
+):
+    # The candidate is superb where the reference baseline answers (s) and awful on "x", where
+    # that baseline abstains. Scoring the candidate on all of its own origins would blame it for
+    # x, scoring the reference there is impossible: the comparison must use the common origins.
+    r = good()
+    wide = [
+        OriginResult("x", d * DAY_S, Estimate(60.0 - d + 2, 0.0, 90.0), 60.0 - d, 30.0)
+        for d in range(60)
+    ]  # Winkler ~85 each
+    r["cand"]["x"] = wide
+    r["a"]["x"] = [OriginResult("x", d * DAY_S, Unclear("x"), 60.0 - d, 30.0) for d in range(60)]
+    r["b"]["x"] = r["a"]["x"]
+    v = gate(r, ReferenceInterval("a", 2.0, 8.0, 99, (1,)))
+    assert v.details["winkler_n_common"] == N  # the 80 origins of s only
+    assert not has(v, "Winkler"), v.reasons
 
 
 def test_per_series_wins_and_coverage_are_reported_not_hidden() -> None:
     r = good()
-    r["cand"]["t"] = mk(calibrated(9, 80), series="t")  # much worse than baselines on series t
-    r["a"]["t"] = r["b"]["t"] = mk(point_only(1), series="t")
+    r["cand"]["t"] = coherent(60, err=9.0, half=10.0, hits=48, series="t")
+    r["a"]["t"] = r["b"]["t"] = base(1.0, 60, "t")  # much better than the candidate on t
     v = gate(r)
     assert v.per_series_wins == {"s": True, "t": False}
-    assert v.details["coverage_by_series"] == {"s": 0.8, "t": 0.8}
-
-
-# ---- adversarial candidates (the hostile review's probes) against the real synthetic series ---
-
-SERIES = all_synthetic()
-BASES = [LinearTrend7d(), LastWeekDelta()]
-BN = [b.name for b in BASES]
-
-
-@pytest.fixture(scope="module")
-def base_results() -> Results:
-    return {b.name: {s.name: bt.backtest(s, b) for s in SERIES} for b in BASES}
-
-
-def verdict(cand_factory: Callable[[Series], Forecaster], base_results: Results) -> Verdict:
-    r = dict(base_results)
-    r["cand"] = {s.name: bt.backtest(s, cand_factory(s)) for s in SERIES}
-    return ship_gate("cand", BN, r)
-
-
-class Named:
-    name = "cand"
-
-
-class Wolf(Named):
-    """Cries "full in 3 days" wherever the linear baseline abstains (the flat disk)."""
-
-    def forecast(self, history: History) -> Estimate | Unclear:
-        p = LinearTrend7d().forecast(history)
-        if isinstance(p, Unclear):
-            return Estimate(3.0, 2.0, 4.0)
-        return Estimate(p.point_days * 0.97, p.point_days * 0.7, p.point_days * 1.3)
-
-
-class FlatLiar(Named):
-    def forecast(self, history: History) -> Estimate | Unclear:
-        p = LinearTrend7d().forecast(history)
-        if isinstance(p, Unclear):
-            return Estimate(5.0, 4.0, 6.0)
-        return Estimate(p.point_days, p.point_days * 0.5, p.point_days * 1.5)
-
-
-class InfMix(Named):
-    """Four of five intervals infinite, one zero-width: lands on ~80% coverage by construction."""
-
-    def __init__(self) -> None:
-        self.i = 0
-
-    def forecast(self, history: History) -> Estimate | Unclear:
-        p = LinearTrend7d().forecast(history)
-        if isinstance(p, Unclear):
-            return p
-        self.i += 1
-        if self.i % 5:
-            return Estimate(p.point_days * 0.97, -math.inf, math.inf)
-        return Estimate(p.point_days * 0.97, p.point_days, p.point_days)
-
-
-class Ab(Named):
-    """Answers only once the disk is within ~1.5 points of the threshold, abstains elsewhere."""
-
-    def forecast(self, history: History) -> Estimate | Unclear:
-        if history.used[-1] < 0.885 * history.total[-1]:
-            return Unclear("not close")
-        return Estimate(1.0, 0.0, 2.0)
-
-
-class PaddedOracle(Named):
-    """Knows the truth (holds the series; a real candidate cannot) and answers it to within half
-    a day, then pads 4 in 5 intervals to +-100 d and gives the 5th zero width: coverage exactly
-    80%, MAE 0.5, and an interval no user could act on."""
-
-    def __init__(self, s: Series) -> None:
-        self.s, self.i = s, 0
-
-    def forecast(self, history: History) -> Estimate | Unclear:
-        c = bt.first_crossing(self.s, history.t[-1], 0.9)
-        if c is None:
-            return Unclear("oracle: never crosses")
-        truth = (c - history.t[-1]) / DAY_S
-        self.i += 1
-        p = truth + 0.5
-        return Estimate(p, p - 100, p + 100) if self.i % 5 else Estimate(p, p, p)
-
-
-def test_wolf_that_cries_on_the_flat_disk_is_refused(base_results: Results) -> None:
-    v = verdict(lambda s: Wolf(), base_results)
-    assert not v.ship and has(v, "false-crossing rate") and has(v, "on series flat_noise")
-
-
-def test_flatliar_is_refused_for_false_crossings(base_results: Results) -> None:
-    v = verdict(lambda s: FlatLiar(), base_results)
-    assert not v.ship and has(v, "false-crossing rate") and has(v, "on series flat_noise")
-
-
-def test_infmix_is_refused_for_non_finite_intervals(base_results: Results) -> None:
-    v = verdict(lambda s: InfMix(), base_results)
-    assert not v.ship and has(v, "invalid estimate") and has(v, "interval bound not finite")
-
-
-def test_abstainer_is_refused_for_abstaining_where_crossings_happen(base_results: Results) -> None:
-    v = verdict(lambda s: Ab(), base_results)
-    assert not v.ship and has(v, "abstention") and has(v, "on crossing origins")
-
-
-def test_padded_oracle_is_refused_for_width_bought_coverage(base_results: Results) -> None:
-    v = verdict(PaddedOracle, base_results)
-    assert not v.ship and has(v, "median interval width") and not has(v, "does not beat")
-    assert v.details["coverage_pooled"] == pytest.approx(0.8, abs=0.01)  # coverage alone passes
-
-
-def test_a_candidate_cannot_read_generator_params_or_the_series_name() -> None:
-    # The reviewer's leaked-params oracle read history.params / history.name: impossible now.
-    seen: list[str] = []
-
-    class Peek(Named):
-        def forecast(self, history: History) -> Unclear:
-            for attr in ("params", "name"):
-                try:
-                    getattr(history, attr)
-                except AttributeError:
-                    seen.append(attr)
-            return Unclear("peeked")
-
-    bt.backtest(SERIES[0], Peek())
-    assert set(seen) == {"params", "name"}
-
-
-def test_the_baselines_cannot_ship_because_they_give_no_intervals(base_results: Results) -> None:
-    v = ship_gate(BN[0], [BN[1]], base_results)
-    assert not v.ship and has(v, "coverage n/a")
+    assert v.details["coverage_by_scenario"] == {"s": 0.8, "t": 0.8}
