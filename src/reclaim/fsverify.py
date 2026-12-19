@@ -14,10 +14,12 @@ from __future__ import annotations
 #
 # `os.path.abspath` is deliberately NOT used to build the extended path: it calls
 # GetFullPathNameW, which strips the trailing dot/space this module exists to keep.
+import ctypes
 import hashlib
 import ntpath
 import os
 import stat
+from ctypes import wintypes
 from pathlib import Path
 from typing import Literal
 
@@ -175,6 +177,70 @@ def tree_listing(path: str | os.PathLike[str]) -> TreeListing | None:
 
 _HASH_CHUNK = 1024 * 1024
 
+# --- Alternate data streams (second review, ADR-0047 addendum) -----------------------------------
+#
+# `_sha256_of` reads the DEFAULT data stream only, but `shutil.copy2` (CopyFile2) copies alternate
+# data streams, so a vault copy can hold stream bytes the source does not (an app recreated the
+# file without them). An entry with ANY non-default stream on either side is therefore never
+# "redundant". Enumerated with FindFirstStreamW/FindNextStreamW on `\\?\` paths (measured on this
+# machine: a plain file lists only "::$DATA"; a plain directory fails with ERROR_HANDLE_EOF (38),
+# meaning no streams; a stream on a directory lists as ":name:$DATA").
+
+_FIND_STREAM_INFO_STANDARD = 0
+_ERROR_HANDLE_EOF = 38
+_DEFAULT_STREAM = "::$DATA"
+_STREAM_NAME_CHARS = 260 + 36  # MAX_PATH + 36, WIN32_FIND_STREAM_DATA.cStreamName
+
+
+class _FindStreamData(ctypes.Structure):
+    """WIN32_FIND_STREAM_DATA."""
+
+    _fields_ = (
+        ("StreamSize", ctypes.c_longlong),
+        ("cStreamName", ctypes.c_wchar * _STREAM_NAME_CHARS),
+    )
+
+
+def stream_names(path: str) -> list[str] | None:
+    """Names of every data stream of `path` (an extended-form string) as the OS reports them
+    ("::$DATA" for the default stream), `[]` when it has none (a directory with no alternate
+    streams), or None when they could not be enumerated for ANY reason (fail closed)."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        find_first = kernel32.FindFirstStreamW
+        find_first.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        find_first.restype = ctypes.c_void_p
+        find_next = kernel32.FindNextStreamW
+        find_next.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        find_next.restype = wintypes.BOOL
+        find_close = kernel32.FindClose
+        find_close.argtypes = [ctypes.c_void_p]
+
+        data = _FindStreamData()
+        ctypes.set_last_error(0)
+        handle = find_first(to_extended(path), _FIND_STREAM_INFO_STANDARD, ctypes.byref(data), 0)
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            return [] if ctypes.get_last_error() == _ERROR_HANDLE_EOF else None
+        names = [data.cStreamName]
+        try:
+            while True:
+                ctypes.set_last_error(0)
+                if not find_next(handle, ctypes.byref(data)):
+                    # Only a clean end of the list is "no more"; anything else is a failure.
+                    return names if ctypes.get_last_error() == _ERROR_HANDLE_EOF else None
+                names.append(data.cStreamName)
+        finally:
+            find_close(handle)
+    except (OSError, AttributeError, ValueError, ImportError):
+        return None
+
+
+def has_only_the_default_stream(path: str) -> bool:
+    """True only when the entry's data streams were enumerated and none is an alternate one.
+    An enumeration error is False: an unreadable entry is never treated as stream-free."""
+    names = stream_names(path)
+    return names is not None and all(name == _DEFAULT_STREAM for name in names)
+
 
 def _sha256_of(path: str) -> str | None:
     """SHA-256 of one file, streamed; None when it cannot be read in full (fail closed)."""
@@ -193,7 +259,9 @@ def copy_is_redundant(
 ) -> bool:
     """True only when the vault `copy` provably holds NOTHING the `source` lacks, decided by
     CONTENT (ADR-0047 addendum): both listings are fresh and complete, neither holds a reparse
-    point, every entry of the copy exists in the source with the same kind, and every regular
+    point and no entry (file or directory, either side) carries an alternate data stream
+    (`has_only_the_default_stream`; a stream holds bytes the hash below never reads), every entry
+    of the copy exists in the source with the same kind, and every regular
     file of the copy is BYTE-IDENTICAL (SHA-256, streamed) to the source file at the same
     relative path. Sizes are only a fast reject before hashing: same size with different content
     is NOT redundant. `exact` (a copy verified whole before the failed removal) additionally
@@ -213,10 +281,16 @@ def copy_is_redundant(
     source_root = to_extended(source)
     copy_root = to_extended(copy)
     for rel, (kind, _size) in copy_listing.items():
-        if kind != "file":
-            continue
         source_file = source_root if rel == "." else source_root + "\\" + rel
         copy_file = copy_root if rel == "." else copy_root + "\\" + rel
+        # Files AND directories (a directory can carry streams too): any non-default stream on
+        # either side holds bytes the content hash below does not see, so it is never redundant.
+        if not (
+            has_only_the_default_stream(source_file) and has_only_the_default_stream(copy_file)
+        ):
+            return False
+        if kind != "file":
+            continue
         source_hash = _sha256_of(source_file)
         if source_hash is None or source_hash != _sha256_of(copy_file):
             return False

@@ -83,6 +83,10 @@ _MUTATION_REACHING_NAMES = _FORBIDDEN_MUTATION_PRIMITIVES | {
     "_atomic_move",
     "unlink_clear_readonly",
     "rmtree_reparse_point_safe",
+    # ADR-0047 addendum: the two helpers that discard a vault copy are mutation-reaching too, so
+    # a call placed before the preflight guard is caught by the loop-order proof.
+    "_settle_vault_residue",
+    "_discard_redundant_vault_copy",
 }
 
 # Audit-traced real call sites into `apply_batch` (section 4): `cli.py::_run_apply` (the CLI
@@ -455,6 +459,36 @@ def test_call_graph_gate_has_teeth_against_a_reordered_guard_running_after_the_m
     tree = ast.parse(scratch.read_text(encoding="utf-8"))
     broken_apply_batch = _find_function(tree, "apply_batch")
     for_loop = _find_first_for_loop(broken_apply_batch)
+    with pytest.raises(AssertionError, match="does not structurally precede"):
+        _assert_preflight_guard_precedes_mutation(for_loop.body)
+
+
+@pytest.mark.parametrize(
+    "planted",
+    [
+        "_settle_vault_residue(candidate.path, vault_path, resolved_vault_dir, "
+        "copy_made=True, exact=False)",
+        "_discard_redundant_vault_copy(vault_path, resolved_vault_dir)",
+    ],
+)
+def test_gate_catches_a_vault_discard_call_placed_before_the_preflight_guard(
+    tmp_path: Path, planted: str
+) -> None:
+    """ADR-0047 addendum: `_settle_vault_residue` and `_discard_redundant_vault_copy` can delete
+    a vault copy, so a call planted ahead of `_preflight_skip_reason` must fail the loop-order
+    proof. Built on a COPY of the real executor source under `tmp_path`; the tracked file is
+    never touched. (With those two names absent from `_MUTATION_REACHING_NAMES` this very plant
+    passes the proof, which is how the gap was found.)"""
+    real_source = _EXECUTOR_PATH.read_text(encoding="utf-8")
+    needle = "            skip_reason = _preflight_skip_reason(\n"
+    assert real_source.count(needle) == 1, "the preflight call site moved; update this test"
+    scratch = tmp_path / "executor_scratch_discard_before_guard.py"
+    scratch.write_text(
+        real_source.replace(needle, f"            {planted}\n{needle}"), encoding="utf-8"
+    )
+
+    tree = ast.parse(scratch.read_text(encoding="utf-8"))
+    for_loop = _find_first_for_loop(_find_function(tree, "apply_batch"))
     with pytest.raises(AssertionError, match="does not structurally precede"):
         _assert_preflight_guard_precedes_mutation(for_loop.body)
 

@@ -1119,7 +1119,7 @@ def test_copy_fallback_unreadable_source_after_noop_delete_is_still_present(
     real = os.lstat
 
     def lstat(path: Any, *a: Any, **k: Any) -> Any:  # only the SOURCE becomes unreadable
-        if os.fspath(path).endswith("quiet."):
+        if os.fspath(path).endswith("\\src\\quiet."):
             raise PermissionError("denied")
         return real(path, *a, **k)
 

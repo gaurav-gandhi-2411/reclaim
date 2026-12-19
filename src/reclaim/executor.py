@@ -781,9 +781,15 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
     parent_already_existed = os.path.isdir(dst_parent)  # noqa: PTH112
     os.makedirs(dst_parent, exist_ok=True)  # noqa: PTH103
 
+    # STRUCTURAL guarantee (ADR-0047 addendum, second review): this call only ever removes a
+    # destination it CREATED. `dst_is_ours` flips to True in exactly one place, right after this
+    # call's own exclusive creation of `dst` succeeded; before that the cleanup below can only
+    # take away the empty parent it made, never `dst`.
+    dst_is_ours = [False]
+
     def _cleanup_dst_and_empty_parent() -> None:
         try:
-            if os.path.exists(long_dst):  # noqa: PTH110
+            if dst_is_ours[0] and os.path.exists(long_dst):  # noqa: PTH110
                 if os.path.isdir(long_dst):  # noqa: PTH112
                     shutil.rmtree(long_dst, onexc=rmtree_clear_readonly)
                 else:
@@ -806,7 +812,8 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
 
     try:
         os.rename(long_src, long_dst)  # noqa: PTH104
-    except OSError:
+    except OSError as rename_exc:
+        rename_error = rename_exc  # the `as` name is unbound after this block
         if not allow_copy_fallback:
             # Agent artifacts (docs/specs/agent-artifacts.md): a refused rename is the OS
             # telling us something still holds the directory. Never copy-then-delete a tree
@@ -816,17 +823,37 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
     else:
         return
 
-    # ADR-0047 addendum: from here on `dst` is (or may be) a COPY made by this call, never the
-    # original (a successful rename returned above). Only when `dst` was provably absent before
-    # the copy can a failure below say so: the exception is tagged with `mark_vault_copy_made`,
-    # the one positive fact `apply_batch` accepts before it will ever discard a vault entry.
-    dst_absent_before_copy = entry_state(long_dst) == "absent"
+    # ADR-0047 addendum (second review, pre-existing data loss): a rename that RAISED may still
+    # have moved the entry (a redirector reporting an error after the move), so `dst` may BE the
+    # original. Unless `dst` is provably absent, copying onto it or cleaning it up would destroy
+    # that original: re-raise the rename error untouched (no copy, no cleanup, no tag).
+    # `apply_batch` keeps a present/unknown vault entry as `needs_review`.
+    if entry_state(long_dst) != "absent":
+        _cleanup_dst_and_empty_parent()
+        raise rename_error
+    # Create `dst` exclusively (a directory, or an empty file) so "it was absent" and "it is
+    # ours" are one atomic fact: if anything appeared there since the check, creation fails and
+    # nothing of it is touched. Only after this does a failure carry `mark_vault_copy_made`, the
+    # one positive fact `apply_batch` accepts before it will ever discard a vault entry.
+    try:
+        if is_dir:
+            os.mkdir(long_dst)  # noqa: PTH102
+        else:
+            with open(long_dst, "xb"):  # noqa: PTH123
+                pass
+    except FileExistsError:
+        _cleanup_dst_and_empty_parent()
+        raise rename_error from None
+    except OSError:
+        _cleanup_dst_and_empty_parent()
+        raise
+    dst_is_ours[0] = True
 
     def _copy_verify_remove() -> None:
         if is_dir:
-            pre_stats = _tree_stats(long_src)
             try:
-                shutil.copytree(long_src, long_dst)
+                pre_stats = _tree_stats(long_src)
+                shutil.copytree(long_src, long_dst, dirs_exist_ok=True)
             except Exception:
                 _cleanup_dst_and_empty_parent()
                 raise
@@ -846,8 +873,8 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
             # `rmtree_reparse_point_safe`).
             _remove_source_after_copy(src, dst, long_src, is_dir=True)
         else:
-            pre_size = os.path.getsize(long_src)  # noqa: PTH202
             try:
+                pre_size = os.path.getsize(long_src)  # noqa: PTH202
                 shutil.copy2(long_src, long_dst)
             except Exception:
                 _cleanup_dst_and_empty_parent()
@@ -864,8 +891,7 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
     try:
         _copy_verify_remove()
     except Exception as exc:
-        if dst_absent_before_copy:
-            mark_vault_copy_made(exc)
+        mark_vault_copy_made(exc)
         raise
 
 
@@ -884,6 +910,10 @@ def _discard_redundant_vault_copy(vault_path: Path, vault_root: Path) -> str | N
     now-empty `<batch>` parent, which `rmdir` refuses unless it is empty."""
     if not _inside_vault_root(vault_path, vault_root):
         return f"{vault_path} is not inside the vault directory {vault_root}"
+    # Hermetic-test guard (CLAUDE.md rule 7): refuses under pytest when the target is inside the
+    # real profile; the scan in tests/test_all_mutating_sites_guarded.py requires it before the
+    # `os.rmdir` below.
+    assert_not_real_profile_under_pytest(vault_path, operation="discard the vault copy")
     long_dst = to_extended(vault_path)
     try:
         if os.path.isdir(long_dst) and not _is_reparse_point(long_dst):  # noqa: PTH112

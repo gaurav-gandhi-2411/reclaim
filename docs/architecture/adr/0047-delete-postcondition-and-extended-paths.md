@@ -180,6 +180,58 @@ or scheduled purge was counted as purged and freed without checking the vault co
        exact versus subset at `apply_batch` level had no test. Both now have one
        (`test_a_junction_source_root_*`, `test_exact_mode_*`, `test_subset_mode_*`).
 
+    Second rework round (a second hostile review of the version above; probes N1a/N1b/N2/N2c/N9
+    reproduced each finding, executed against the code, not read):
+    6. **Alternate data streams (a regression: the base kept the vault copy).** The content hash
+       reads the default data stream only, but `shutil.copy2` (CopyFile2) copies alternate data
+       streams, so a vault copy can hold stream bytes the source does not (an app recreated the
+       file without them) and was discarded as "identical". Rule, fail closed: an entry with ANY
+       non-default stream on EITHER side, file or directory, makes the copy not redundant, and
+       recovery then says `differs`, never `matches`. Streams are enumerated with
+       `FindFirstStreamW`/`FindNextStreamW` on `\\?\` paths (`fsverify.stream_names`); an
+       enumeration error is not redundant. Measured on this machine, not assumed: a plain file
+       lists exactly `::$DATA`; a plain directory fails `FindFirstStreamW` with
+       `ERROR_HANDLE_EOF` (38), which therefore means "no streams"; a stream on a directory
+       lists as `:name:$DATA`; a missing entry fails with 2 (an error, so not redundant). A
+       file whose only stream is the default one stays redundant when identical (e4/f5 unchanged).
+       Tests: `test_n1a_*`, `test_n1b_*`, `test_n9_*`, `test_stream_names_*`,
+       `test_an_alternate_stream_on_*`, `test_a_stream_enumeration_error_*`,
+       `test_identical_default_stream_only_trees_are_still_redundant`.
+    7. **`_atomic_move` copied onto, and cleaned up, a destination that was not absent
+       (pre-existing data loss, present on the base too).** A rename can move the entry and
+       still raise (a redirector reporting an error after the move); the vault entry is then the
+       ORIGINAL. The fallback then either copied a recreated source over it (N2c) or failed on
+       the now-missing source and `rmtree`d it in its own cleanup (N2 directory). Rules: (a)
+       after the rename raised, the fallback runs only if `entry_state(dst)` is provably
+       `absent`; otherwise the rename's own error is re-raised at once, with no copy, no cleanup
+       and no tag, and `apply_batch` keeps the present/unknown vault entry as `needs_review`;
+       (b) `dst` is then created exclusively (`os.mkdir` / `open(..., "xb")`), so "it was
+       absent" and "it is ours" are one fact, and the cleanup helper removes `dst` only when that
+       creation succeeded in this call (`dst_is_ours`, structural, also on the refused-rename
+       path where it used to run unconditionally). Tests: `test_n2_dir_*`, `test_n2c_*`,
+       `test_m12_*`, `test_a_refused_rename_never_removes_*`,
+       `test_a_directory_that_appeared_at_the_destination_*`.
+       Side effects, both tested: the pre-copy size/tree read is inside the cleanup scope (a
+       vanished source no longer leaves the created empty destination), and
+       `_discard_redundant_vault_copy` now calls the hermetic-test guard before its `os.rmdir`,
+       which `tests/test_all_mutating_sites_guarded.py` required.
+    8. **Surviving mutants closed.** M12 (tag/copy when the pre-copy state is "unknown") and M16
+       (recovery mapping an unreadable original to `matches`) each have a test that fails if the
+       mutation is made (`test_m12_*`, `test_m16_*`).
+    9. **Gate.** `_settle_vault_residue` and `_discard_redundant_vault_copy` are in
+       `_MUTATION_REACHING_NAMES`, so a call placed before `_preflight_skip_reason` fails the
+       loop-order proof (`test_gate_catches_a_vault_discard_call_placed_before_the_preflight_guard`
+       plants each call before the guard on a copy of the real source).
+
+    **Known gate limitation, pre-existing on the base and NOT fixed here (for a later PR):** the
+    call-graph gate resolves only `name(...)` and `module.attr(...)` call shapes. It does not see
+    aliased imports (`from os import rmdir as r`), `getattr(os, "rmdir")(...)`, the primitives it
+    does not list (`os.remove`, `os.replace`, `shutil.move`, `Path.unlink`), calls inside methods,
+    `async def` functions or at module level, or a helper that wraps a primitive and is not itself
+    in the reaching set. The reviewer's gate probes confirmed each on the base as well as here.
+    The behavioural tests and `tests/test_all_mutating_sites_guarded.py` are the other controls on
+    those shapes; the gate does not cover them.
+
 ## Consequences
 
 - Open, not changed here (F4 and F5 stay open and are untouched by the addendum above): a deletion

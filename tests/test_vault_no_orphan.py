@@ -10,6 +10,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -28,6 +29,7 @@ from test_delete_postcondition import (
 )
 
 import reclaim.executor as executor_module
+import reclaim.recovery as recovery_module
 from reclaim import cli, fsverify
 from reclaim.executor import SourceStillPresentError, read_manifest_entries
 from reclaim.recovery import kept_vault_copies
@@ -959,16 +961,354 @@ def test_atomic_move_tags_a_failed_copy_fallback_but_not_a_refused_rename(tmp_pa
         assert not executor_module.vault_copy_was_made(refused.value)
 
 
-def test_atomic_move_does_not_tag_when_the_destination_already_existed(tmp_path: Path) -> None:
-    """If something was already at `dst`, what sits there afterwards is not provably OUR copy."""
+def test_atomic_move_does_not_copy_onto_or_tag_a_destination_that_already_existed(
+    tmp_path: Path,
+) -> None:
+    """If something was already at `dst`, it is not ours: no copy onto it, no cleanup of it, no
+    tag; the rename's own error is what the caller sees (ADR-0047 addendum, second review)."""
     held = _make_file(tmp_path / "src" / "h.bin", 100)
     existing = _make_file(tmp_path / "vault" / "b1" / "h.bin", 100)
-    assert _present(existing)
-    with _held_open(held), pytest.raises(SourceStillPresentError) as copied:
+    with open(_x(existing), "wb") as fh:  # noqa: PTH123
+        fh.write(b"PRE-EXISTING")
+    with _held_open(held), pytest.raises(OSError) as refused:
         _REAL_ATOMIC_MOVE(held, existing, is_dir=False)
-    assert not executor_module.vault_copy_was_made(copied.value)
+    assert not isinstance(refused.value, SourceStillPresentError)
+    assert not executor_module.vault_copy_was_made(refused.value)
+    assert Path(_x(existing)).read_bytes() == b"PRE-EXISTING"
 
 
 def test_vault_copy_was_made_is_false_for_an_untouched_exception() -> None:
     assert not executor_module.vault_copy_was_made(SourceStillPresentError("x"))
     assert not executor_module.vault_copy_was_made(OSError("x"))
+
+
+# =================================================================================================
+# Second data-safety review (ADR-0047 addendum): alternate data streams, a rename that raised after
+# moving, the unknown branches. Real files, real streams, real renames; every root under tmp_path.
+# =================================================================================================
+
+_DEFAULT = "::$DATA"
+
+
+def _ads_write(path: Path, stream: str, data: bytes) -> None:
+    with open(_x(path) + ":" + stream, "wb") as fh:  # noqa: PTH123
+        fh.write(data)
+
+
+def _ads_read(path: Path | str, stream: str) -> bytes | None:
+    try:
+        with open(_x(path) + ":" + stream, "rb") as fh:  # noqa: PTH123
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _force_xdev(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every `os.rename` fail like a cross-volume move, so the copy fallback runs."""
+
+    def refuse(*_a: Any, **_k: Any) -> None:
+        raise OSError(18, "The system cannot move the file to a different disk drive")
+
+    monkeypatch.setattr(executor_module.os, "rename", refuse)
+
+
+def _vault_file_list(tmp_path: Path) -> list[str]:
+    return [p for p in _vault_files(tmp_path) if os.path.isfile(p)]  # noqa: PTH113
+
+
+def test_stream_names_distinguish_default_only_from_alternate_streams(tmp_path: Path) -> None:
+    """The measured behaviour the ADS rule rests on: a plain file lists only the default stream,
+    a plain directory has no streams (ERROR_HANDLE_EOF on the first call), a stream on a file or
+    a directory is listed by name, a missing entry cannot be enumerated."""
+    plain = _make_file(tmp_path / "plain.bin", 10)
+    with_ads = _make_file(tmp_path / "ads.bin", 10)
+    _ads_write(with_ads, "secret", b"y")
+    plain_dir = tmp_path / "plain_dir"
+    plain_dir.mkdir()
+    ads_dir = tmp_path / "ads_dir"
+    ads_dir.mkdir()
+    _ads_write(ads_dir, "dstream", b"z")
+
+    assert fsverify.stream_names(_x(plain)) == [_DEFAULT]
+    assert fsverify.stream_names(_x(with_ads)) == [_DEFAULT, ":secret:$DATA"]
+    assert fsverify.stream_names(_x(plain_dir)) == []
+    assert fsverify.stream_names(_x(ads_dir)) == [":dstream:$DATA"]
+    assert fsverify.stream_names(_x(tmp_path / "missing")) is None
+    assert fsverify.has_only_the_default_stream(_x(plain))
+    assert fsverify.has_only_the_default_stream(_x(plain_dir))
+    assert not fsverify.has_only_the_default_stream(_x(with_ads))
+    assert not fsverify.has_only_the_default_stream(_x(ads_dir))
+    assert not fsverify.has_only_the_default_stream(_x(tmp_path / "missing"))
+
+
+def test_identical_default_stream_only_trees_are_still_redundant(tmp_path: Path) -> None:
+    """The ADS rule must not turn the e4/f5 outcome (an identical orphan copy is discarded)
+    into a keep: files whose only stream is the default one stay redundant."""
+    src = tmp_path / "src"
+    copy = tmp_path / "copy"
+    _make_tree(src)
+    shutil.copytree(_x(src), _x(copy))
+    assert fsverify.copy_is_redundant(src, copy)
+    assert fsverify.copy_is_redundant(src / "a.bin", copy / "a.bin")
+
+
+@pytest.mark.parametrize("on", ["copy", "source"])
+def test_an_alternate_stream_on_either_side_of_a_file_is_never_redundant(
+    tmp_path: Path, on: str
+) -> None:
+    src = _make_file(tmp_path / "s" / "a.bin", 100)
+    copy = tmp_path / "v" / "a.bin"
+    copy.parent.mkdir()
+    shutil.copyfile(_x(src), _x(copy))
+    assert fsverify.copy_is_redundant(src, copy)
+    _ads_write(copy if on == "copy" else src, "only_here", b"X" * 64)
+    assert not fsverify.copy_is_redundant(src, copy)
+    assert not fsverify.copy_is_redundant(src, copy, exact=False)
+
+
+@pytest.mark.parametrize("on", ["copy", "source"])
+@pytest.mark.parametrize("where", ["root", "subdir", "file"])
+def test_an_alternate_stream_on_a_directory_entry_is_never_redundant(
+    tmp_path: Path, on: str, where: str
+) -> None:
+    """Directories carry streams too: on the root, on a sub-directory, on a file inside."""
+    src = tmp_path / "src"
+    copy = tmp_path / "copy"
+    _make_tree(src)
+    shutil.copytree(_x(src), _x(copy))
+    assert fsverify.copy_is_redundant(src, copy)
+    side = copy if on == "copy" else src
+    target = {"root": side, "subdir": side / "sub", "file": side / "a.bin"}[where]
+    _ads_write(target, "Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=3\r\n")
+    assert not fsverify.copy_is_redundant(src, copy)
+
+
+def test_a_stream_enumeration_error_means_not_redundant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "s" / "a.bin"
+    _make_file(src, 100)
+    copy = tmp_path / "v" / "a.bin"
+    copy.parent.mkdir()
+    shutil.copyfile(_x(src), _x(copy))
+    assert fsverify.copy_is_redundant(src, copy)
+
+    monkeypatch.setattr(fsverify, "stream_names", lambda _p: None)
+    assert not fsverify.copy_is_redundant(src, copy)
+
+
+def test_n1a_ads_only_in_the_vault_copy_of_a_file_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copy fallback copies the stream (CopyFile2); the removal deletes the source and an app
+    recreates it with the same default-stream bytes but without the stream. The vault copy holds
+    the only copy of the stream bytes and must not be discarded."""
+    _skip_preflight(monkeypatch)
+    target = _make_file(tmp_path / "src" / "doc.bin", 0)
+    Path(_x(target)).write_bytes(b"MAIN" * 250)
+    _ads_write(target, "secret", b"ADS-ONLY-USER-BYTES")
+
+    def remove_then_recreate(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
+        os.remove(long_src)  # noqa: PTH107
+        Path(long_src).write_bytes(b"MAIN" * 250)  # same default stream, no ADS
+        raise SourceStillPresentError("removal raced with a recreation")
+
+    _force_xdev(monkeypatch)
+    monkeypatch.setattr(executor_module, "_remove_source_after_copy", remove_then_recreate)
+    report = _apply(tmp_path, [_candidate(target, size_bytes=1000, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert _ads_read(item.vault_path, "secret") == b"ADS-ONLY-USER-BYTES"
+    assert [e.phase for e in read_manifest_entries(tmp_path / "manifest.jsonl")] == [
+        "intent",
+        "needs_review",
+    ]
+    kept = kept_vault_copies(tmp_path / "manifest.jsonl")
+    assert len(kept) == 1 and kept[0].original_state == "differs"
+
+
+def test_n1b_ads_only_in_the_vault_copy_of_a_directory_file_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    _make_tree(top, ["a.bin", "b.bin"])
+    _ads_write(top / "a.bin", "Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=3\r\nUSER-ADS")
+
+    def remove_partially(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
+        a = os.path.join(long_src, "a.bin")  # noqa: PTH118
+        content = Path(a).read_bytes()
+        os.remove(a)  # noqa: PTH107
+        Path(a).write_bytes(content)  # identical default stream, stream gone
+        raise SourceStillPresentError("stopped at b.bin")
+
+    _force_xdev(monkeypatch)
+    monkeypatch.setattr(executor_module, "_remove_source_after_copy", remove_partially)
+    report = _apply(tmp_path, [_candidate(top, is_dir=True, size_bytes=2037, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    vault_a = Path(_x(item.vault_path)) / "a.bin"
+    assert _ads_read(vault_a, "Zone.Identifier") is not None, "the stream bytes survive"
+    assert [e.phase for e in read_manifest_entries(tmp_path / "manifest.jsonl")] == [
+        "intent",
+        "needs_review",
+    ]
+
+
+def test_n9_recovery_never_says_matches_when_only_the_vault_copy_has_a_stream(
+    tmp_path: Path,
+) -> None:
+    src = _make_file(tmp_path / "s" / "a.bin", 100)
+    copy = tmp_path / "v" / "a.bin"
+    copy.parent.mkdir()
+    shutil.copyfile(_x(src), _x(copy))
+    assert recovery_module._kept_original_state(src, copy) == "matches"
+    _ads_write(copy, "only_here", b"X" * 64)
+    assert recovery_module._kept_original_state(src, copy) == "differs"
+
+
+def test_m16_recovery_maps_an_unreadable_original_to_unknown_never_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An original whose state cannot be read is "unknown" even though (here) it is in fact
+    identical to the copy: a read error is never read as "matches"."""
+    src = _make_file(tmp_path / "s" / "a.bin", 100)
+    copy = tmp_path / "v" / "a.bin"
+    copy.parent.mkdir()
+    shutil.copyfile(_x(src), _x(copy))
+    assert recovery_module._kept_original_state(src, copy) == "matches"
+
+    monkeypatch.setattr(recovery_module, "entry_state", lambda _p: "unknown")
+    assert recovery_module._kept_original_state(src, copy) == "unknown"
+
+
+def test_m12_an_unknown_destination_before_the_copy_is_never_copied_onto_or_tagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pre-copy state of `dst` is "unknown" (an lstat error): the fallback must not run, so
+    nothing is copied, nothing is tagged, and the rename's own error is what propagates."""
+    held = _make_file(tmp_path / "src" / "h.bin", 100)
+    dst = tmp_path / "vault" / "b1" / "h.bin"
+    real_entry_state = executor_module.entry_state
+
+    def unknown_for_the_destination(path: str) -> fsverify.EntryState:
+        return "unknown" if "vault" in path else real_entry_state(path)
+
+    monkeypatch.setattr(executor_module, "entry_state", unknown_for_the_destination)
+    with _held_open(held), pytest.raises(OSError) as refused:
+        _REAL_ATOMIC_MOVE(held, dst, is_dir=False)
+    assert not isinstance(refused.value, SourceStillPresentError)
+    assert not executor_module.vault_copy_was_made(refused.value)
+    assert not _present(dst), "nothing was copied into the unknown destination"
+    assert _present(held)
+
+
+def _rename_then_raise(real_rename: Any, after: Any = None) -> Any:
+    """A real rename that succeeds and THEN raises (an SMB redirector reporting an error after
+    the move); `after(src)` runs between the rename and the raise."""
+
+    def rename(src: Any, dst: Any, *_a: Any, **_k: Any) -> None:
+        # A scanner (Defender, the indexer) can hold a freshly written file for a moment and
+        # make the REAL rename of its directory fail once; retry so this test always exercises
+        # "the rename moved the entry and then raised", never a plain refused rename.
+        for attempt in range(40):
+            try:
+                real_rename(src, dst)
+            except PermissionError:
+                if attempt == 39:
+                    raise
+                time.sleep(0.05)
+            else:
+                break
+        if after is not None:
+            after(src)
+        raise OSError(59, "An unexpected network error occurred")
+
+    return rename
+
+
+def test_n2_dir_a_rename_that_moved_then_raised_never_loses_the_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _skip_preflight(monkeypatch)
+    top = tmp_path / "src" / "folder"
+    before = _make_tree(top)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(executor_module.os, "rename", _rename_then_raise(os.rename))
+        report = _apply(
+            tmp_path, [_candidate(top, is_dir=True, size_bytes=9000, retention_days=30)]
+        )
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert _hashes(item.vault_path) == before, "the original sits intact in the vault"
+    assert not _present(top)
+    entries = read_manifest_entries(tmp_path / "manifest.jsonl")
+    assert [e.phase for e in entries] == ["intent", "needs_review"]
+    assert entries[-1].vault_path == item.vault_path
+    kept = kept_vault_copies(tmp_path / "manifest.jsonl")
+    assert len(kept) == 1 and kept[0].original_state == "missing"
+    assert _run_recover(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "KEPT_VAULT_COPY [missing]" in out and "ONLY copy" in out
+
+
+def test_n2c_file_recreated_between_the_rename_and_the_fallback_keeps_the_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The rename moved the file and raised; an app recreated the source before the fallback
+    ran. The fallback must not copy the new bytes over the original in the vault."""
+    _skip_preflight(monkeypatch)
+    target = _make_file(tmp_path / "src" / "f.bin", 0)
+    Path(_x(target)).write_bytes(b"ORIGINAL" * 100)
+
+    def recreate(src: Any) -> None:
+        Path(src).write_bytes(b"NEWBYTES" * 100)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(executor_module.os, "rename", _rename_then_raise(os.rename, after=recreate))
+        report = _apply(tmp_path, [_candidate(target, size_bytes=800, retention_days=30)])
+
+    item = report.items[0]
+    assert item.succeeded is False and item.vault_path is not None
+    assert Path(_x(item.vault_path)).read_bytes() == b"ORIGINAL" * 100
+    assert Path(_x(target)).read_bytes() == b"NEWBYTES" * 100
+    entries = read_manifest_entries(tmp_path / "manifest.jsonl")
+    assert [e.phase for e in entries] == ["intent", "needs_review"]
+    kept = kept_vault_copies(tmp_path / "manifest.jsonl")
+    assert len(kept) == 1 and kept[0].original_state == "differs"
+    assert _run_recover(tmp_path) == 1
+    assert "KEPT_VAULT_COPY [differs]" in capsys.readouterr().out
+
+
+def test_a_refused_rename_never_removes_a_destination_this_call_did_not_create(
+    tmp_path: Path,
+) -> None:
+    """Structural: the cleanup after a refused rename (no copy fallback allowed) only ever
+    removes what this call created. A pre-existing destination survives it."""
+    held = _make_file(tmp_path / "src" / "h.bin", 100)
+    existing = _make_file(tmp_path / "vault" / "b1" / "h.bin", 5)
+    with open(_x(existing), "wb") as fh:  # noqa: PTH123
+        fh.write(b"PRE-EXISTING")
+    with _held_open(held), pytest.raises(OSError):
+        _REAL_ATOMIC_MOVE(held, existing, is_dir=False, allow_copy_fallback=False)
+    assert Path(_x(existing)).read_bytes() == b"PRE-EXISTING"
+
+
+def test_a_directory_that_appeared_at_the_destination_is_never_cleaned_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even if `dst` shows up between the absent check and the copy, the exclusive creation
+    fails and the cleanup (gated on "ours") leaves it alone."""
+    held = _make_file(tmp_path / "src" / "h.bin", 100)
+    existing = _make_file(tmp_path / "vault" / "b1" / "h.bin", 5)
+    with open(_x(existing), "wb") as fh:  # noqa: PTH123
+        fh.write(b"PRE-EXISTING")
+    monkeypatch.setattr(executor_module, "entry_state", lambda _p: "absent")  # a stale check
+    with _held_open(held), pytest.raises(OSError) as refused:
+        _REAL_ATOMIC_MOVE(held, existing, is_dir=False)
+    assert not isinstance(refused.value, SourceStillPresentError)
+    assert not executor_module.vault_copy_was_made(refused.value)
+    assert Path(_x(existing)).read_bytes() == b"PRE-EXISTING"
