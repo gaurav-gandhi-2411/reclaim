@@ -1806,9 +1806,21 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     if plan is not None and scheduled_state is not None:
         _record_autoclean_state(scheduled_state, plan, response)
 
-    if apply and args.notify and (response.bytes_removed > 0 or response.files_skipped_in_use > 0):
+    if (
+        apply
+        and args.notify
+        and (
+            response.bytes_removed > 0
+            or response.files_skipped_in_use > 0
+            or response.entries_failed > 0
+        )
+    ):
+        # The exit code stays 0 for item-level partials (F5, ADR-0047); the toast carries the count.
         send_autoclean_toast(
-            response.bytes_removed, response.percent_used_after, response.files_skipped_in_use
+            response.bytes_removed,
+            response.percent_used_after,
+            response.files_skipped_in_use,
+            response.entries_failed,
         )
     return 0
 

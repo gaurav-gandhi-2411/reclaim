@@ -30,6 +30,11 @@ Forecast = Unclear | Estimate
 
 
 class Forecaster(Protocol):
+    """Contract: return Unclear when `history.is_stale()` (newest sample > 12 h before
+    `history.as_of`); the baselines do, and a candidate that answers from an old anchor is
+    answering about a disk that no longer exists. Candidates must also not import
+    `evals.forecast.synthetic` (see gate.py)."""
+
     name: str
 
     def forecast(self, history: History) -> Forecast: ...
@@ -52,6 +57,8 @@ class LinearTrend7d:
         self.frac = threshold_frac
 
     def forecast(self, history: History) -> Forecast:
+        if history.is_stale():
+            return Unclear("newest sample more than 12 h before the origin")
         if history.continuous_days() < MIN_HISTORY_DAYS:
             return Unclear("continuous history shorter than 7 days")
         cutoff = history.t[-1] - MIN_HISTORY_DAYS * DAY_S
@@ -82,6 +89,8 @@ class LastWeekDelta:
         self.frac = threshold_frac
 
     def forecast(self, history: History) -> Forecast:
+        if history.is_stale():
+            return Unclear("newest sample more than 12 h before the origin")
         if history.continuous_days() < MIN_HISTORY_DAYS:
             return Unclear("continuous history shorter than 7 days")
         past = history.upto(history.t[-1] - MIN_HISTORY_DAYS * DAY_S)
