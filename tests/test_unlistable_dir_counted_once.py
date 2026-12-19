@@ -108,6 +108,58 @@ def test_held_file_in_listable_folder_still_counts_once(
     assert paths[0].split(" :: ", 1)[0].endswith("artifact.bin")
 
 
+def test_nested_unlistable_folder_counts_once(
+    machine: Machine,
+    config_on: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The unlistable folder is BELOW the item's top (review of #274: keying the set on the top
+    instead of the folder itself survived the top-level tests)."""
+    _write(machine.temp / "old_build" / "nest" / "deep.bin", 1024, age_days=30)
+    _unlistable(monkeypatch, "nest")
+
+    doc = _run(machine, config_on, capsys)
+
+    paths = _failed_paths(doc)
+    assert doc["entries_failed"] == 1, paths
+    assert paths[0].split(" :: ", 1)[0].endswith("nest")
+    assert paths[0].split(" :: ", 1)[1].startswith("cannot_list_directory")
+    assert (machine.temp / "old_build" / "nest" / "deep.bin").exists()
+
+
+def test_unlistable_set_does_not_leak_into_the_next_run(
+    machine: Machine,
+    config_on: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A folder unlistable in one run must still be recorded when a LATER run fails on it for a
+    different reason (review of #274: a module-level set would silently drop that failure)."""
+    with monkeypatch.context() as m:
+        _unlistable(m, "old_build")
+        first = _run(machine, config_on, capsys)
+    assert first["entries_failed"] == 1
+
+    # Second run: the folder lists fine and empties, but the folder itself will not go.
+    real_rmdir = os.rmdir
+
+    def rmdir(path, *a, **k):  # type: ignore[no-untyped-def]
+        if os.fspath(path).endswith("old_build"):
+            raise PermissionError(32, "in use")
+        real_rmdir(path, *a, **k)
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    # A manual run: a second `--scheduled` run in the same week is skipped as nothing_to_do.
+    cli.main(["auto-clean", "--apply", "--json", "--config", str(config_on)])
+    second = json.loads(capsys.readouterr().out)
+
+    paths = _failed_paths(second)
+    assert second["entries_failed"] == 1, paths
+    assert paths[0].split(" :: ", 1)[0].endswith("old_build")
+    assert (machine.temp / "old_build").is_dir()
+
+
 def test_two_unlistable_folders_count_two(
     machine: Machine,
     config_on: Path,
