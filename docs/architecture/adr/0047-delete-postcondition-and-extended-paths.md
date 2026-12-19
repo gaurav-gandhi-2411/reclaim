@@ -280,9 +280,19 @@ or scheduled purge was counted as purged and freed without checking the vault co
 
 ## Consequences
 
-- Open, not changed here (F4 and F5 stay open and are untouched by the addendum above): a deletion
-  that is only delete-pending (a handle still open) can read as failed (F4), and auto-clean's exit
-  code does not yet reflect `partial`/`failed` (F5).
+- F4, resolved by measurement (19 Dec 2026; scratch-only probe, Windows 11 build 26300, NTFS C:):
+  "a deletion that is only delete-pending (a handle still open) can read as failed" cannot occur
+  here. A file and a folder were deleted while another handle held them open with full sharing
+  (`FILE_SHARE_DELETE`); in both cases the name vanished the moment the delete returned
+  (`lexists` false, `lstat` error 2, absent from the folder listing) even with the handle still
+  open, because current NTFS deletes with POSIX semantics. On a volume without POSIX delete
+  (FAT/exFAT, some network shares) the postcondition errs safe: the item is reported failed,
+  never falsely cleaned. No code change.
+- F5, resolved by the toast (19 Dec 2026): auto-clean's exit code stays tied to run health, not to
+  item-level `partial`/`failed`. A non-zero exit for every week a browser holds one cache file
+  would put "last result code N" on the weekly-task card as noise. Instead the auto-clean toast
+  says "N file(s) could not be removed" when entries failed (and fires even when 0 B were freed),
+  so an unattended partial clean is visible. Tests: `tests/test_autoclean_cli.py`.
 - A run that leaves anything behind says so (`partial`/`failed`, counts, paths, reasons) instead of
   `cleaned`; `bytes_removed` counts only verified removals. A pre-existing item that used to read
   `cleaned` with a silently unreadable subtree now reads `partial`/`failed`.
