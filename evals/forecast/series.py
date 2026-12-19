@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+# Data model for the days-to-full forecast eval (roadmap Phase 2b): a series of (time, used,
+# total) samples plus the real-snapshot loader. Pure stdlib; nothing here touches src/reclaim.
+import sqlite3
+from bisect import bisect_right
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DAY_S = 86400.0
+THRESHOLD_FRAC = 0.90  # "C: reaches 90%": the parameter every function takes, never a literal
+
+
+@dataclass(frozen=True)
+class Series:
+    """Time-ordered samples. `t` is epoch seconds, `used`/`total` are bytes."""
+
+    name: str
+    t: tuple[float, ...]
+    used: tuple[float, ...]
+    total: tuple[float, ...]
+    kind: str = "synthetic"  # "synthetic" | "real"
+    params: dict[str, object] = field(default_factory=dict, compare=False)
+
+    def __post_init__(self) -> None:
+        if not (len(self.t) == len(self.used) == len(self.total)):
+            raise ValueError("t, used and total must have the same length")
+        if any(b < a for a, b in zip(self.t, self.t[1:], strict=False)):
+            raise ValueError("timestamps must be non-decreasing")
+
+    def __len__(self) -> int:
+        return len(self.t)
+
+    def upto(self, origin: float) -> Series:
+        """The history visible at `origin`: samples with t <= origin only."""
+        n = bisect_right(self.t, origin)
+        return Series(self.name, self.t[:n], self.used[:n], self.total[:n], self.kind, self.params)
+
+    def span_days(self) -> float:
+        return (self.t[-1] - self.t[0]) / DAY_S if self.t else 0.0
+
+
+def threshold_bytes(total: float, frac: float = THRESHOLD_FRAC) -> float:
+    return total * frac
+
+
+def load_real_series(db_path: Path, drive: str = "C:\\") -> Series:
+    """Reads one volume's used/total history from a growth.sqlite3, strictly read-only.
+
+    `db_path` is required (no default: this must never silently pick the real profile). Rows are
+    filtered on `sizes.partial = 0`, NOT on `snapshots.complete`: volume figures come from the OS
+    and the real store has complete=0 on every snapshot (the scan budget flag, unrelated to them).
+    """
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT s.taken_at, u.bytes, t.bytes FROM snapshots s "
+            "JOIN keys ku ON ku.kind = 'volume' AND ku.path = ? "
+            "JOIN sizes u ON u.snapshot_id = s.id AND u.key_id = ku.id AND u.partial = 0 "
+            "JOIN keys kt ON kt.kind = 'volume_total' AND kt.path = ? "
+            "JOIN sizes t ON t.snapshot_id = s.id AND t.key_id = kt.id AND t.partial = 0 "
+            "ORDER BY s.taken_at",
+            (drive, f"{drive}|total"),
+        ).fetchall()
+    finally:
+        conn.close()
+    return Series(
+        f"real:{drive}",
+        tuple(float(r[0]) for r in rows),
+        tuple(float(r[1]) for r in rows),
+        tuple(float(r[2]) for r in rows),
+        kind="real",
+        params={"source": db_path.name, "drive": drive},
+    )
