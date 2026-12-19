@@ -68,6 +68,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -90,9 +91,15 @@ TERMINAL = ("done", "failed", "aborted", "gave_up", "error", "suspect", "orphane
 # Ends that are not failures: finish() keeps no failure dir and shows no toast for these.
 QUIET_ENDS = ("done", "cancelled")
 CANCEL_FILE = "cancel.request"
-# The exit code kill() gives the child tree (TerminateJobObject; taskkill /F also gives 1). After a
-# cancel's kill, any other code proves the child had already exited on its own.
-_KILL_EXIT_CODE = 1
+# The exit code TerminateJobObject gives the child tree. It must not be one a program returns on
+# its own: 0xC0DE (49374) is above the 0-255 convention and clear of the NTSTATUS 0xC0000xxx range,
+# so a child that exits 1 (or any usual code) by itself in the poll-to-kill window is told apart.
+_KILL_EXIT_CODE = 0xC0DE
+# taskkill /F, the fallback when the Job Object cannot be terminated, always gives 1.
+_TASKKILL_EXIT_CODE = 1
+# Recorded in a new job's spec: its runner looks for cancel.request. An older runner ignores the
+# file, so `cancel` refuses a job whose spec lacks this.
+CANCEL_CAPABILITY = 1
 ABORT_RAM_MIN_GB = 0.5  # below this the abort would fire only after the machine is starved
 # Lowest allowed start gate per declared job kind. A build or full verify peaks at several GB, so
 # 8 GB is its floor. A soak runs the app (under 1 GB resident in every soak so far) and nothing
@@ -837,6 +844,7 @@ class Runner:
         self.cleanup_root = cleanup_root
         self.spec: dict[str, Any] = {}
         self.status: dict[str, Any] = {"name": job_dir.name, "state": "starting"}
+        self.kill_exit_code = _TASKKILL_EXIT_CODE  # what kill() last gave the child tree
         self.kept: Path | None = None  # the failure dir, once one was made for the evidence
         self.evidence_notes: list[str] | None = None  # set once copy_evidence ran to the end
         self.evidence_complete = False
@@ -988,9 +996,9 @@ class Runner:
                 dead = self.kill(child, job)
                 self.log("cleanup SKIPPED: cancelled by operator; partial output left in place")
                 own = child.returncode
-                if dead and own is not None and own != _KILL_EXIT_CODE:
+                if dead and own is not None and own != self.kill_exit_code:
                     # The child exited on its own between _watch's poll and the kill (our kill
-                    # sets exit code 1, so any other code is the child's own): a cancel never
+                    # sets kill_exit_code, so any other code is the child's own): a cancel never
                     # relabels a real outcome, so it is judged like any finished child.
                     self.log(f"the child had already exited rc={own}; judged as usual")
                     state, why = self._judge(own, started, artifacts_before)
@@ -1076,9 +1084,11 @@ class Runner:
                 return -1, f"disk floor crossed on {breaches} ({_fmt(free)})", None
 
     def kill(self, child: subprocess.Popen[bytes], job: int | None) -> bool:
-        """End the child tree; True once the child is confirmed gone."""
-        if job:
-            ctypes.windll.kernel32.TerminateJobObject(ctypes.c_void_p(job), _KILL_EXIT_CODE)
+        """End the child tree; True once the child is confirmed gone. Sets kill_exit_code to the
+        code the child gets from the path that ended it (Job Object, else the taskkill fallback)."""
+        self.kill_exit_code = _TASKKILL_EXIT_CODE
+        if job and ctypes.windll.kernel32.TerminateJobObject(ctypes.c_void_p(job), _KILL_EXIT_CODE):
+            self.kill_exit_code = _KILL_EXIT_CODE
         with contextlib.suppress(OSError):  # the wait below decides whether the kill worked
             subprocess.run(  # noqa: S603 -- fixed system binary, our own child's PID
                 [TASKKILL, "/PID", str(child.pid), "/T", "/F"],
@@ -1225,6 +1235,7 @@ def launch(a: argparse.Namespace) -> int:
         "expect_files": a.expect_file,
         "expect_lines": a.expect_line,
         "evidence": a.evidence,
+        "cancel": CANCEL_CAPABILITY,
     }
     if git_bash_conversion_on(dict(os.environ)):
         _say(
@@ -1294,7 +1305,11 @@ def status(a: argparse.Namespace) -> int:
             return 3
         _say(f"no status yet ({path}); the task may not have started")
         return 2
-    st = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        st = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError:  # absurdly nested JSON: refuse, never a traceback
+        _say(f"refusing: status.json of {a.name} is unreadable (nested too deeply)", err=True)
+        return 1
     age = (_now() - dt.datetime.fromisoformat(st["heartbeat"])).total_seconds()
     st["heartbeat_age_s"] = round(age)
     live_orphan = False
@@ -1333,10 +1348,20 @@ def cancel(a: argparse.Namespace) -> int:
         _say(f"refusing: no job named {a.name}", err=True)
         return 1
     try:
+        capable = json.loads((job_dir / "spec.json").read_text(encoding="utf-8")).get("cancel")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        capable = None
+    if not capable:
+        _say(
+            f"refusing: {a.name}: this job's runner predates cancel; it will not see the request",
+            err=True,
+        )
+        return 1
+    try:
         state = json.loads((job_dir / "status.json").read_text(encoding="utf-8")).get("state")
     except FileNotFoundError:
         state = None  # launched, runner not started yet: the start gate will see the request
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         _say(f"refusing: status.json of {a.name} is unreadable; cannot tell if it ended", err=True)
         return 1
     if state in TERMINAL:
@@ -1347,12 +1372,22 @@ def cancel(a: argparse.Namespace) -> int:
         "reason": a.reason,
         "requested_by_pid": os.getpid(),
     }
-    tmp = job_dir / (CANCEL_FILE + ".tmp")
+    # A name no other call shares (pid + random), so concurrent cancels never collide on it.
+    tmp = job_dir / f"{CANCEL_FILE}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     try:
-        tmp.unlink(missing_ok=True)  # as Runner.save: never write through a link at this name
         tmp.write_text(json.dumps(request, indent=1), encoding="utf-8")
-        tmp.replace(job_dir / CANCEL_FILE)
+        for attempt in range(20):
+            try:
+                tmp.replace(job_dir / CANCEL_FILE)
+                break
+            except PermissionError:
+                # Windows refuses a replace while another cancel's replace of the same target
+                # is in flight; that clears in milliseconds, so retry briefly, then give up.
+                if attempt == 19:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
     except OSError as e:
+        tmp.unlink(missing_ok=True)
         _say(f"error: could not record the cancel request: {e}", err=True)
         return 1
     _say(

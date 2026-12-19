@@ -198,14 +198,20 @@ job failed". The runner owns the child, so a cancel is a request, not a kill:
 - A cancel never relabels a real outcome: a child that exits on its own before the request is
   seen is judged as usual (`done`, `failed`, `suspect`). That holds in the race too: when the
   request is seen the runner first polls the child, and after its kill it reads the exit code
-  (the kill sets 1), so a child that ended on its own in between keeps its own outcome and a
-  real failure still toasts. A child that itself exits 1 in that sub-millisecond window cannot be
-  told apart and is recorded `cancelled`.
+  (the Job Object kill sets 0xC0DE; the taskkill fallback gives 1, and the runner records which
+  path ended the child), so a child that ended on its own in between keeps its own outcome,
+  whatever its code, and a real failure still toasts. Only on the taskkill fallback path is an
+  exit 1 in that window read as our kill.
 - A cancel deletes nothing: `runner.log` says `cleanup SKIPPED: cancelled by operator; partial
   output left in place`. It makes no `failed\<name>` folder and shows no toast; the `END
   state=cancelled` line is still written.
 - `status` reports `cancelled` as finished, not done (exit 1, like `failed`); `forget` accepts it
-  like any finished job. Every other non-`done` end is unchanged: it keeps its evidence and toasts.
+  like any finished job. Every other non-`done` end is unchanged: it keeps its evidence, and
+  toasts only for a `build` or `install` job (a `verify` or `soak` job keeps the evidence, no toast).
+- `cancel` refuses (exit 1, nothing written) a job whose `spec.json` lacks `"cancel": 1`, which
+  every job launched by this version records: an older runner ignores `cancel.request`, so the
+  message says "this job's runner predates cancel; it will not see the request". It also refuses,
+  with nothing written, a `status.json` too deeply nested to parse (`status` does the same).
 
 ## Launching from Git Bash
 
@@ -230,7 +236,7 @@ From the repo root, with the venv's Python (the runner itself uses only the stan
 
 ```powershell
 & .venv\Scripts\python.exe packaging\detached_job.py launch --name verify-bff0752 `
-    --cwd D:\reclaim-build\tmp\verifyexp_bff0752 --expect-line "OK: all checks passed" -- `
+    --kind verify --cwd D:\reclaim-build\tmp\verifyexp_bff0752 --expect-line "OK: all checks passed" -- `
     C:\Users\gaura\ml-projects\reclaim\.venv\Scripts\python.exe scripts\verify.py
 & .venv\Scripts\python.exe packaging\detached_job.py status verify-bff0752
 & .venv\Scripts\python.exe packaging\detached_job.py forget verify-bff0752   # after it ends
