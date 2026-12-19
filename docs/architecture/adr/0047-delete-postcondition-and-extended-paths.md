@@ -254,21 +254,29 @@ or scheduled purge was counted as purged and freed without checking the vault co
     439 s cold for a 20,000-file tree. Now:
     - **Hash once.** When `apply_batch` keeps a vault copy (`needs_review`), it fingerprints the
       vault copy and the original: per regular file the relative path, size, `mtime_ns`, file ID
-      (`st_dev` volume serial + `st_ino` file index from `lstat`) and SHA-256, plus the
-      keep-time alternate-stream result per side (`streams_clean`, informational). They go into a
+      (`st_dev` volume serial + `st_ino` file index from `lstat`), the file's USN (see the
+      correction below) and SHA-256, plus the keep-time alternate-stream result per side
+      (`streams_clean`, informational). They go into a
       sidecar `kept-fingerprints/<intent_id>.json` next to the manifest, named by the extra field
-      `fingerprint_sidecar` on the `needs_review` line. A sidecar rather than an inline field
+      `fingerprint_sidecar` on the `needs_review` line, whose SHA-256 is the extra field
+      `fingerprint_sha256` on the same line. The sidecar is written atomically (tmp file, fsync,
+      replace) BEFORE the manifest line is appended, and a sidecar whose digest does not equal the
+      line's, or whose format version is not 2, is never used. A sidecar rather than an inline field
       because a 20,000-file tree would otherwise make a multi-megabyte manifest line that every
       manifest reader parses. Like `failure_reason`, it is an extra field on that one kind of
       line (`extra="allow"`): `QUARANTINE_MANIFEST_SCHEMA_VERSION` is NOT bumped, older readers
       ignore it, and every older line (no field) keeps working.
-    - **Listing trusts a stored hash only while the file is provably the same.**
-      `kept_vault_copies` / `compute_reconciliation` reuse a file's hash without reading it only
-      when its current `lstat` size, `mtime_ns`, volume serial and file index all equal the
-      fingerprint (and the file index is non-zero). Any mismatch, missing or malformed
-      fingerprint, stat error, a missing/unreadable/foreign sidecar (its recorded original and
-      vault paths must equal the manifest line's, its name must be a bare file name) or an older
-      line hashes the file for real. The tree listings, the kind/size comparison and the
+    - **Listing trusts a stored hash only while the file is provably the same.** The rule, as
+      corrected after the third review: a stored hash is reused only while size, `mtime_ns`, file
+      ID (volume serial and file index) AND USN are all unchanged, and every one of them is
+      available (file index and both USNs non-zero); otherwise the file is re-hashed.
+      `kept_vault_copies` / `compute_reconciliation` apply it per file on both sides. Any
+      mismatch, missing or malformed fingerprint, stat error, USN that cannot be read (no change
+      journal, FAT/exFAT, access error, a USN of 0), a missing/unreadable/foreign sidecar (its
+      recorded original and vault paths must equal the manifest line's, its name must be a bare
+      file name, its digest must match) or an older line hashes the file for real. The USN is
+      read only for a file whose stat already matches, so a listing opens at most one extra
+      handle per file. The tree listings, the kind/size comparison and the
       alternate-stream check still run live on every listing (they read metadata, not content), so
       only the SHA-256 reads are skipped. Fail closed is unchanged: no hash valid for the current
       file means no `matches`.
@@ -292,6 +300,42 @@ or scheduled purge was counted as purged and freed without checking the vault co
       fall back to the full comparison, `--verify` forces hashing). Mutants checked and killed:
       mtime ignored, file ID ignored, stored hash reused on mismatch, a match without any hash,
       `--verify` ignored.
+    - **Correction after the third review (this was wrong in the commit that introduced point 15,
+      `0495d82`, whose message cannot be changed and still says the stat triple is enough).** The
+      first version reused a stored hash while `(size, mtime_ns, st_dev, st_ino)` were unchanged,
+      and the "provably the same file" wording above overclaimed: on NTFS a write through a
+      memory-mapped view, a handle write after `SetFileTime(-1)`, an in-place rewrite followed by
+      `utime`, and a `copy2` over the file with a forged mtime change content and NONE of those
+      fields, so the listing said `matches` after the original changed, and the CLI then tells the
+      user to delete the vault copy (base `c688f36` said `differs` in every case; the reviewer
+      reproduced all four). The fix adds the file's USN (`FSCTL_READ_FILE_USN_DATA` on a handle
+      opened with `FILE_READ_ATTRIBUTES` and share-all: no content read) to the fingerprint, taken
+      BEFORE the keep-time hash and re-read AFTER it together with the stat: a file that changed
+      while it was hashed, or whose USN cannot be read, gets no fingerprint. The reviewer
+      measured the USN moving for the memory-mapped write, the rewrite plus `utime`, and the
+      `SetFileTime(-1)` write; the forged-mtime `copy2` is a write like any other and the test
+      for it passes with the USN check in. This is evidence, not a proof that every possible
+      write moves the USN: `reclaim recover --verify` remains the way to re-hash everything, and
+      a volume with no change journal simply re-hashes on every listing (the base behaviour).
+    - **Sidecar lifetime.** A sidecar is deleted when its kept copy is resolved: `reclaim recover
+      --apply` removes every file in `kept-fingerprints\` that no `needs_review` line with an
+      existing (or not provably absent) vault copy names, which covers a copy that was deleted,
+      restored or purged and any orphan sidecar with no manifest line. It touches only a
+      bare-named regular `*.json` file directly inside that directory, through the profile guard,
+      and deletes nothing when the manifest is missing or unreadable. `purge` never selects a
+      kept copy (it is `needs_review`, which the manifest fold excludes), so it is not a
+      resolving path and does not clean sidecars.
+    - **Cost, measured by the third review (F4), accepted.** Hashing at keep time is inline in
+      `apply_batch` and now costs about 46-60 s for a 3,000-file kept copy, cold, against 2.4 s
+      on the base (the settle comparison reads both sides, and the keep pass reuses those reads);
+      a listing costs about 0.85 s against 27 s on the base. Keeps are rare (they need a held
+      file). The keep-time hashing was not changed beyond what F1 needs. Reading the USN of
+      every file of one side (one handle open, one ioctl, one close each), measured for this
+      fix on small files, warm, median of 5 runs: 0.093 s for 1,000 files and 0.300 s for 3,000
+      files (about 0.1 ms per file; plain `lstat` of the same files: 0.009 s and 0.027 s). A
+      listing reads it for both sides but only for files whose stat already matches. An
+      end-to-end run of the reviewer's 3,000-file probe on this branch: keep 45.7 s, listing
+      1.47 s, `--verify` 4.2 s (one run, warm; scratch measurement, not a benchmark).
 
 ## Consequences
 

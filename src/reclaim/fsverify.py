@@ -255,15 +255,95 @@ def _sha256_of(path: str) -> str | None:
     return digest.hexdigest()
 
 
-# --- Fingerprints: hash once at keep time, check size + mtime + file ID at listing time ----------
+# --- Fingerprints: hash once at keep time, check size + mtime + file ID + USN at listing time ----
 #
 # `reclaim recover` and the dashboard banner list every kept vault copy on each call, and hashing
 # every file each time cost about 4 s per GiB. A kept copy is therefore fingerprinted ONCE when it
-# is kept: per regular file, (size, mtime_ns, file ID = volume serial + file index, SHA-256), for
-# the vault copy and for the original. A later listing reuses a stored hash only when the file's
-# CURRENT lstat still matches all four stat values; anything else (a different size, mtime or file
-# ID, a stat error, a zero file index, no fingerprint for that path, or an explicit `verify`) hashes
-# the file again. A hash is never reported for a file it was not taken from.
+# is kept: per regular file, (size, mtime_ns, file ID = volume serial + file index, USN, SHA-256),
+# for the vault copy and for the original. A later listing reuses a stored hash only when the
+# file's CURRENT lstat still matches size, mtime and file ID AND its current USN equals the stored
+# one, every one of them available (file index and USN non-zero); anything else (a different
+# value, a stat or USN error, a zero file index or USN, no fingerprint for that path, or an
+# explicit `verify`) hashes the file again. A hash is never reported for a file it was not taken
+# from.
+#
+# Why the USN (third review, F1): on NTFS a write through a memory-mapped view, a handle write
+# after SetFileTime(-1), an in-place rewrite followed by `utime`, and a `copy2` over the file with
+# a forged mtime change the content and NONE of size/mtime/file ID (measured by the reviewer). The
+# file's USN (the journal record of its last change, read with FSCTL_READ_FILE_USN_DATA on an
+# attributes-only handle: no content read) moved in all of those that were measured. No change
+# journal (FAT/exFAT, a volume without one), an access error or a USN of 0 means "cannot tell":
+# re-hash.
+
+_FSCTL_READ_FILE_USN_DATA = 0x000900EB
+_FILE_READ_ATTRIBUTES = 0x80
+_FILE_SHARE_ALL = 0x7  # read | write | delete: the probe must neither block nor be blocked
+_OPEN_EXISTING = 3
+_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_USN_OFFSET_BY_MAJOR = {2: 24, 3: 40}  # offset of `Usn` in USN_RECORD_V2 / V3
+
+
+def file_usn(path: str) -> int | None:
+    """The USN of the file's last journal record, or None whenever it cannot be established (not
+    NTFS, no change journal, access error, an unknown record version). A USN of 0 is also None:
+    the volume tracks nothing for this file. One handle (FILE_READ_ATTRIBUTES, share-all) per
+    call; never reads content and never changes anything."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel32.CreateFileW
+        create.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+        ]
+        create.restype = ctypes.c_void_p
+        ioctl = kernel32.DeviceIoControl
+        ioctl.argtypes = [
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
+        ioctl.restype = wintypes.BOOL
+        close = kernel32.CloseHandle
+        close.argtypes = [ctypes.c_void_p]
+        handle = create(
+            to_extended(path),
+            _FILE_READ_ATTRIBUTES,
+            _FILE_SHARE_ALL,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            out = ctypes.create_string_buffer(512)
+            returned = wintypes.DWORD(0)
+            ok = ioctl(
+                handle, _FSCTL_READ_FILE_USN_DATA, None, 0, out, 512, ctypes.byref(returned), None
+            )
+            if not ok:
+                return None
+        finally:
+            close(handle)
+        major = int.from_bytes(out.raw[4:6], "little")
+        offset = _USN_OFFSET_BY_MAJOR.get(major)
+        if offset is None or returned.value < offset + 8:
+            return None
+        usn = int.from_bytes(out.raw[offset : offset + 8], "little")
+    except (OSError, AttributeError, ValueError, ImportError, ctypes.ArgumentError):
+        return None
+    return usn if usn > 0 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,32 +354,38 @@ class FileFingerprint:
     mtime_ns: int
     dev: int  # volume serial number
     ino: int  # file index
+    usn: int  # the file's USN when it was hashed (never 0: no USN, no fingerprint)
     sha256: str
 
-    def matches(self, st: os.stat_result) -> bool:
-        """True only when `st` (an lstat) is the same file in the same state: size, mtime and file
-        ID all equal, and the file index is real (0 means the OS gave no ID: never trusted)."""
+    def matches(self, st: os.stat_result, usn: int | None) -> bool:
+        """True only when `st` (an lstat) and `usn` (the current USN, None = unavailable) describe
+        the same file in the same state: size, mtime, file ID and USN all equal, the file index
+        real (0 means the OS gave no ID) and both USNs available and non-zero. Never trusted
+        otherwise."""
         return (
             self.ino != 0
+            and self.usn > 0
+            and usn is not None
+            and usn > 0
             and stat.S_ISREG(st.st_mode)
-            and (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino)
-            == (self.size, self.mtime_ns, self.dev, self.ino)
+            and (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino, usn)
+            == (self.size, self.mtime_ns, self.dev, self.ino, self.usn)
         )
 
     def to_json(self) -> list[int | str]:
-        return [self.size, self.mtime_ns, self.dev, self.ino, self.sha256]
+        return [self.size, self.mtime_ns, self.dev, self.ino, self.usn, self.sha256]
 
     @classmethod
     def from_json(cls, raw: object) -> FileFingerprint | None:
         """None for anything malformed: a damaged fingerprint is the same as no fingerprint."""
-        if not (isinstance(raw, list) and len(raw) == 5):
+        if not (isinstance(raw, list) and len(raw) == 6):
             return None
-        size, mtime_ns, dev, ino, digest = raw
-        if not all(type(n) is int for n in (size, mtime_ns, dev, ino)):
+        size, mtime_ns, dev, ino, usn, digest = raw
+        if not all(type(n) is int for n in (size, mtime_ns, dev, ino, usn)) or usn <= 0:
             return None
         if not (isinstance(digest, str) and len(digest) == 64):
             return None
-        return cls(size, mtime_ns, dev, ino, digest)
+        return cls(size, mtime_ns, dev, ino, usn, digest)
 
 
 # relative path -> fingerprint of that regular file ("." for a root that is itself a file).
@@ -323,34 +409,58 @@ def _content_hash(
     known: TreeFingerprint | None,
     record: TreeFingerprint | None,
 ) -> str | None:
-    """SHA-256 of the file at `path`, reusing `known[rel]` when the file's current lstat still
-    matches it (no read at all); otherwise it reads the file and, when `record` is given and the
-    file did not change while it was read, stores the new fingerprint there. None = unreadable."""
+    """SHA-256 of the file at `path`, reusing `known[rel]` when the file's current lstat and USN
+    still match it (no read at all); otherwise it reads the file and, when `record` is given and
+    the file provably did not change while it was read, stores the new fingerprint there.
+    None = unreadable.
+
+    Recording: the USN is read BEFORE the hash and again AFTER it, and the lstat likewise; the
+    fingerprint is stored only when both USN reads are available, non-zero and equal and the stat
+    is unchanged. A file that changed mid-hash (or whose USN cannot be read) gets no fingerprint
+    and is hashed again when listed."""
     try:
         before = os.lstat(path)
     except OSError:
         return None
     previous = known.get(rel) if known is not None else None
-    if previous is not None and previous.matches(before):
+    # The USN is read only when the stat already matches: at most one handle per file, and none
+    # for a file whose size/mtime/file ID already moved.
+    if (
+        previous is not None
+        and previous.matches(before, previous.usn)  # the stat half of the test, no handle
+        and previous.matches(before, file_usn(path))
+    ):
         if record is not None:
             record[rel] = previous  # still valid for the file as it is now
         return previous.sha256
+    usn_before = file_usn(path) if record is not None else None
     digest = _sha256_of(path)
     if digest is None:
         return None
-    if record is not None and before.st_ino != 0 and stat.S_ISREG(before.st_mode):
+    if (
+        record is not None
+        and usn_before is not None
+        and before.st_ino != 0
+        and stat.S_ISREG(before.st_mode)
+    ):
         try:
             after = os.lstat(path)
         except OSError:
             return digest
-        if (after.st_size, after.st_mtime_ns, after.st_dev, after.st_ino) == (
-            before.st_size,
-            before.st_mtime_ns,
-            before.st_dev,
-            before.st_ino,
-        ):
+        usn_after = file_usn(path)
+        if usn_after == usn_before and (
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_dev,
+            after.st_ino,
+        ) == (before.st_size, before.st_mtime_ns, before.st_dev, before.st_ino):
             record[rel] = FileFingerprint(
-                before.st_size, before.st_mtime_ns, before.st_dev, before.st_ino, digest
+                before.st_size,
+                before.st_mtime_ns,
+                before.st_dev,
+                before.st_ino,
+                usn_before,
+                digest,
             )
     return digest
 
@@ -409,10 +519,11 @@ def copy_is_redundant(
     (fail closed toward keeping the copy).
 
     Hash cost: with `known` (the fingerprints taken when the copy was kept) a file whose current
-    size, mtime and file ID still equal its fingerprint is NOT read again; a mismatch, a missing
-    fingerprint or a stat error reads it, and `verify=True` reads every file. `record`, when
-    given, collects the fingerprints of the files this call had to read (the keep-time pass reuses
-    them instead of reading the same bytes twice)."""
+    size, mtime, file ID and USN (all available) still equal its fingerprint is NOT read again; a
+    mismatch, an unreadable USN, a missing fingerprint or a stat error reads it, and
+    `verify=True` reads every file. `record`, when given, collects the fingerprints of the files
+    this call had to read (the keep-time pass reuses them instead of reading the same bytes
+    twice)."""
     source_listing = tree_listing(source)
     copy_listing = tree_listing(copy)
     if source_listing is None or copy_listing is None:

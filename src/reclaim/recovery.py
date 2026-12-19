@@ -13,6 +13,7 @@ from reclaim.executor import (
     DEFAULT_VAULT_DIR,
     QuarantineManifestEntry,
     append_manifest_entries,
+    cleanup_fingerprint_sidecars,
     long_path,
     read_kept_fingerprints,
     read_manifest_entries,
@@ -79,8 +80,8 @@ def _kept_original_state(
 ) -> KeptOriginalState:
     """Fresh state of the original next to a kept vault copy; fail closed ("unknown"/"differs"
     never read as "matches"). `fingerprints` (taken when the copy was kept) let a file whose size,
-    mtime and file ID are unchanged skip its content hash; `verify` ignores them and hashes
-    everything."""
+    mtime, file ID and USN are unchanged (and readable) skip its content hash; `verify` ignores
+    them and hashes everything."""
     state = entry_state(to_extended(original_path))
     if state == "absent":
         return "missing"
@@ -105,7 +106,7 @@ def kept_vault_copies(manifest_path: Path, *, verify: bool = False) -> tuple[Kep
     `reclaim recover` itself writes) whose vault copy is still definitely on disk.
 
     Content hashes are not recomputed on each call: a kept copy carries fingerprints taken when
-    it was kept, and a file whose size, mtime and file ID still match is not read again. A
+    it was kept, and a file whose size, mtime, file ID and USN still match is not read again. A
     mismatch, a missing fingerprint (an older manifest line) or `verify=True` (the explicit
     `reclaim recover --verify`) hashes the file for real."""
     kept: list[KeptVaultCopy] = []
@@ -355,4 +356,7 @@ def reconcile_manifest(
         ]
         append_manifest_entries(resolved_manifest_path, resolving)
 
+    # `reclaim recover --apply` is the explicit maintenance run: drop the fingerprints of kept
+    # copies that are gone (restored, purged, removed by hand) and any orphan sidecar.
+    cleanup_fingerprint_sidecars(resolved_manifest_path)
     return preview

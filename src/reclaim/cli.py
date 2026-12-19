@@ -431,7 +431,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Re-hash every file of every kept vault copy and its original instead of trusting "
         "the fingerprints recorded when the copy was kept (slow: about 4 s per GiB). Without "
-        "it, a file whose size, mtime and file ID are unchanged is not read again.",
+        "it, a file whose size, mtime, file ID and USN are all unchanged is not read again.",
     )
     recover_parser.add_argument(
         "--manifest",
