@@ -177,14 +177,18 @@ job failed". The runner owns the child, so a cancel is a request, not a kill:
   `D:\reclaim-build\jobs\<name>\cancel.request` atomically (JSON: `requested` time, `reason`,
   `requested_by_pid`) and exits 0. It ends nothing itself and never uses a process-wide kill.
 - The runner looks for the file on every start-gate iteration and on every watch sample, so a
-  waiting job never starts and a running job is noticed within one `--sample-seconds`
+  waiting job never starts (noticed within one gate period) and a running job is noticed within one `--sample-seconds`
   (no extra loop; `Runner.kill` ends the child tree, the same PID-scoped kill an abort uses).
   The job then ends `state=cancelled` with the reason `cancelled by operator: <reason>`. If
   the kill cannot confirm the child tree is gone, the job ends `aborted` instead and keeps its
   evidence and toasts: a child that may still run unwatched is a genuine problem, not a
   quiet stop.
 - A cancel never relabels a real outcome: a child that exits on its own before the request is
-  seen is judged as usual (`done`, `failed`, `suspect`).
+  seen is judged as usual (`done`, `failed`, `suspect`). That holds in the race too: when the
+  request is seen the runner first polls the child, and after its kill it reads the exit code
+  (the kill sets 1), so a child that ended on its own in between keeps its own outcome and a
+  real failure still toasts. A child that itself exits 1 in that sub-millisecond window cannot be
+  told apart and is recorded `cancelled`.
 - A cancel deletes nothing: `runner.log` says `cleanup SKIPPED: cancelled by operator; partial
   output left in place`. It makes no `failed\<name>` folder and shows no toast; the `END
   state=cancelled` line is still written.

@@ -2001,6 +2001,74 @@ def test_a_child_that_fails_before_the_cancel_is_seen_is_still_failed_and_toasts
     assert (_kept(tmp_path) / "MANIFEST.txt").is_file()
 
 
+def test_a_child_that_fails_while_the_cancel_is_being_read_is_still_failed_and_toasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The verifier's window: the watch times out with the child alive, then the child exits 3
+    while the request is being read. It exits 1, the code the kill also gives, so only the poll
+    before the kill can tell it ended by itself."""
+    import time
+
+    _readings(monkeypatch, [9.0])
+    request = tmp_path / "jobs" / "t" / dj.CANCEL_FILE
+    real_read = dj.Runner.cancel_requested
+
+    def slow_read(self: object) -> str | None:
+        asked = real_read(self)  # type: ignore[arg-type]
+        if asked is not None:
+            time.sleep(2.5)  # the child (exits 1.5 s after start) is gone by the time we act
+        return asked
+
+    monkeypatch.setattr(dj.Runner, "cancel_requested", slow_read)
+    job = (
+        f"import pathlib, time; pathlib.Path(r'{request}').write_text('{{}}');"
+        " time.sleep(1.5); raise SystemExit(1)"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1)
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 1)
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+
+
+def test_a_child_that_fails_between_the_poll_and_the_kill_keeps_its_own_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The narrower window: the child is alive at the poll and exits 3 on its own before the
+    kill lands. The kill sets exit code 1, so rc 3 proves it ended by itself: failed, toasted."""
+    _readings(monkeypatch, [9.0])
+    request = tmp_path / "jobs" / "t" / dj.CANCEL_FILE
+    real_kill = dj.Runner.kill
+
+    def late_kill(self: object, child: subprocess.Popen[bytes], job: object) -> bool:
+        child.wait(timeout=30)  # let the child finish on its own first
+        return real_kill(self, child, job)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dj.Runner, "kill", late_kill)
+    job = (
+        f"import pathlib, time; pathlib.Path(r'{request}').write_text('{{}}');"
+        " time.sleep(2.5); raise SystemExit(3)"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1)
+    assert r.run() == 1  # type: ignore[attr-defined]
+    assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 3)
+    assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
+    assert "already exited rc=3" in _log(tmp_path)
+
+
+def test_a_malformed_request_of_any_shape_still_cancels_quietly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deeply nested JSON raises RecursionError (not ValueError): it must still read as a cancel,
+    never escape as an error or abort that toasts or cleans."""
+    _readings(monkeypatch, [9.0])
+    r = _runner(tmp_path)
+    (tmp_path / "jobs" / "t" / dj.CANCEL_FILE).write_text("[" * 200_000, encoding="utf-8")
+    assert r.run() == 1  # type: ignore[attr-defined]
+    st = _status(tmp_path)
+    assert st["state"] == "cancelled" and "unreadable" in str(st["reason"])
+    assert TOASTS == [] and not (tmp_path / "failed").exists()
+
+
 def test_a_cancel_whose_kill_is_not_confirmed_is_aborted_and_toasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

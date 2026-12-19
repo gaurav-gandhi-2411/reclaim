@@ -88,6 +88,9 @@ TERMINAL = ("done", "failed", "aborted", "gave_up", "error", "suspect", "orphane
 # Ends that are not failures: finish() keeps no failure dir and shows no toast for these.
 QUIET_ENDS = ("done", "cancelled")
 CANCEL_FILE = "cancel.request"
+# The exit code kill() gives the child tree (TerminateJobObject; taskkill /F also gives 1). After a
+# cancel's kill, any other code proves the child had already exited on its own.
+_KILL_EXIT_CODE = 1
 ABORT_RAM_MIN_GB = 0.5  # below this the abort would fire only after the machine is starved
 # Lowest allowed start gate per declared job kind. A build or full verify peaks at several GB, so
 # 8 GB is its floor. A soak runs the app (under 1 GB resident in every soak so far) and nothing
@@ -831,7 +834,7 @@ class Runner:
             data = json.loads(path.read_text(encoding="utf-8"))
             reason = data.get("reason") if isinstance(data, dict) else None
             return str(reason) if reason else "no reason given"
-        except (OSError, ValueError):
+        except Exception:  # any unreadable shape (RecursionError on deep JSON too) still cancels
             return "request file unreadable"
 
     def keep_evidence(self) -> bool:
@@ -966,6 +969,14 @@ class Runner:
                 self.log(f"CANCEL: requested by operator ({cancelled}); ending the child tree")
                 dead = self.kill(child, job)
                 self.log("cleanup SKIPPED: cancelled by operator; partial output left in place")
+                own = child.returncode
+                if dead and own is not None and own != _KILL_EXIT_CODE:
+                    # The child exited on its own between _watch's poll and the kill (our kill
+                    # sets exit code 1, so any other code is the child's own): a cancel never
+                    # relabels a real outcome, so it is judged like any finished child.
+                    self.log(f"the child had already exited rc={own}; judged as usual")
+                    state, why = self._judge(own, started, artifacts_before)
+                    return self.finish(state, own, why)
                 if not dead:
                     # A child that may still be running unwatched is a real problem, not a quiet
                     # stop: it ends `aborted`, which keeps the evidence and toasts.
@@ -1032,6 +1043,9 @@ class Runner:
                 return child.wait(timeout=s["sample_seconds"]), "", None
             asked = self.cancel_requested()
             if asked is not None:
+                own = child.poll()
+                if own is not None:  # it exited on its own first: judged as usual, never relabelled
+                    return own, "", None
                 return -1, "", asked
             ram, free = self.sample()
             low = low_ram_step(low, ram, s["abort_ram_gb"])
@@ -1046,7 +1060,7 @@ class Runner:
     def kill(self, child: subprocess.Popen[bytes], job: int | None) -> bool:
         """End the child tree; True once the child is confirmed gone."""
         if job:
-            ctypes.windll.kernel32.TerminateJobObject(ctypes.c_void_p(job), 1)
+            ctypes.windll.kernel32.TerminateJobObject(ctypes.c_void_p(job), _KILL_EXIT_CODE)
         with contextlib.suppress(OSError):  # the wait below decides whether the kill worked
             subprocess.run(  # noqa: S603 -- fixed system binary, our own child's PID
                 [TASKKILL, "/PID", str(child.pid), "/T", "/F"],
@@ -1321,7 +1335,8 @@ def cancel(a: argparse.Namespace) -> int:
         return 1
     _say(
         f"cancel request recorded for {a.name} ({job_dir / CANCEL_FILE}); the job's runner ends"
-        " it within one sample period and it will show state=cancelled"
+        " it within one gate or sample period and it will show state=cancelled (or, if the job"
+        " finished first, its own end state)"
     )
     return 0
 
