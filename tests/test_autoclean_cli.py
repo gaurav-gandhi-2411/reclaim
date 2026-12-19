@@ -128,9 +128,17 @@ def config_off(tmp_path: Path) -> Path:
 class ToastRecorder:
     def __init__(self) -> None:
         self.calls: list[tuple[int, float | None, int]] = []
+        self.failed: list[int] = []  # the 4th argument of each call (entries_failed, F5)
 
-    def __call__(self, freed_bytes: int, percent_used: float | None, skipped_in_use: int) -> bool:
+    def __call__(
+        self,
+        freed_bytes: int,
+        percent_used: float | None,
+        skipped_in_use: int,
+        entries_failed: int = 0,
+    ) -> bool:
         self.calls.append((freed_bytes, percent_used, skipped_in_use))
+        self.failed.append(entries_failed)
         return True
 
 
@@ -373,6 +381,114 @@ def test_send_autoclean_toast_omits_usage_when_unknown(monkeypatch: pytest.Monke
     notifications.send_autoclean_toast(2048, None, 3)
 
     assert shown == [["Reclaim cleaned your disk", "Freed 2.0 KB."]]
+
+
+def test_send_autoclean_toast_says_how_many_files_could_not_be_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shown = _install_fake_windows_toasts(monkeypatch)
+
+    notifications.send_autoclean_toast(8_589_934_592, 61.4, 0, 1)
+    notifications.send_autoclean_toast(2048, None, 0, 7)
+    notifications.send_autoclean_toast(0, 61.4, 0, 1234)
+
+    assert shown == [
+        [
+            "Reclaim cleaned your disk",
+            "Freed 8.0 GB, C: now 61% used. 1 item could not be removed.",
+        ],
+        ["Reclaim cleaned your disk", "Freed 2.0 KB. 7 items could not be removed."],
+        # nothing freed: the title must not claim a clean; counts get thousands separators
+        [
+            "Reclaim could not clean some items",
+            "Freed 0 B, C: now 61% used. 1,234 items could not be removed.",
+        ],
+    ]
+
+
+def test_autoclean_toast_title_only_changes_when_nothing_was_freed_and_items_failed() -> None:
+    assert notifications.autoclean_toast_title(1, 5) == "Reclaim cleaned your disk"
+    assert notifications.autoclean_toast_title(0, 0) == "Reclaim cleaned your disk"
+    assert notifications.autoclean_toast_title(0, 1) == "Reclaim could not clean some items"
+
+
+def test_autoclean_toast_body_has_no_count_when_nothing_failed() -> None:
+    assert notifications.autoclean_toast_body(2048, 61.4, 0) == "Freed 2.0 KB, C: now 61% used."
+    assert notifications.autoclean_toast_body(2048, 61.4) == "Freed 2.0 KB, C: now 61% used."
+    assert "could not be removed" not in notifications.autoclean_toast_body(0, None, 0)
+
+
+def _make_unlink_fail(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """Item-level partial: the named files cannot be deleted (a browser holds them), so they stay
+    on disk and the run records them as failed entries."""
+    real = os.unlink
+
+    def unlink(path: object, *a: object, **k: object) -> None:
+        if any(os.fspath(path).endswith(n) for n in names):  # type: ignore[call-overload]
+            raise PermissionError("denied")
+        real(path, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+def test_partial_run_toasts_the_failed_count_and_exits_zero(
+    machine: Machine,
+    config_on: Path,
+    toast: ToastRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    machine.open_paths.clear()
+    _make_unlink_fail(monkeypatch, "artifact.bin")
+
+    code = cli.main(
+        ["auto-clean", "--apply", "--notify", "--scheduled", "--json", "--config", str(config_on)]
+    )
+
+    assert code == 0, "F5: the exit code stays tied to run health, not item-level partials"
+    assert json.loads(capsys.readouterr().out)["entries_failed"] == 1
+    assert len(toast.calls) == 1 and toast.failed == [1]
+    assert toast.calls[0][0] > 0, "the rest of the run still freed bytes"
+    assert machine.aged_temp.exists()
+
+
+def test_partial_run_with_several_failures_toasts_the_total(
+    machine: Machine, config_on: Path, toast: ToastRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.open_paths.clear()
+    _make_unlink_fail(monkeypatch, "artifact.bin", "held_open.tmp")
+
+    code = cli.main(
+        ["auto-clean", "--apply", "--notify", "--scheduled", "--config", str(config_on)]
+    )
+
+    assert code == 0 and toast.failed == [2]
+
+
+def test_clean_run_toasts_no_failed_count(
+    machine: Machine, config_on: Path, toast: ToastRecorder
+) -> None:
+    machine.open_paths.clear()
+
+    cli.main(["auto-clean", "--apply", "--notify", "--scheduled", "--config", str(config_on)])
+
+    assert len(toast.calls) == 1 and toast.failed == [0]
+
+
+def test_fully_failed_run_still_toasts_and_exits_zero(
+    machine: Machine, config_on: Path, toast: ToastRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.open_paths.clear()
+    _make_unlink_fail(monkeypatch, "artifact.bin", "held_open.tmp", "data_0")
+
+    code = cli.main(
+        ["auto-clean", "--apply", "--notify", "--scheduled", "--config", str(config_on)]
+    )
+
+    assert code == 0
+    assert len(toast.calls) == 1
+    assert toast.calls[0][0] == 0, "nothing was freed"
+    assert toast.failed == [4], "freeing 0 B with failures must still reach the owner"
 
 
 def test_send_autoclean_toast_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,69 +1,111 @@
 from __future__ import annotations
 
-# Deterministic synthetic disks with known generating parameters. 4-hourly samples like the real
-# store, 1 TB total. Each series owns its random.Random (no global RNG). The ground truth is the
-# first crossing of the generated path itself, noise included (see backtest.first_crossing).
+# Deterministic synthetic disks with known generating parameters, randomised per (seed, name) so
+# no candidate can memorise one committed set: every series draws its own start time, disk size
+# (256 GB - 4 TB, log-uniform), starting fill, sampling jitter (+-10 min around a 4 h cadence) and
+# occasional missing samples. Each series owns its random.Random (no global RNG), so a path is a
+# pure function of (spec, seed). The ground truth is the first crossing of the generated path
+# itself, noise included (see backtest.first_crossing).
+#
+# Seed roles. SEED is the base seed of the committed report. The ship gate never scores a single
+# seed: it scores N_HELD_OUT seeds derived from a base seed chosen at gate time (derive_seeds),
+# and calibrates its reference interval on CALIBRATION_SEEDS, which are disjoint from every
+# held-out set (the gate refuses an overlap).
+import hashlib
+import math
 import random
 from dataclasses import dataclass, field
 
 from evals.forecast.series import DAY_S, Series
 
 SEED = 42
+N_HELD_OUT = 20  # held-out seeds a gate verdict is computed over
+N_CALIBRATION = 10
 GB = 1e9
-TOTAL_BYTES = 1000 * GB
+MIN_TOTAL_GB = 256.0
+MAX_TOTAL_GB = 4096.0
 STEP_S = 4 * 3600.0
+JITTER_S = 600.0  # sample times wobble +-10 min around the 4 h grid
+P_MISSING = 0.01  # a sample is dropped with this probability (two in a row break continuity)
+START_JITTER = 0.05  # starting fill moves +-5 points around the scenario's nominal fill
 DAYS = 120
-T0 = 1_797_000_000.0  # fixed epoch start (mid Dec 2026): output never depends on the wall clock
+T0_MIN = 1_767_225_600.0  # 2026-01-01; start times are drawn from the 2 years after it
 
 
 @dataclass(frozen=True)
 class Spec:
+    """One scenario, in fractions of the disk so it scales with the drawn size."""
+
     name: str
-    start_gb: float
-    rate_gb_day: float
-    noise_gb: float
+    start_frac: float  # nominal starting fill; the drawn start is within +-START_JITTER of it
+    rate_frac_day: float
+    noise_frac: float
     n_bursts: int = 0
-    burst_gb: float = 20.0
+    burst_frac: float = 0.02
     cleanup_every_days: float = 0.0
-    cleanup_gb: float = 0.0
+    cleanup_frac: float = 0.0
     shift_day: float = 0.0
-    shift_gb: float = 0.0
+    shift_frac: float = 0.0
     notes: str = field(default="", compare=False)
 
 
 SPECS: tuple[Spec, ...] = (
-    Spec("steady_growth", 600, 3.5, 5, notes="crosses 90% near day 86"),
-    Spec("steady_with_bursts", 600, 2.5, 5, n_bursts=4, notes="four +20 GB step downloads"),
-    Spec("growth_weekly_cleanup", 650, 6.0, 5, cleanup_every_days=7, cleanup_gb=20),
-    Spec("flat_noise", 750, 0.0, 8, notes="truth: never crosses"),
-    Spec("level_shift", 640, 4.0, 5, shift_day=50, shift_gb=-120, notes="cleanup then regrowth"),
-    Spec("noisy_high_variance", 600, 4.0, 20, notes="sd 20 GB, like the real C: (+-20 GB/day)"),
+    Spec("steady_growth", 0.60, 0.0035, 0.005, notes="crosses 90% near day 86 (+- fill draw)"),
+    Spec("steady_with_bursts", 0.60, 0.0025, 0.005, n_bursts=4, notes="four +2% step downloads"),
+    Spec("growth_weekly_cleanup", 0.65, 0.006, 0.005, cleanup_every_days=7, cleanup_frac=0.02),
+    Spec("flat_noise", 0.75, 0.0, 0.008, notes="truth: never crosses"),
+    Spec(
+        "level_shift", 0.64, 0.004, 0.005, shift_day=50, shift_frac=-0.12, notes="cleanup, regrowth"
+    ),
+    Spec("noisy_high_variance", 0.60, 0.004, 0.02, notes="sd 2% of the disk, like the real C:"),
 )
 
 
+def derive_seeds(base_seed: int, n: int = N_HELD_OUT, label: str = "held-out") -> tuple[int, ...]:
+    """`n` distinct 48-bit seeds derived from (label, base_seed) by hashing. Held-out sets for
+    different base seeds are (with overwhelming probability) disjoint, and none contains the
+    base seed itself, so a table built from `generate(spec, base_seed)` never matches."""
+    return tuple(
+        int.from_bytes(hashlib.sha256(f"{label}/{base_seed}/{i}".encode()).digest()[:6], "big")
+        for i in range(n)
+    )
+
+
+CALIBRATION_SEEDS = derive_seeds(0, N_CALIBRATION, "calibration")
+
+
 def generate(spec: Spec, seed: int = SEED) -> Series:
-    """One series from `spec`. Burst days come from the series' own RNG, so the path is a pure
-    function of (spec, seed)."""
+    """One series from `spec`, a pure function of (spec, seed)."""
     rng = random.Random(f"{seed}/{spec.name}")  # noqa: S311 -- simulation, not crypto; str seed is sha512-deterministic
+    total = round(math.exp(rng.uniform(math.log(MIN_TOTAL_GB), math.log(MAX_TOTAL_GB)))) * GB
+    t0 = T0_MIN + rng.uniform(0.0, 2 * 365 * DAY_S)
+    start = min(max(spec.start_frac + rng.uniform(-START_JITTER, START_JITTER), 0.05), 0.85)
     burst_days = sorted(rng.uniform(5, DAYS - 5) for _ in range(spec.n_bursts))
     ts: list[float] = []
     used: list[float] = []
     for i in range(DAYS * 6 + 1):
         day = i * STEP_S / DAY_S
-        level = spec.start_gb + spec.rate_gb_day * day
-        level += spec.burst_gb * sum(day >= b for b in burst_days)
+        level = start + spec.rate_frac_day * day
+        level += spec.burst_frac * sum(day >= b for b in burst_days)
         if spec.cleanup_every_days:
-            level -= spec.cleanup_gb * int(day // spec.cleanup_every_days)
+            level -= spec.cleanup_frac * int(day // spec.cleanup_every_days)
         if spec.shift_day and day >= spec.shift_day:
-            level += spec.shift_gb
-        level += rng.gauss(0.0, spec.noise_gb)
-        ts.append(T0 + i * STEP_S)
-        used.append(min(max(level, 0.0) * GB, TOTAL_BYTES))
+            level += spec.shift_frac
+        level += rng.gauss(0.0, spec.noise_frac)
+        jitter = rng.uniform(-JITTER_S, JITTER_S) if i else 0.0
+        dropped = i > 0 and rng.random() < P_MISSING
+        if not dropped:
+            ts.append(t0 + i * STEP_S + jitter)
+            used.append(min(max(level, 0.0), 1.0) * total)
     params: dict[str, object] = {k: v for k, v in vars(spec).items() if k != "notes"}
     params.update(
-        seed=seed, total_gb=TOTAL_BYTES / GB, burst_days=[round(b, 2) for b in burst_days]
+        seed=seed,
+        total_gb=total / GB,
+        t0=t0,
+        start_frac_drawn=round(start, 4),
+        burst_days=[round(b, 2) for b in burst_days],
     )
-    return Series(spec.name, tuple(ts), tuple(used), (TOTAL_BYTES,) * len(ts), "synthetic", params)
+    return Series(spec.name, tuple(ts), tuple(used), (total,) * len(ts), "synthetic", params)
 
 
 def all_synthetic(seed: int = SEED) -> list[Series]:

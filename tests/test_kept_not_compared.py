@@ -189,9 +189,19 @@ def test_listing_a_one_gib_kept_copy_without_comparing_is_fast(
             fh.truncate(1 << 30)
     client = _make_test_api_client(tmp_path, manifest_path=tmp_path / "manifest.jsonl")
 
+    # The deterministic check: the dashboard path must never reach the content comparison. A
+    # wall-clock bound alone flaked on a shared CI runner (0.704 s vs 0.5 s, PR #270 run
+    # 50533201812) because it also timed the app's first-request startup.
+    def no_content_read(*a: Any, **k: Any) -> bool:
+        raise AssertionError("the dashboard listing compared content")
+
+    monkeypatch.setattr(recovery_module, "copy_is_redundant", no_content_read)
+    client.get("/api/recovery/status")  # warm-up: app startup is not what this test measures
+
     started = time.perf_counter()
     body = client.get("/api/recovery/status").json()
     elapsed = time.perf_counter() - started
 
     assert body["kept_copies"][0]["original_state"] == "not_compared"
-    assert elapsed < 0.5, f"API kept-copy listing took {elapsed:.3f}s"
+    # Backstop only: comparing 2 GiB measured ~4 s/GiB (ADR-0047), so 2 s still catches a read.
+    assert elapsed < 2.0, f"API kept-copy listing took {elapsed:.3f}s"
