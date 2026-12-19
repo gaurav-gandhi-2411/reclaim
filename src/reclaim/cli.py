@@ -2115,9 +2115,27 @@ def _run_recover(args: argparse.Namespace) -> int:
             f"  {item.outcome.upper()}: {item.operation} {item.original_path} — {item.detail}"
         )
     for kept in report.kept_copies:
+        if kept.original_state == "matches":
+            situation = (
+                "original still there and holds everything the vault copy holds, so the vault "
+                "copy is redundant (the original may hold more): if you delete one by hand, "
+                "delete the VAULT copy, never the original"
+            )
+        else:
+            # Any state not listed (e.g. "not_compared", which only the API's no-compare listing
+            # produces) gets the cautious text instead of a KeyError: never read as redundant.
+            situation = {
+                "missing": "the original is GONE, so this vault copy is the ONLY copy",
+                "differs": "the original is missing files or differs, so the vault copy may "
+                "hold the only copy of some of them",
+                "unknown": "the original could not be read, so the vault copy may be the only copy",
+            }.get(
+                kept.original_state,
+                "the original was not compared, so the vault copy may be the only copy",
+            ) + ": never delete it blindly"
         print(  # noqa: T201
-            f"  KEPT_VAULT_COPY: {kept.original_path} (source still on disk) -> vault copy "
-            f"{kept.vault_path} — {kept.reason}"
+            f"  KEPT_VAULT_COPY [{kept.original_state}]: {kept.original_path} -> vault copy "
+            f"{kept.vault_path} — {situation} — {kept.reason}"
         )
     needs_review = [item for item in report.reconciled if item.outcome == "needs_review"]
     if needs_review:
@@ -2128,8 +2146,9 @@ def _run_recover(args: argparse.Namespace) -> int:
         )
     if report.kept_copies:
         print(  # noqa: T201
-            f"reclaim recover: {len(report.kept_copies)} vault copy(ies) kept next to a source "
-            "that could not be removed; they are never auto-purged — see KEPT_VAULT_COPY lines",
+            f"reclaim recover: {len(report.kept_copies)} vault copy(ies) kept after a failed "
+            "move; they are never auto-purged and `recover` never deletes them — see "
+            "KEPT_VAULT_COPY lines (exit 1 is deliberate: each one needs a person)",
             file=sys.stderr,
         )
     return 0 if not needs_review and not report.kept_copies else 1
