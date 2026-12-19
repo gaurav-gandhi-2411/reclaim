@@ -1,28 +1,31 @@
 # Licensing analysis for the open-core split (roadmap Phase 2e)
 
 Status: analysis and recommendation, 20 Dec 2026. **GG decides the core license.** Nothing has been relicensed.
-Evidence was read from `origin/main` at `1aa2e51` and from the GitHub API on 20 Dec 2026. Every finding below is tagged VERIFIED or BELIEVED.
+Evidence was read from `origin/main` at `6e7700d` and from the GitHub API on 20 Dec 2026. Counts are as of that SHA and drift as work lands; the conclusions do not depend on them. Every finding below is tagged VERIFIED or BELIEVED.
 
 ## 1. Current license
 
-- **`LICENSE` is the standard MIT text** ("Copyright (c) 2026 Gaurav Gandhi"). An "ADDITIONAL NOTICE — DATA-DELETION SOFTWARE" follows it in the same file: a warranty and liability disclaimer that says it governs where it conflicts with MIT on warranty. VERIFIED (`git show origin/main:LICENSE`, 43 lines).
+- **`LICENSE` is the standard MIT text** ("Copyright (c) 2026 Gaurav Gandhi"). An "ADDITIONAL NOTICE — DATA-DELETION SOFTWARE" follows it in the same file: a warranty and liability disclaimer that says it governs where it conflicts with MIT on warranty. VERIFIED (`git show origin/main:LICENSE`, 53 lines).
 - **GitHub reports the license as `NOASSERTION`, not `MIT`.** VERIFIED (`gh api repos/gaurav-gandhi-2411/reclaim` → `license: NOASSERTION`). The appended notice is what makes the file unrecognisable to GitHub's license detector (licensee); that cause is BELIEVED, not tested. Effect: the repo page, package indexes and license scanners don't show a known license, which is a real adoption cost for an open core.
 - **`pyproject.toml` declares no `license` field or license classifier.** VERIFIED (the grep for `^license` and `License ::` found nothing). Package metadata therefore carries no license either.
-- **Third-party code and weights are all permissive.** VERIFIED from `NOTICES.md`, which was itself verified against installed package metadata (`importlib.metadata`).
+- **Third-party packages and weights are permissive, with one runtime-exception library.** VERIFIED from `NOTICES.md`, which was itself verified against installed package metadata (`importlib.metadata`).
   - Core dependencies are MIT, BSD-3-Clause, MIT-or-Apache, or CC0-or-Apache.
-  - The `[ai]` extra is MIT, BSD and Apache-2.0.
+  - The `[ai]` extra packages are MIT, BSD and Apache-2.0.
   - The bundled CLIP ONNX weights are Apache-2.0.
-  - There is no GPL or AGPL anywhere in either dependency closure.
+  - No package dependency is GPL or AGPL.
+  - **One exception:** scipy's Windows wheel (`[ai]` extra only, not in the standard installer) bundles `libgfortran`. It is GPL-3.0-or-later WITH the GCC Runtime Library Exception 3.1 (`NOTICES.md` lines 77–85).
 
-  So no dependency forces a license choice on the core, and a closed Pro package can depend on all of them.
+  That exception exists so that programs linking the GCC runtime are not bound by the GPL. So, BELIEVED (licensing reasoning, not legal advice): no dependency forces a license choice on the core, and a closed Pro package can depend on all of them. A Pro build that ships the `[ai]` extra must carry scipy's notices (`NOTICES.md` already lists them).
 
 ## 2. Contributors: can the core be relicensed?
 
-- **Commit authors on all refs: one person.** 1,563 commits by Gaurav Gandhi, under two addresses: the former personal address and, since 19 Dec, the GitHub noreply address. VERIFIED (`git log --all --format='%an <%ae>'`, grouped).
-  - 302 commits have `GitHub <noreply@github.com>` as committer. These are web-UI merges and squashes of GG's own PRs, and the author is still GG.
+- **Commit authors: one person.** VERIFIED.
+  - **On `main` (6e7700d):** all 899 commits are authored by GG (`git log origin/main --format='%an <%ae>'`, grouped). There are two addresses: the former personal address (891) and, since 19 Dec, the GitHub noreply address (8).
+  - **Across every ref:** the same holds. Two commits on side branches carry the author name `gaurav-gandhi-2411`, which is GG's GitHub login, with the same noreply address.
+  - 249 commits on `main` have `GitHub <noreply@github.com>` as committer. These are web-UI merges and squashes of GG's own PRs; the author is still GG.
   - The only `Co-authored-by` trailers (2) name GG's own noreply address.
-- **GitHub contributors API: one contributor**, `gaurav-gandhi-2411`, with 898 contributions. VERIFIED.
-- **PR authors: all 272 PRs were opened by `gaurav-gandhi-2411`.** VERIFIED (`gh pr list --state all`). No outside PR was ever merged.
+- **GitHub contributors API: one contributor,** `gaurav-gandhi-2411`. VERIFIED.
+- **PR authors: every PR in the repo (all states) was opened by `gaurav-gandhi-2411`.** VERIFIED (`gh pr list --state all --limit 1000`). No outside PR was ever merged.
 - **Forks: 0.** VERIFIED.
 - **AI-assisted code.** Commits written with Claude Code are authored and committed by GG. Under Anthropic's terms the output belongs to the user. BELIEVED: this is legal reasoning, not legal advice. The copyright status of AI-generated code is unsettled in some jurisdictions, and nobody else holds a claim to it.
 
