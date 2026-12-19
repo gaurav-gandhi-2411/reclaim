@@ -3,8 +3,9 @@
 Status: **prepared, nothing published.** No tag, no GitHub release, no announcement. Build 16 is built
 from `main` `4cceeda`, after the weekly release PR #260 (merged by GG). It carries the delete-path fix
 (#259), the brief-hold fix (#261) and the button fix (#262). It does NOT carry the vault no-orphan fix
-(#268), which is in weekly release PR #269 (open, for GG): if 1.4.0 should ship that fix, a build 17
-after #269 repeats rows 1-12. Build 15's record follows below for comparison.
+(#268), which landed with weekly release PR #269 (merged by GG as `1aa2e51`). GG decided on 20 Dec
+that 1.4.0 ships from build 17 (`1aa2e51`, carrying #268), which repeats rows 1-12. Build 15's record
+follows below for comparison.
 
 ## Summary (build 16, main `4cceeda`)
 
