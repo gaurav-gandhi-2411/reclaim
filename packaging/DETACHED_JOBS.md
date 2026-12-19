@@ -179,8 +179,10 @@ job failed". The runner owns the child, so a cancel is a request, not a kill:
 - The runner looks for the file on every start-gate iteration and on every watch sample, so a
   waiting job never starts and a running job is noticed within one `--sample-seconds`
   (no extra loop; `Runner.kill` ends the child tree, the same PID-scoped kill an abort uses).
-  The job then ends `state=cancelled` with the reason `cancelled by operator: <reason>` (plus
-  `; the child tree was not confirmed dead` if the kill could not be confirmed).
+  The job then ends `state=cancelled` with the reason `cancelled by operator: <reason>`. If
+  the kill cannot confirm the child tree is gone, the job ends `aborted` instead and keeps its
+  evidence and toasts: a child that may still run unwatched is a genuine problem, not a
+  quiet stop.
 - A cancel never relabels a real outcome: a child that exits on its own before the request is
   seen is judged as usual (`done`, `failed`, `suspect`).
 - A cancel deletes nothing: `runner.log` says `cleanup SKIPPED: cancelled by operator; partial

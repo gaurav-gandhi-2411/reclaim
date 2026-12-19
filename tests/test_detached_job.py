@@ -2001,7 +2001,7 @@ def test_a_child_that_fails_before_the_cancel_is_seen_is_still_failed_and_toasts
     assert (_kept(tmp_path) / "MANIFEST.txt").is_file()
 
 
-def test_a_cancel_whose_kill_is_not_confirmed_is_still_cancelled_and_says_so(
+def test_a_cancel_whose_kill_is_not_confirmed_is_aborted_and_toasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _readings(monkeypatch, [9.0])
@@ -2019,8 +2019,10 @@ def test_a_cancel_whose_kill_is_not_confirmed_is_still_cancelled_and_says_so(
     assert r.run() == 1  # type: ignore[attr-defined]
     th.join(timeout=30)  # type: ignore[attr-defined]
     st = _status(tmp_path)
-    assert st["state"] == "cancelled" and "not confirmed dead" in str(st["reason"])
-    assert TOASTS == [] and not (tmp_path / "failed").exists()
+    # A child that may still run unwatched is a genuine failure: kept and toasted, never quiet.
+    assert st["state"] == "aborted" and "not confirmed dead" in str(st["reason"])
+    assert len(TOASTS) == 1 and (tmp_path / "failed").is_dir()
+    assert "removed " not in _log(tmp_path)  # still no cleanup
 
 
 def test_the_cancel_subcommand_refuses_an_unknown_job_and_a_finished_one(

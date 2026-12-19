@@ -965,11 +965,16 @@ class Runner:
             if cancelled is not None:  # an operator's stop is not an abort: no cleanup below
                 self.log(f"CANCEL: requested by operator ({cancelled}); ending the child tree")
                 dead = self.kill(child, job)
-                why = f"cancelled by operator: {cancelled}"
-                if not dead:
-                    why += "; the child tree was not confirmed dead"
                 self.log("cleanup SKIPPED: cancelled by operator; partial output left in place")
-                return self.finish("cancelled", None, why)
+                if not dead:
+                    # A child that may still be running unwatched is a real problem, not a quiet
+                    # stop: it ends `aborted`, which keeps the evidence and toasts.
+                    return self.finish(
+                        "aborted",
+                        None,
+                        f"cancel requested ({cancelled}) but the child tree was not confirmed dead",
+                    )
+                return self.finish("cancelled", None, f"cancelled by operator: {cancelled}")
             if reason:
                 self.log(f"ABORT: {reason}")
                 dead = self.kill(child, job)
