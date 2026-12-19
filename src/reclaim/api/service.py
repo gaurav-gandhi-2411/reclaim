@@ -2441,7 +2441,9 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
     reconciling manifest records) still requires the explicit `reclaim recover --apply` CLI
     command — this endpoint only ever reports, matching every other read endpoint in this
     module."""
-    report = compute_reconciliation(manifest_path=state.manifest_path, vault_dir=state.vault_dir)
+    report = compute_reconciliation(
+        manifest_path=state.manifest_path, vault_dir=state.vault_dir, compare=False
+    )
     pending = [
         RecoveryItemOut(
             operation=item.operation,
@@ -2463,6 +2465,7 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
                 original_path=str(kept.original_path),
                 vault_path=str(kept.vault_path),
                 reason=kept.reason,
+                original_state=kept.original_state,
             )
             for kept in report.kept_copies
         ],

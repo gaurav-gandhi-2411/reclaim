@@ -3287,10 +3287,10 @@ async function initRecoveryBanner() {
     }
     if (kept.length > 0) {
       parts.push(
-        `${kept.length} file(s) could not be removed after being copied to the vault. The ` +
-        "original is still in place and the vault copy is kept; neither is deleted " +
-        'automatically. Run "reclaim recover" from a terminal to see which, then remove one ' +
-        "of the two yourself."
+        `${kept.length} vault copy(ies) were kept after a move that did not finish. Nothing ` +
+        'is deleted automatically. Run "reclaim recover" from a terminal to see which: a vault ' +
+        "copy may be the only copy of some files, so delete it only when recover says the " +
+        "original is still there and holds everything the vault copy holds."
       );
     }
     message.textContent = parts.join(" ");
