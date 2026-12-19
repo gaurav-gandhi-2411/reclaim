@@ -114,11 +114,40 @@ or scheduled purge was counted as purged and freed without checking the vault co
 13. **Hardlink twins and the Recycle Bin (round 4, S2).** With `foo.` and `foo` hardlinked the
     `(st_dev, st_ino)` comparison passes yet Win32 recycles the `foo` name. The gate now also
     refuses any name ending in a dot or space, so those items always go through the vault.
+14. **Addendum: a failed vault move leaves no orphan copy (supersedes the keep-always rule of
+    point 8).** Point 8 kept the vault copy whenever the source was still on disk. A data-safety
+    review (scenarios e4 and f5: a held file stops the late source removal) showed that when the
+    source is in fact still COMPLETE the kept copy is only an orphan duplicate in the vault. After
+    any failed vault move, `apply_batch` now settles whatever sits at the item's own vault path
+    (`_settle_vault_residue`) from two fresh listings (`fsverify.copy_is_redundant`: same relative
+    paths, kinds and sizes; `lstat` only, a reparse point on either side is never followed and
+    means "not redundant"):
+    - source complete -> the vault copy is removed (extended paths, read-only clearing, nothing
+      outside the item's own vault destination) and the item is a plain failure: `aborted`, no
+      `vault_path`, nothing moved;
+    - source partly removed, or anything unreadable or different -> the copy is kept and the item
+      stays `needs_review` (the copy may hold the only bytes of the removed files); fail closed
+      toward keeping data. A copy that itself failed midway (cleanup of a partial copy failed) is
+      checked as a subset of the source instead of for equality;
+    - the redundant copy cannot be removed (a held file inside it) -> `needs_review` with the kept
+      `vault_path` and a reason that says the copy is redundant and must be deleted by hand, so
+      `reclaim recover` lists it: no silent debris.
+    The same settling runs on the postcondition path (`_atomic_move` returned but the source is
+    still there). A vault entry that cannot be `lstat`'ed at all is still not claimed as a kept
+    copy (point 7); nothing is deleted in that case either.
+    `reclaim recover` / `GET /api/recovery/status` now state, per kept copy and from a fresh check,
+    `original_state`: `matches` (the original is still there and holds everything the vault copy
+    holds: two copies, compare and delete one), or `missing` / `differs` / `unknown` (the vault copy may be the ONLY
+    copy: never delete it blindly). Exit code 1 is kept for every kept copy, and is correct: each
+    needs a person, and `recover` never deletes anything. With this change a copy that only
+    duplicates a complete original no longer appears at all, so exit 1 now fires only for
+    genuine needs-a-person states. The restore path is unchanged (it never discards a destination).
 
 ## Consequences
 
-- Open, not changed here: a deletion that is only delete-pending (a handle still open) can read as
-  failed (F4), and auto-clean's exit code does not yet reflect `partial`/`failed` (F5).
+- Open, not changed here (F4 and F5 stay open and are untouched by the addendum above): a deletion
+  that is only delete-pending (a handle still open) can read as failed (F4), and auto-clean's exit
+  code does not yet reflect `partial`/`failed` (F5).
 - A run that leaves anything behind says so (`partial`/`failed`, counts, paths, reasons) instead of
   `cleaned`; `bytes_removed` counts only verified removals. A pre-existing item that used to read
   `cleaned` with a silently unreadable subtree now reads `partial`/`failed`.
