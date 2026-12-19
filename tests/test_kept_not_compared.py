@@ -159,6 +159,25 @@ def test_cli_recover_reports_matches_for_an_identical_original(
     assert "not_compared" not in lines[0]
 
 
+def test_cli_given_a_not_compared_copy_prints_the_cautious_text_not_a_key_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No path hands the CLI "not_compared" today; if one ever does, it must read as "may be the
+    only copy", never crash and never read as redundant."""
+    _keep(tmp_path, monkeypatch)
+    real = recovery_module.compute_reconciliation
+
+    def no_compare(*a: Any, **k: Any) -> Any:
+        k["compare"] = False
+        return real(*a, **k)
+
+    monkeypatch.setattr(recovery_module, "compute_reconciliation", no_compare)
+    lines = _recover_lines(tmp_path, capsys)
+    assert len(lines) == 1 and "KEPT_VAULT_COPY [not_compared]" in lines[0]
+    assert "may be the only copy: never delete it blindly" in lines[0]
+    assert "redundant" not in lines[0]
+
+
 def test_listing_a_one_gib_kept_copy_without_comparing_is_fast(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

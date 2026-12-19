@@ -2122,12 +2122,17 @@ def _run_recover(args: argparse.Namespace) -> int:
                 "delete the VAULT copy, never the original"
             )
         else:
+            # Any state not listed (e.g. "not_compared", which only the API's no-compare listing
+            # produces) gets the cautious text instead of a KeyError: never read as redundant.
             situation = {
                 "missing": "the original is GONE, so this vault copy is the ONLY copy",
                 "differs": "the original is missing files or differs, so the vault copy may "
                 "hold the only copy of some of them",
                 "unknown": "the original could not be read, so the vault copy may be the only copy",
-            }[kept.original_state] + ": never delete it blindly"
+            }.get(
+                kept.original_state,
+                "the original was not compared, so the vault copy may be the only copy",
+            ) + ": never delete it blindly"
         print(  # noqa: T201
             f"  KEPT_VAULT_COPY [{kept.original_state}]: {kept.original_path} -> vault copy "
             f"{kept.vault_path} — {situation} — {kept.reason}"
