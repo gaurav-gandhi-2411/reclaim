@@ -160,6 +160,77 @@ def test_unlistable_set_does_not_leak_into_the_next_run(
     assert (machine.temp / "old_build").is_dir()
 
 
+def _manifest_entries(tmp_path: Path) -> list[dict]:  # type: ignore[type-arg]
+    files = sorted((tmp_path / "deletion_manifests").glob("*.jsonl"))
+    assert files, "an apply run writes a deletion manifest beside the audit log"
+    return [json.loads(x) for f in files for x in f.read_text("utf-8").splitlines() if x.strip()]
+
+
+def test_folder_unlistable_only_at_walk_time_keeps_its_contents(
+    machine: Machine,
+    config_on: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Unlistable on the walk, listable a moment later: its contents were never examined, so they
+    must survive (review of #274: a mutant that rmtree'd the folder survived the other tests,
+    because they keep the folder unlistable for every scandir, rmtree's included)."""
+    real = os.scandir
+    listings: list[str] = []
+
+    def scandir(path):  # type: ignore[no-untyped-def]
+        p = os.fspath(path)
+        if p.endswith("old_build"):
+            listings.append(p)
+            # Listing 1 is the planner's age scan (`_scan_tree`), listing 2 the delete walk
+            # (`_delete_tree_contents`): fail only the walk's, so any later listing succeeds.
+            if len(listings) == 2:
+                raise PermissionError("no list, once")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    doc = _run(machine, config_on, capsys)
+
+    assert len(listings) >= 2, "the delete walk listed the folder"
+    assert (machine.temp / "old_build" / "artifact.bin").exists()
+    assert doc["entries_failed"] == 1, _failed_paths(doc)
+
+
+def test_empty_unlistable_folder_is_still_removed(
+    machine: Machine,
+    config_on: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The fix changes counting only: the rmdir is still attempted on an unlistable folder, so an
+    empty one goes (review of #274: skipping the rmdir survived the other tests)."""
+    (machine.temp / "old_build" / "emptyu").mkdir()
+    _unlistable(monkeypatch, "emptyu")
+
+    _run(machine, config_on, capsys)
+
+    assert not (machine.temp / "old_build" / "emptyu").exists()
+
+
+def test_unlistable_folder_has_one_failed_manifest_line_and_no_deleted_line(
+    machine: Machine,
+    config_on: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """The deletion manifest must never say an unlistable folder still on disk was deleted
+    (review of #274: a mutant writing that line survived the other tests)."""
+    _unlistable(monkeypatch, "old_build")
+
+    _run(machine, config_on, capsys)
+
+    mine = [e for e in _manifest_entries(tmp_path) if str(e.get("path", "")).endswith("old_build")]
+    assert [e["kind"] for e in mine] == ["failed"], mine
+    assert (machine.temp / "old_build").is_dir()
+
+
 def test_two_unlistable_folders_count_two(
     machine: Machine,
     config_on: Path,
