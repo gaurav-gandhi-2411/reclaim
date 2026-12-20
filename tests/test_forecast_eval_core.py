@@ -259,6 +259,15 @@ def test_a_two_sample_drop_under_jitter_does_not_break_continuity() -> None:
     assert hist(holey).continuous_days() < holey.span_days()
 
 
+def test_the_continuity_gap_limit_is_inclusive_to_the_second() -> None:
+    # A gap of exactly 12.5 h (45000 s, exact in floats) is continuous; one more second is not.
+    # Pins `<=` against `<` in History.continuous_days (a surviving mutant of review 3).
+    exact = History("k", 90000.0, (0.0, 45000.0, 90000.0), (1, 2, 3), (10, 10, 10))
+    assert exact.continuous_days() == 90000.0 / DAY_S
+    over = History("k", 90002.0, (0.0, 45001.0, 90002.0), (1, 2, 3), (10, 10, 10))
+    assert over.continuous_days() == 0.0 and over.continuous_days(45001.0) == 90002.0 / DAY_S
+
+
 def test_the_history_ends_at_the_origin_even_when_a_sample_exists_4_h_later() -> None:
     # Review 3 V12: a mutant that handed the forecaster `series.upto(origin + 4 h)` survived
     # because every fixture had its next sample a day away. 4-hourly samples, origins on the grid.
