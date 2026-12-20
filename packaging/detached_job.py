@@ -985,7 +985,15 @@ class Runner:
                 job = _job_for(int(child._handle))  # type: ignore[attr-defined]
                 self.log(f"started child pid={child.pid} job_object={'yes' if job else 'NO'}")
                 self.save(child_pid=child.pid, job_object=bool(job))
-                if job is None:  # without it a dying runner would leave the job running unwatched
+                own_rc = child.poll() if job is None else None
+                if own_rc is not None:
+                    # A child that already ended cannot be assigned to a Job Object (Windows
+                    # refuses), and a loaded machine can let a short job finish before the runner
+                    # gets there. Nothing is left running unwatched, so it is judged as usual:
+                    # the rc and every freshness check below still decide done vs suspect.
+                    self.log(f"the child had already exited rc={own_rc}; no Job Object needed")
+                    rc = own_rc
+                elif job is None:  # a dying runner would leave the running job unwatched
                     reason = "could not put the job in a Job Object"
                 else:
                     rc, reason, cancelled = self._watch(child, floors)

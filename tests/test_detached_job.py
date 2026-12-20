@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -601,6 +602,67 @@ def test_a_fresh_expected_file_is_done_and_its_sha_recorded(
     [art] = st["artifacts"]  # type: ignore[misc]
     assert art["sha256"] == hashlib.sha256(b"new build").hexdigest() and art["bytes"] == 9
     assert f"artifact {out} bytes=9" in _log(tmp_path)
+
+
+def _assign_after_the_child_ended(monkeypatch: pytest.MonkeyPatch, done: Path) -> None:
+    """A loaded runner thread reaching the Job Object step only after a short child is gone:
+    wait for `done` to exist and a moment more, then do the real assignment (which Windows
+    refuses for an ended process)."""
+    real = dj._job_for
+
+    def late(handle: int) -> int | None:
+        deadline = time.monotonic() + 30
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(1.0)
+        return real(handle)
+
+    monkeypatch.setattr(dj, "_job_for", late)
+
+
+def test_a_short_job_that_ends_before_the_job_object_is_judged_not_aborted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mechanism of the CI flake (main run 50595146926): the child finished before the runner
+    could assign it to a Job Object, the assignment failed, and the run was aborted although the
+    child had succeeded. An ended child is judged by its rc and the freshness checks instead."""
+    _readings(monkeypatch, [9.0])
+    out = tmp_path / "dist" / "reclaim-setup.exe"
+    out.parent.mkdir()
+    _assign_after_the_child_ended(monkeypatch, out)
+    job = f"open(r'{out}', 'wb').write(b'new build'); print('==> DONE.')"
+    r = _runner(
+        tmp_path,
+        command=[sys.executable, "-c", job],
+        expect_files=[str(out)],
+        expect_lines=["==> DONE."],
+    )
+    assert r.run() == 0  # type: ignore[attr-defined]
+    assert _status(tmp_path)["state"] == "done"
+    assert "had already exited rc=0" in _log(tmp_path)
+
+
+def test_an_ended_child_with_a_stale_file_is_still_suspect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The freshness guarantee survives the late-assignment path: an expected file the job did
+    not write (unchanged since before the start) is never accepted."""
+    _readings(monkeypatch, [9.0])
+    out = tmp_path / "dist" / "reclaim-setup.exe"
+    out.parent.mkdir()
+    out.write_bytes(b"old build")
+    marker = tmp_path / "ran"
+    _assign_after_the_child_ended(monkeypatch, marker)
+    job = f"open(r'{marker}', 'wb').write(b'x'); print('==> DONE.')"
+    r = _runner(
+        tmp_path,
+        command=[sys.executable, "-c", job],
+        expect_files=[str(out)],
+        expect_lines=["==> DONE."],
+    )
+    assert r.run() == 1  # type: ignore[attr-defined]
+    st = _status(tmp_path)
+    assert st["state"] == "suspect" and "unchanged since the job started" in str(st["reason"])
 
 
 def test_a_failed_rc_is_failed_even_when_the_checks_pass(
