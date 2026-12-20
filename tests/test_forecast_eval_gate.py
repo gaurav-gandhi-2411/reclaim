@@ -314,15 +314,15 @@ def test_a_candidate_that_never_warns_is_refused() -> None:
 
 def test_missed_alerts_may_equal_but_not_exceed_the_best_baselines() -> None:
     # s2 is a short series (truth 14..1, point floored at 14.01: never an alert). Both baselines
-    # miss it, so the best baseline's missed count is 1 and the candidate may miss 1, not 2.
+    # miss it; b also misses s. The BEST baseline (a) therefore missed 1 and the candidate may
+    # miss 1, not 2 (comparing with the worst baseline, b: 2, would let it miss both).
     def run(cand_s_floor: float) -> Verdict:
         r = {"cand": {}, "a": {}, "b": {}}
         r["cand"]["s"] = coherent(floor=cand_s_floor, half=15.0)
         r["cand"]["s2"] = coherent(14, series="s2", floor=14.01, half=15.0, hits=14)
+        r["a"]["s"], r["b"]["s"] = base(5), base(5, floor=14.01)  # b misses s as well
         for b in ("a", "b"):
-            r[b]["s"] = base(5)
             r[b]["s2"] = base(5, 14, "s2", floor=14.01)
-        # the baselines' extra miss on s2 is theirs too; only the candidate's s varies
         return gate(r)
 
     ok = run(0.0)
