@@ -142,6 +142,7 @@ def test_an_empty_scope_has_no_rates() -> None:
         (0.10, 0.26, Outcome.INCONCLUSIVE),  # reaches over the cap
         (0.25, 0.30, Outcome.INCONCLUSIVE),  # lower end exactly on the cap: not wholly beyond
         (0.26, 0.30, Outcome.FAIL),  # wholly over
+        (0.25 + 1e-9, 0.30, Outcome.INCONCLUSIVE),  # lower end exactly on the 1e-9 slack
     ],
 )
 def test_judge_at_most_is_pass_inside_fail_beyond_inconclusive_between(
@@ -157,6 +158,7 @@ def test_judge_at_most_is_pass_inside_fail_beyond_inconclusive_between(
         (0.49, 0.80, Outcome.INCONCLUSIVE),
         (0.30, 0.50, Outcome.INCONCLUSIVE),  # upper end exactly on the floor: not wholly below
         (0.30, 0.49, Outcome.FAIL),
+        (0.30, 0.5 - 1e-9, Outcome.INCONCLUSIVE),  # upper end exactly on the 1e-9 slack
     ],
 )
 def test_judge_at_least_mirrors_it_for_a_floor(lo: float, hi: float, expected: Outcome) -> None:

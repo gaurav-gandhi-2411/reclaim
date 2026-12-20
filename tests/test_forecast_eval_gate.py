@@ -11,6 +11,7 @@ import math
 
 import pytest
 
+from evals.forecast import gate as gate_mod
 from evals.forecast.backtest import OriginResult
 from evals.forecast.forecaster import Estimate, Forecast, Unclear
 from evals.forecast.gate import Verdict, _over, interval_problem, ship_gate
@@ -709,3 +710,38 @@ def test_a_scenario_coverage_floor_is_judged_on_the_ci_too() -> None:
     assert not has(v, "on scenario t")  # not a failure: the data cannot say
     ok = gate(scenario(12, 0))
     assert term(ok, "scenario t", "coverage")["outcome"] == "pass"  # type: ignore[index]
+
+
+def test_the_bootstrap_rng_is_a_pure_function_of_the_rng_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Surviving mutant of review 3: a gate that ignored rng_seed (a fixed bootstrap stream) would
+    # still be deterministic, but would not follow the base seed it is documented to follow.
+    first_draw: list[float] = []
+    real = gate_mod.bootstrap_rates
+
+    def spy(clusters, rng, *a, **k):  # type: ignore[no-untyped-def]
+        first_draw.append(rng.random())
+        return real(clusters, rng, *a, **k)
+
+    monkeypatch.setattr(gate_mod, "bootstrap_rates", spy)
+    r = good()
+    for seed in (1, 2, 1):
+        ship_gate("cand", ["a", "b"], r, REF, rng_seed=seed)
+    per_run = len(first_draw) // 3
+    one, two, again = (first_draw[i * per_run : (i + 1) * per_run] for i in range(3))
+    assert one == again and one != two
+
+
+def test_a_baseline_rate_behind_fewer_than_five_alerts_does_not_set_the_scenario_cap() -> None:
+    # Both baselines raise 4 alerts on scenario w, all false (rate 1.0 on 4 alerts: noise). If that
+    # counted, the relative cap would be max(0.25, 1.0 + 0.05) and a candidate crying wolf there
+    # would be waved through; below MIN_RATE_N the baseline's rate is not used.
+    r = _scenario_with_crossing_and_k_false_alerts(5)
+    r["a"]["w@1"] = r["b"]["w@1"] = never("w@1", 20, Estimate(10.0, 9.0, 11.0), 4, window=5.0)
+    t = term(gate(r), "scenario w", "false_alert")
+    assert t is not None and t["bound"] == 0.25
+    r5 = _scenario_with_crossing_and_k_false_alerts(5)
+    r5["a"]["w@1"] = r5["b"]["w@1"] = never("w@1", 20, Estimate(10.0, 9.0, 11.0), 5, window=5.0)
+    t5 = term(gate(r5), "scenario w", "false_alert")
+    assert t5 is not None and t5["bound"] == pytest.approx(1.05)  # five alerts: it does count

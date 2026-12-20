@@ -145,6 +145,21 @@ def test_the_default_is_one_hundred_held_out_seeds_and_twenty_is_the_floor() -> 
     assert not few.verdict.ship and "19 held-out seeds < 20" in few.verdict.reasons[0]
 
 
+def test_evaluate_passes_the_base_seed_to_the_gate_as_its_bootstrap_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    got: list[object] = []
+    real = ev.ship_gate
+
+    def spy(*a: object, **k: object) -> object:
+        got.append(k.get("rng_seed"))
+        return real(*a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ev, "ship_gate", spy)
+    ev.evaluate_candidate(LinearTrend7d(), 31, n_seeds=20, check_imports=False, reference=None)
+    assert got == [31]
+
+
 def test_the_base_seed_keys_the_histories_orders_the_series_and_seeds_the_bootstrap() -> None:
     seen: list[str] = []
 
