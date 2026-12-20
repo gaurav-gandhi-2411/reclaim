@@ -111,11 +111,17 @@ def _job_summary(tier: str, entries_per_second: float, floor: float) -> None:
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary:
         return
-    with open(summary, "a", encoding="utf-8") as fh:  # noqa: PTH123 -- path from the runner env
-        fh.write(
-            f"- e2e scale {tier}: {entries_per_second:.0f} entries/sec "
-            f"(floor {floor:.0f}, margin {entries_per_second / floor - 1:+.1%})\n"
-        )
+    line = (
+        f"- e2e scale {tier}: {entries_per_second:.0f} entries/sec "
+        f"(floor {floor:.0f}, margin {entries_per_second / floor - 1:+.1%})\n"
+    )
+    # Best-effort: the call sits before the floor assertion, so a failed write must never fail
+    # the test in place of (or instead of reporting) the throughput result.
+    try:
+        with open(summary, "a", encoding="utf-8") as fh:  # noqa: PTH123 -- path from runner env
+            fh.write(line)
+    except OSError as exc:
+        print(f"\n[e2e scale] job summary not written ({exc}); {line.strip()}")  # noqa: T201
 
 
 def test_job_summary_records_throughput_only_under_actions(
@@ -131,6 +137,9 @@ def test_job_summary_records_throughput_only_under_actions(
         "- e2e scale fast tier: 1260 entries/sec (floor 1200, margin +5.0%)",
         "- e2e scale 100k+ tier: 4736 entries/sec (floor 5000, margin -5.3%)",
     ]
+    # An unwritable summary path must not raise: the floor assertion that follows still has to run.
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "no_such_dir" / "summary.md"))
+    _job_summary("fast tier", 1260.0, 1200.0)
 
 
 def _cleanup_tree(root: Path) -> None:
