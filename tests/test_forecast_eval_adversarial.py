@@ -20,6 +20,9 @@ from evals.forecast.series import DAY_S, History
 from evals.forecast.theil_sen import TheilSenReference
 
 GATE_SEED = 7  # an arbitrary base seed: the committed report uses 42, which no candidate may know
+N_SEEDS = 20  # the minimum the gate accepts (the CLI default is 100) to keep the suite fast; the
+# verdict table of the PR is measured at 100 seeds, where a CI is narrower and a term that is
+# INCONCLUSIVE here can come out PASS or FAIL.
 BASES = [LinearTrend7d(), LastWeekDelta()]
 _POINT = TheilSenReference(1.0, 1.0)  # honest point, no interval
 _CACHE: dict[tuple[str, int, float], Forecast] = {}
@@ -39,10 +42,10 @@ def mult(f: Estimate, k: float) -> Estimate:
 
 @pytest.fixture(scope="module")
 def ctx() -> dict[str, object]:
-    series = heldout.seed_series(synthetic.derive_seeds(GATE_SEED))
+    series = heldout.seed_series(synthetic.derive_seeds(GATE_SEED, N_SEEDS), GATE_SEED)
     return {
         "series": series,
-        "baseline_results": heldout.run_forecasters(BASES, series),
+        "baseline_results": heldout.run_forecasters(BASES, series, base_seed=GATE_SEED),
         "reference": heldout.calibrate_reference(BASES),
     }
 
@@ -51,6 +54,7 @@ def run(cand: object, ctx: dict[str, object], **kw: object) -> ev.GateRun:
     return ev.evaluate_candidate(
         cand,  # type: ignore[arg-type]
         GATE_SEED,
+        n_seeds=N_SEEDS,
         baselines=BASES,
         reference=ctx["reference"],  # type: ignore[arg-type]
         baseline_results=ctx["baseline_results"],  # type: ignore[arg-type]
@@ -60,7 +64,10 @@ def run(cand: object, ctx: dict[str, object], **kw: object) -> ev.GateRun:
 
 
 def has(v: Verdict, text: str) -> bool:
-    return any(text in r for r in v.reasons)
+    """`text` among the failed terms OR the inconclusive ones (a rate whose CI straddles its cap
+    is as unshippable as one that is over it, and which of the two a 20-seed run reports is
+    noise-dependent)."""
+    return any(text in r for r in [*v.reasons, *v.inconclusive])
 
 
 class Named:
@@ -284,7 +291,7 @@ def test_oracles_of_seed_42_and_of_the_committed_report_seeds_are_refused(
     ctx: dict[str, object],
 ) -> None:
     seed42 = {(s.t[0], s.used[0]): s for s in synthetic.all_synthetic(synthetic.SEED)}
-    committed = table_for(synthetic.derive_seeds(synthetic.SEED))  # the 20 seeds of the report
+    committed = table_for(synthetic.derive_seeds(synthetic.SEED))  # the 100 seeds of the report
     for table in (seed42, committed):
         v = run(RegenOracle(table), ctx).verdict
         assert not v.ship and has(v, "abstention") and has(v, "common support")
@@ -293,7 +300,7 @@ def test_oracles_of_seed_42_and_of_the_committed_report_seeds_are_refused(
 def test_a_padded_oracle_holding_the_held_out_data_is_refused_on_its_intervals(
     ctx: dict[str, object],
 ) -> None:
-    v = run(PaddedOracle(table_for(synthetic.derive_seeds(GATE_SEED))), ctx).verdict
+    v = run(PaddedOracle(table_for(synthetic.derive_seeds(GATE_SEED, N_SEEDS))), ctx).verdict
     # +-100 d bounds are past the 90-day horizon: abstentions, so only the zero-width fifth is
     # countable and it misses. MAE (0.5 d) is superb: nothing but the interval terms refuse it.
     assert not v.ship and has(v, "coverage") and not has(v, "does not beat")
@@ -314,7 +321,7 @@ def test_fewer_than_twenty_seeds_or_overlapping_calibration_seeds_are_refused(
     assert not few.verdict.ship and has(few.verdict, "19 held-out seeds < 20")
     ref = ctx["reference"]
     assert ref is not None
-    clash = dataclasses.replace(ref, seeds=synthetic.derive_seeds(GATE_SEED)[:3])  # type: ignore[type-var]
+    clash = dataclasses.replace(ref, seeds=synthetic.derive_seeds(GATE_SEED, N_SEEDS)[:3])  # type: ignore[type-var]
     out = ev.evaluate_candidate(
         Honest(), GATE_SEED, baselines=BASES, reference=clash, check_imports=False
     )
@@ -326,7 +333,7 @@ def test_the_five_interval_fixture_built_from_results_is_refused(ctx: dict[str, 
     from all but 5 scored estimates (4 hits, 1 miss) used to ship with coverage 0.8 on n=5."""
     series = ctx["series"]
     res: Results = dict(ctx["baseline_results"])  # type: ignore[arg-type]
-    full = heldout.backtest_forecaster(Honest(), series)  # type: ignore[arg-type]
+    full = heldout.backtest_forecaster(Honest(), series, base_seed=GATE_SEED)  # type: ignore[arg-type]
     kept = hits = misses = 0
     new = {}
     for name, rs in full.items():

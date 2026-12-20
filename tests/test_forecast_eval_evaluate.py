@@ -119,8 +119,8 @@ def test_calibration_reads_only_the_calibration_seeds(monkeypatch: pytest.Monkey
 def test_the_held_out_run_reports_every_seed_and_never_scores_the_calibration_seeds() -> None:
     bases = [LinearTrend7d(), LastWeekDelta()]
     ref_cand = ev.calibrate_theil_sen()
-    run = ev.evaluate_candidate(ref_cand, base_seed=7, baselines=bases)
-    assert run.seeds == synthetic.derive_seeds(7) and len(run.seeds) == 20
+    run = ev.evaluate_candidate(ref_cand, base_seed=7, baselines=bases, n_seeds=20)
+    assert run.seeds == synthetic.derive_seeds(7, 20) and len(run.seeds) == 20
     assert set(run.results) == {ref_cand.name, *(b.name for b in bases)}  # kept for the report
     assert not set(run.seeds) & set(run.reference.seeds)  # type: ignore[union-attr]
     assert [row["seed"] for row in run.per_seed] == list(run.seeds)
@@ -129,5 +129,36 @@ def test_the_held_out_run_reports_every_seed_and_never_scores_the_calibration_se
     assert cand_row["coverage"] is not None  # the candidate row requires intervals
     assert run.per_seed[0]["forecasters"]["baseline_linear_7d"]["coverage"] is None  # type: ignore[index]
     # the verdict is whatever it is (the reference is a finding, not a goal); it is deterministic
-    again = ev.evaluate_candidate(ref_cand, base_seed=7, baselines=bases, reference=run.reference)
+    again = ev.evaluate_candidate(
+        ref_cand, base_seed=7, baselines=bases, reference=run.reference, n_seeds=20
+    )
     assert again.verdict == run.verdict and again.per_seed == run.per_seed
+
+
+def test_the_default_is_one_hundred_held_out_seeds_and_twenty_is_the_floor() -> None:
+    import inspect
+
+    assert synthetic.N_HELD_OUT == 100
+    assert inspect.signature(ev.evaluate_candidate).parameters["n_seeds"].default == 100
+    assert ev.MIN_HELD_OUT_SEEDS == 20
+    few = ev.evaluate_candidate(TheilSenReference(), 3, n_seeds=19)
+    assert not few.verdict.ship and "19 held-out seeds < 20" in few.verdict.reasons[0]
+
+
+def test_the_base_seed_keys_the_histories_orders_the_series_and_seeds_the_bootstrap() -> None:
+    seen: list[str] = []
+
+    class Spy:
+        name = "spy"
+
+        def forecast(self, history: History) -> Unclear:
+            if not seen or seen[-1] != history.key:
+                seen.append(history.key)
+            return Unclear("spy")
+
+    run = ev.evaluate_candidate(Spy(), 11, n_seeds=20, check_imports=False, reference=None)
+    order = heldout.seed_series(run.seeds, 11)
+    assert seen == [heldout.history_key(11, s.name) for s in order]  # keys AND visiting order
+    assert not run.verdict.ship  # an all-Unclear candidate is refused, whatever else
+    other = ev.evaluate_candidate(Spy(), 12, n_seeds=20, check_imports=False, reference=None)
+    assert other.seeds != run.seeds

@@ -377,28 +377,35 @@ def test_missed_alerts_may_equal_but_not_exceed_the_best_baselines() -> None:
         return gate(r)
 
     ok = run(0.0)
-    assert ok.ship, ok.reasons
+    assert ok.reasons == [], ok.reasons  # 1 of 10 missed: nothing failed (the CI is inconclusive)
     assert ok.details["missed_alerts"] == 1 and ok.details["best_baseline_missed_alerts"] == 1
     bad = run(14.01)  # now it misses s as well: 2 > 1
     assert not bad.ship and has(bad, "2 of 10 crossings missed > best baseline's 1")
 
 
-def test_missed_alerts_have_an_absolute_ceiling_of_twenty_percent_review_3_l3() -> None:
+def test_missed_alerts_have_an_absolute_ceiling_judged_on_a_ci_review_3_l3() -> None:
     # Every forecaster misses the same share (the baselines have a 14 d floor on the point, so
-    # none ever alerts): "no worse than the best baseline" is satisfied, the ceiling is not.
-    def run(n_missed: int) -> Verdict:
+    # none ever alerts there): "no worse than the best baseline" holds, the ceiling is separate.
+    def run(n_missed: int, n: int = 10) -> Verdict:
         r: Results = {"cand": {}, "a": {}, "b": {}}
-        for i in range(10):
-            miss = i < n_missed
-            r["cand"][f"w{i}"] = coherent(series=f"w{i}", floor=14.01 if miss else 0.0, half=15.0)
+        for i in range(n):
+            miss, name = i < n_missed, f"w@{i}"
+            r["cand"][name] = coherent(series=name, floor=14.01 if miss else 0.0, half=15.0)
             for b in ("a", "b"):
-                r[b][f"w{i}"] = base(5, series=f"w{i}", floor=14.01 if miss else 0.0)
+                r[b][name] = base(5, series=name, floor=14.01 if miss else 0.0)
         return gate(r)
 
-    assert run(2).ship  # 2 of 10 = 20%: the ceiling is inclusive
-    v = run(3)  # 3 of 10 = 30% > 20%, though both baselines miss exactly as many
-    assert not v.ship and has(v, "3 of 10 crossings missed (30.0%) > the 20% ceiling")
-    assert not has(v, "> best baseline's")
+    none = run(0)
+    assert term(none, "pooled", "missed")["outcome"] == "pass" and none.ship  # type: ignore[index]
+    allmiss = run(10)  # 10 of 10 missed in every resample: wholly over the 20% ceiling
+    assert not allmiss.ship and has(allmiss, "missed-alert rate 1.000")
+    assert term(allmiss, "pooled", "missed")["outcome"] == "fail"  # type: ignore[index]
+    assert not has(allmiss, "> best baseline's")  # the baselines miss as many
+    some = run(3)  # 3 of 10 = 30%, but ten series cannot tell it from 20%: INCONCLUSIVE
+    t = term(some, "pooled", "missed")
+    assert t is not None and t["point"] == pytest.approx(0.3) and t["outcome"] == "inconclusive"
+    assert any("missed-alert rate 0.300" in m and "20% ceiling" in m for m in some.inconclusive)
+    assert not some.ship and not any("ceiling" in r for r in some.reasons)  # not a failure
 
 
 @pytest.mark.parametrize("err,ok", [(7.0, True), (6.0, True), (8.0, False), (9.0, False)])

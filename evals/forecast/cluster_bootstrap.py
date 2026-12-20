@@ -16,6 +16,11 @@ from __future__ import annotations
 #   - INCONCLUSIVE   the CI straddles the cap: the data cannot tell, so more seeds are needed.
 # INCONCLUSIVE never ships (gate.py). The resampling RNG is a deterministic function of the
 # base seed, so a verdict is reproducible.
+#
+# The same disease, found in the first stability run at 100 seeds: the 20% missed-alert ceiling
+# (review 3 L3), first written as a point comparison, shipped the honest reference on 2 of 9 base
+# seeds (missed 18.0% and 20.0% of 500 crossings) and refused it on the other 7 (21.2%-23.2%): a
+# fixed cap against a noisy rate flips. It is the fourth bootstrapped rate (MISSED).
 import math
 import random
 from collections.abc import Sequence
@@ -32,7 +37,8 @@ TOL = 1e-9  # float slack on every boundary comparison
 FALSE_CROSSING = "false_crossing"
 FALSE_ALERT = "false_alert"
 COVERAGE = "coverage"
-RATES = (FALSE_CROSSING, FALSE_ALERT, COVERAGE)
+MISSED = "missed"
+RATES = (FALSE_CROSSING, FALSE_ALERT, COVERAGE, MISSED)
 
 
 class Outcome(StrEnum):
@@ -51,6 +57,8 @@ class Counts:
     alerts: int
     hits: int  # coverage hits (a missing interval is a miss: the candidate's view)
     countable: int
+    crossings: int = 0  # 1 when the series has a crossing an alert could precede
+    missed: int = 0  # ...and no standing alert >= 7 d ahead (metrics.summarize)
 
 
 @dataclass(frozen=True)
@@ -81,6 +89,8 @@ def series_counts(results: list[OriginResult], require_interval: bool = True) ->
         s.n_alerts,
         sum(counted),
         len(counted),
+        s.n_crossings,
+        s.n_missed_alerts,
     )
 
 
@@ -100,6 +110,7 @@ def point_rates(clusters: Sequence[Counts]) -> dict[str, float | None]:
             sum(c.false_alert for c in clusters), sum(c.alerts for c in clusters), None
         ),
         COVERAGE: _ratio(sum(c.hits for c in clusters), sum(c.countable for c in clusters), None),
+        MISSED: _ratio(sum(c.missed for c in clusters), sum(c.crossings for c in clusters), None),
     }
 
 
@@ -109,7 +120,7 @@ def bootstrap_rates(
     n_boot: int = N_BOOT,
     level: float = CI_LEVEL,
 ) -> dict[str, RateCI]:
-    """Percentile CIs of the three pooled rates over `clusters`, resampling whole series with
+    """Percentile CIs of the four pooled rates over `clusters`, resampling whole series with
     replacement. A resample with no alerts (or no no-crossing origins) has a false rate of 0 (a
     resample with nothing to be wrong about is not wrong); a resample with no countable interval
     has no coverage and is skipped. Draws `n_boot` x len(clusters) numbers from `rng`."""
@@ -126,6 +137,8 @@ def bootstrap_rates(
             "alerts",
             "hits",
             "countable",
+            "crossings",
+            "missed",
         )
     }
     draws: dict[str, list[float]] = {k: [] for k in RATES}
@@ -137,6 +150,8 @@ def bootstrap_rates(
         draws[FALSE_ALERT].append(_ratio(s["false_alert"], s["alerts"], 0.0))  # type: ignore[arg-type]
         if s["countable"]:
             draws[COVERAGE].append(s["hits"] / s["countable"])
+        if s["crossings"]:
+            draws[MISSED].append(s["missed"] / s["crossings"])
     tail = (1.0 - level) / 2.0
     out: dict[str, RateCI] = {}
     for k in RATES:

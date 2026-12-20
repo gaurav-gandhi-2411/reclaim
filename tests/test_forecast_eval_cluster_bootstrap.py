@@ -13,6 +13,7 @@ from evals.forecast.cluster_bootstrap import (
     COVERAGE,
     FALSE_ALERT,
     FALSE_CROSSING,
+    MISSED,
     Counts,
     Outcome,
     RateCI,
@@ -62,6 +63,9 @@ def test_series_counts_are_summarizes_counts_and_add_up_to_the_pooled_figures() 
     assert rates[COVERAGE] == pytest.approx(pooled.coverage)
     assert rates[FALSE_ALERT] == pytest.approx(pooled.false_alert_rate)
     assert rates[FALSE_CROSSING] == pytest.approx(pooled.false_crossing_rate)
+    assert sum(p.crossings for p in parts) == pooled.n_crossings == 1
+    assert sum(p.missed for p in parts) == pooled.n_missed_alerts
+    assert rates[MISSED] == pytest.approx(pooled.n_missed_alerts / pooled.n_crossings)
 
 
 def test_point_rates_are_none_without_a_denominator() -> None:
@@ -69,6 +73,7 @@ def test_point_rates_are_none_without_a_denominator() -> None:
         FALSE_CROSSING: None,
         FALSE_ALERT: None,
         COVERAGE: None,
+        MISSED: None,
     }
     assert point_rates([])[FALSE_ALERT] is None
 

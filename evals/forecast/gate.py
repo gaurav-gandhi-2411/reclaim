@@ -12,7 +12,8 @@ from __future__ import annotations
 # honest Theil-Sen reference shipped on 14 of 20 base seeds because its level_shift false-alert
 # rate (mean 0.217, sd 0.051 across base seeds) sat next to the 0.25 cap and rests on only ~20
 # series. Now: (1) 100 held-out seeds by default; (2) the false-crossing rate, the false-alert
-# rate and the per-scenario coverage floor are judged on a series-cluster bootstrap CI
+# rate, the missed-alert ceiling and the per-scenario coverage floor are judged on a series-cluster
+# bootstrap CI
 # (cluster_bootstrap.py): FAIL when the whole CI is beyond the cap/floor, PASS when it is wholly
 # inside, INCONCLUSIVE when it straddles ("run more seeds"); the verdict is "ship" only when every
 # term passes, and an inconclusive term never ships; (3) the false-alert cap is relative as
@@ -41,6 +42,7 @@ from evals.forecast.cluster_bootstrap import (
     COVERAGE,
     FALSE_ALERT,
     FALSE_CROSSING,
+    MISSED,
     N_BOOT,
     Counts,
     Outcome,
@@ -322,6 +324,33 @@ def _winkler_reasons(
     return out
 
 
+def _missed_ceiling_term(
+    s: Summary,
+    ci: RateCI,
+    reasons: list[str],
+    inconclusive: list[str],
+    table: list[dict[str, object]],
+) -> None:
+    """The absolute missed-alert ceiling (review 3 L3): at most MAX_MISSED_FRAC of the crossings
+    may go unwarned, whatever the baselines miss. A bootstrapped rate like the others: as a point
+    comparison it shipped the honest reference on 2 of 9 base seeds and refused it on 7."""
+    if s.n_crossings == 0:
+        return  # reported by _alert_reasons ("not assessable")
+    out = judge_at_most(ci, MAX_MISSED_FRAC)
+    _record(table, "pooled", MISSED, ci, MAX_MISSED_FRAC, "max", out)
+    if out is Outcome.FAIL:
+        reasons.append(
+            f"missed-alert rate {_pt(ci)} ({_ci(ci)}) > the {MAX_MISSED_FRAC:.0%} ceiling "
+            f"({s.n_missed_alerts} of {s.n_crossings} crossings missed), whatever the baselines "
+            "miss"
+        )
+    elif out is Outcome.INCONCLUSIVE:
+        inconclusive.append(
+            f"inconclusive: missed-alert rate {_pt(ci)} ({_ci(ci)}) straddles the "
+            f"{MAX_MISSED_FRAC:.0%} ceiling: run more seeds"
+        )
+
+
 def _alert_reasons(
     cand: Summary, base: dict[str, Summary], reasons: list[str]
 ) -> dict[str, object]:
@@ -337,12 +366,6 @@ def _alert_reasons(
             reasons.append(
                 f"{cand.n_missed_alerts} of {cand.n_crossings} crossings missed > best baseline's "
                 f"{best} (no standing alert >= {MIN_LEAD_DAYS:g} d before the crossing)"
-            )
-        if cand.n_missed_alerts > MAX_MISSED_FRAC * cand.n_crossings + TOL:
-            reasons.append(
-                f"{cand.n_missed_alerts} of {cand.n_crossings} crossings missed "
-                f"({cand.n_missed_alerts / cand.n_crossings:.1%}) > the {MAX_MISSED_FRAC:.0%} "
-                "ceiling, whatever the baselines miss"
             )
         if med is None:
             reasons.append("no crossing was warned about: median lead not defined")
@@ -370,8 +393,8 @@ def ship_gate(
     intervals included, beyond-horizon answers excluded as abstentions) within COVERAGE_TOL;
     candidate MAE <= 0.98 x EACH baseline's on common support (n >= 50); mean Winkler score <=
     the reference interval's; abstention within 30 d of a crossing <= best baseline + 0.10 and
-    <= 0.30; missed alerts <= the best baseline's, <= 20% of the crossings, with median lead
-    >= 7 d; and the three bootstrapped rates PASS: false-crossing rate <= 0.10 and false-alert
+    <= 0.30; missed alerts <= the best baseline's, with median lead >= 7 d; and the four
+    bootstrapped rates PASS: missed-alert rate <= 0.20, false-crossing rate <= 0.10, false-alert
     rate <= max(0.25, best baseline + 0.05), pooled and per scenario, and coverage >= 0.5 on
     every scenario with >= 10 outcomes. Each bootstrapped rate is FAIL when its 95% series-cluster
     CI lies wholly beyond the cap/floor, PASS when wholly inside, INCONCLUSIVE when it straddles;
@@ -449,6 +472,7 @@ def ship_gate(
         cap_s = false_alert_cap(baseline_rates(s))
         _rate_terms(f"scenario {s}", ps, cis[s], cap_s, reasons, inconclusive, table)
     _coverage_floor_terms(by_scen, cis, reasons, inconclusive, table)
+    _missed_ceiling_term(cand, cis["pooled"][MISSED], reasons, inconclusive, table)
 
     wins: dict[str, bool] = {}
     for s in scen[candidate]:
