@@ -284,9 +284,34 @@ class HardlinkShareCheck:
     # Distinct OTHER environment roots this candidate's hardlink siblings resolve into -- empty
     # whenever `is_shared_with_other_environment` is False.
     sibling_environment_roots: tuple[Path, ...]
+    # O2: some hardlink sibling name sits inside a user-excluded path (or the exclusions could not
+    # be applied). Such a sibling is never resolved, stat-ed or named; its mere existence blocks.
+    shares_with_excluded_path: bool = False
+
+    @property
+    def blocks_unattended_delete(self) -> bool:
+        """What callers act on: shared with another environment OR with an excluded path."""
+        return self.is_shared_with_other_environment or self.shares_with_excluded_path
 
 
-def check_hardlink_shared_active_install(path: Path) -> HardlinkShareCheck:
+def _any_sibling_excluded(siblings: Sequence[Path], patterns: Sequence[str] | None) -> bool:
+    """True if any sibling name matches a user exclusion; fail CLOSED (True) when the patterns
+    are unavailable (`None`) or the matcher raises. Pure string matching, no I/O -- the same
+    `first_matching_pattern` `SafetyValidator.exclusion_match` uses, minus its `resolve()`, which
+    would stat the very path that must stay unprobed."""
+    if patterns is None:
+        return True
+    try:
+        from reclaim.safety import first_matching_pattern
+
+        return any(first_matching_pattern(sibling, patterns) is not None for sibling in siblings)
+    except Exception:  # any matcher failure must read as "excluded" (fail closed)
+        return True
+
+
+def check_hardlink_shared_active_install(
+    path: Path, *, exclusion_patterns: Sequence[str] | None
+) -> HardlinkShareCheck:
     """R6 pre-flight check (b) / audit P0-1: true if `path` is hardlink-connected (same NTFS
     inode) to at least one sibling name that resolves into a DIFFERENT, currently-recognizable
     live Python environment than `path`'s own -- reusing `dedup._environment_root`'s exact same 5
@@ -306,6 +331,15 @@ def check_hardlink_shared_active_install(path: Path) -> HardlinkShareCheck:
     Fails safe on an unresolvable `path` (returns `is_shared_with_other_environment=False` if
     `path` can't be stat'd at all) -- an already-vanished candidate is `apply_batch`'s existing
     per-item `try/except`'s problem to report, not this probe's.
+
+    O2: a sibling name can live inside a path the user excluded, and the product's contract is
+    that an excluded path is never listed, sized or probed (`_environment_root` walks every
+    ancestor of the sibling and stats markers there). So every sibling is tested against
+    `exclusion_patterns` (string match only) BEFORE any is resolved; if one matches, nothing is
+    resolved at all and the result is `shares_with_excluded_path=True` (fail closed: the file is
+    shared with something the user protected). `exclusion_patterns=None` (not obtainable) or a
+    matcher error is treated the same way. Required keyword, no default, so a caller cannot
+    forget it. The excluded sibling is deliberately not recorded anywhere in the result.
     """
     try:
         # `\\?\`-prefixed (D12): `Path.stat()` on a path past MAX_PATH raises, and the
@@ -321,10 +355,14 @@ def check_hardlink_shared_active_install(path: Path) -> HardlinkShareCheck:
     # is imported; deferred here keeps this module's own import cost to "just ctypes".
     from reclaim.dedup import _environment_root
 
+    siblings = _enumerate_hardlink_siblings(path)
+    if _any_sibling_excluded(siblings, exclusion_patterns):
+        return HardlinkShareCheck(False, None, (), shares_with_excluded_path=True)
+
     own_root = _environment_root(path)
     other_roots: list[Path] = []
     seen: set[Path] = set()
-    for sibling in _enumerate_hardlink_siblings(path):
+    for sibling in siblings:
         sibling_root = _environment_root(sibling)
         if sibling_root is not None and sibling_root != own_root and sibling_root not in seen:
             seen.add(sibling_root)

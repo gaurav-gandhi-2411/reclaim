@@ -360,7 +360,7 @@ def test_check_file_in_use_directory_does_not_recurse_into_subdirectories(tmp_pa
 def test_check_hardlink_shared_active_install_false_when_nlink_is_one(tmp_path: Path) -> None:
     target = tmp_path / "file.bin"
     target.write_bytes(b"content")
-    result = check_hardlink_shared_active_install(target)
+    result = check_hardlink_shared_active_install(target, exclusion_patterns=())
     assert result.is_shared_with_other_environment is False
     assert result.sibling_environment_roots == ()
 
@@ -378,7 +378,7 @@ def test_check_hardlink_shared_active_install_false_when_siblings_are_same_envir
     duplicate_name_same_env = site_packages / "module_alias.py"
     os.link(original, duplicate_name_same_env)
 
-    result = check_hardlink_shared_active_install(original)
+    result = check_hardlink_shared_active_install(original, exclusion_patterns=())
     assert result.is_shared_with_other_environment is False
 
 
@@ -406,7 +406,7 @@ def test_check_hardlink_shared_active_install_detects_sibling_in_a_different_liv
 
     assert cache_file.stat().st_nlink == 4  # cache original + 3 venv-linked names
 
-    result = check_hardlink_shared_active_install(cache_file)
+    result = check_hardlink_shared_active_install(cache_file, exclusion_patterns=())
     assert result.is_shared_with_other_environment is True
     assert result.own_environment_root is None  # the cache itself isn't inside any environment
     assert set(result.sibling_environment_roots) == set(venv_roots)
@@ -415,7 +415,9 @@ def test_check_hardlink_shared_active_install_detects_sibling_in_a_different_liv
 def test_check_hardlink_shared_active_install_false_for_an_unresolvable_path(
     tmp_path: Path,
 ) -> None:
-    result = check_hardlink_shared_active_install(tmp_path / "does-not-exist.bin")
+    result = check_hardlink_shared_active_install(
+        tmp_path / "does-not-exist.bin", exclusion_patterns=()
+    )
     assert result.is_shared_with_other_environment is False
 
 

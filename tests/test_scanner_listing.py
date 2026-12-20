@@ -432,7 +432,7 @@ def test_hardlinked_cache_file_in_a_scanned_tree_still_trips_the_active_install_
         live = cache_file.stat()
         assert (cache_record.dev, cache_record.ino) == (live.st_dev, live.st_ino)
         identities[listing] = [(cache_record.dev, cache_record.ino)]
-        result = check_hardlink_shared_active_install(cache_file)
+        result = check_hardlink_shared_active_install(cache_file, exclusion_patterns=())
         verdicts[listing] = (
             result.is_shared_with_other_environment,
             result.own_environment_root,
