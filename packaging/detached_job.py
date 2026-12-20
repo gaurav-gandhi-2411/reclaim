@@ -112,6 +112,7 @@ START_RAM_FLOOR_GB = {"build": 8.0, "install": 8.0, "verify": 8.0, "soak": 3.0}
 # default errs toward telling the owner.
 TOAST_KINDS = ("build", "install")
 DEFAULT_KIND = "build"
+START_CHECK_S = 10.0  # how long a resumed child may show no CPU time before it is called stuck
 MAX_PERIOD_S = 60  # longest gap between two watchdog samples
 MTIME_SLACK_S = 2.0  # filesystem timestamp granularity; the before/after snapshot is the real test
 # What Git Bash makes of a POSIX-looking argument: /c -> C:/, /tmp/x -> C:/Users/.../Temp/x,
@@ -417,11 +418,12 @@ class _ThreadEntry(ctypes.Structure):
     ]
 
 
-def resume_threads(pid: int) -> bool:
+def resume_threads(pid: int, k32: Any = None) -> bool:
     """Resume every thread of a process created CREATE_SUSPENDED (Popen closes the thread handle,
     so they are found through a Toolhelp thread snapshot). True when at least one thread was
-    resumed and none failed; False means the child may still be suspended: the caller kills it."""
-    k32 = ctypes.windll.kernel32
+    resumed and none failed; False means the child may still be suspended: the caller kills it.
+    `k32` is the kernel32 to call (the real one by default; tests pass a counting stand-in)."""
+    k32 = k32 or ctypes.windll.kernel32
     k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
     k32.OpenThread.restype = ctypes.c_void_p
     k32.ResumeThread.restype = ctypes.c_ulong
@@ -449,6 +451,39 @@ def resume_threads(pid: int) -> bool:
     finally:
         k32.CloseHandle(ctypes.c_void_p(snap))
     return resumed > 0 and not failed
+
+
+class _FileTime(ctypes.Structure):
+    _fields_ = [("lo", ctypes.c_ulong), ("hi", ctypes.c_ulong)]
+
+
+def cpu_time_100ns(handle: int) -> int | None:
+    """Kernel + user CPU time of a process (GetProcessTimes), in 100 ns units; None if unreadable.
+    A process that was created suspended and never resumed has run no instruction: 0."""
+    k32 = ctypes.windll.kernel32
+    ft = [_FileTime() for _ in range(4)]  # creation, exit, kernel, user
+    if not k32.GetProcessTimes(ctypes.c_void_p(handle), *(ctypes.byref(t) for t in ft)):
+        return None
+    return sum((t.hi << 32) | t.lo for t in ft[2:])
+
+
+def wait_until_running(
+    child: subprocess.Popen[bytes], deadline_s: float, poll_s: float = 0.02
+) -> bool:
+    """True as soon as the child has exited or has used any CPU time; False if it has not by the
+    deadline (still suspended, so resume_threads lied or missed a thread). Stops at the first
+    sign of life, so a healthy child costs a few ms; the deadline is generous because CPU time
+    can stay 0 for a while on a loaded machine."""
+    end = time.monotonic() + deadline_s
+    while True:
+        if child.poll() is not None:
+            return True
+        cpu = cpu_time_100ns(int(child._handle))  # type: ignore[attr-defined]
+        if cpu:  # None (unreadable) and 0 both mean "no proof yet"
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(poll_s)
 
 
 # ---- spec validation (launch and run both check; a hand-edited spec cannot lower a floor) ------
@@ -1037,11 +1072,13 @@ class Runner:
                 self.log(f"started child pid={child.pid} job_object={'yes' if job else 'NO'}")
                 self.save(child_pid=child.pid, job_object=bool(job))
                 if job is None:  # a dying runner would leave the running job unwatched
-                    # The child is still suspended and has run nothing, so no grandchild exists.
-                    child.kill()
+                    # The child is still suspended and has run nothing, so no grandchild exists;
+                    # the abort path below (kill() + confirmed wait) ends it, no kill here.
                     reason = "could not put the job in a Job Object"
                 elif not resume_threads(child.pid):
                     reason = "could not resume the suspended child"
+                elif not wait_until_running(child, START_CHECK_S):
+                    reason = f"the child never started running ({START_CHECK_S:g} s after resume)"
                 else:
                     rc, reason, cancelled = self._watch(child, floors)
             except BaseException as e:

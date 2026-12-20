@@ -767,6 +767,104 @@ def test_the_suspended_child_is_killed_when_it_cannot_be_contained(
     time.sleep(0.5)
     assert not marker.exists()
     assert "Job Object" in str(_status(tmp_path)["reason"])
+    # The abort path alone ends it (no separate kill before it): it confirmed the child dead.
+    assert "child tree ended" in _log(tmp_path)
+
+
+def test_a_child_that_is_never_resumed_is_aborted_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resume_threads that does nothing yet claims success (a missed thread, a bug) must not
+    leave _watch waiting on a suspended child until the Task Scheduler limit: a bounded check
+    aborts with a clear reason and the child is dead."""
+    _readings(monkeypatch, [9.0])
+    marker = tmp_path / "ran"
+    monkeypatch.setattr(dj, "START_CHECK_S", 2.0)
+    monkeypatch.setattr(dj, "resume_threads", lambda _pid: True)
+    r = _runner(tmp_path, command=[sys.executable, "-c", f"open(r'{marker}', 'w').close()"])
+    t0 = time.monotonic()
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
+    assert time.monotonic() - t0 < 20  # bounded: an assertion failure, never a hang
+    st = _status(tmp_path)
+    assert st["state"] == "aborted" and "never started running" in str(st["reason"])
+    assert not marker.exists()
+    assert "child tree ended" in _log(tmp_path)
+    assert not _pid_alive(int(st["child_pid"]))  # type: ignore[call-overload]
+
+
+class _CountingK32:
+    """kernel32 stand-in for resume_threads: the real snapshot, fake thread handles. Records every
+    CloseHandle; ResumeThread fails for the thread ids in `fail_ids`."""
+
+    def __init__(self, fail_ids: set[int] | None = None) -> None:
+        self.real = dj.ctypes.windll.kernel32
+        self.closed: list[int] = []
+        self.opened: list[int] = []
+        self.snap: int | None = None
+        self.resume_calls = 0
+        self.fail_ids = fail_ids
+        self.tid_of: dict[int, int] = {}
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.real, name)
+
+    def CreateToolhelp32Snapshot(self, *a: object) -> int | None:
+        self.snap = self.real.CreateToolhelp32Snapshot(*a)
+        return self.snap
+
+    def OpenThread(self, _access: int, _inherit: bool, tid: int) -> int:
+        handle = 0x10000 + len(self.opened)
+        self.opened.append(handle)
+        self.tid_of[handle] = tid
+        return handle
+
+    def ResumeThread(self, h: object) -> int:
+        self.resume_calls += 1
+        fail = self.fail_ids is not None and self.resume_calls in self.fail_ids
+        return 0xFFFFFFFF if fail else 1
+
+    def CloseHandle(self, h: object) -> int:
+        handle = int(h.value)  # type: ignore[attr-defined]
+        self.closed.append(handle)
+        return int(self.real.CloseHandle(h)) if handle == self.snap else 1
+
+
+# pytest's own process: it always has several threads; the stand-in never touches them.
+_SELF_THREADS = 2
+
+
+def test_resume_threads_closes_every_handle_it_opens() -> None:
+    k = _CountingK32()
+    assert dj.resume_threads(os.getpid(), k) is True
+    assert len(k.opened) >= _SELF_THREADS
+    assert sorted(h for h in k.closed if h != k.snap) == sorted(k.opened)  # every thread handle
+    assert k.snap in k.closed and len(k.closed) == len(k.opened) + 1  # and the snapshot, once
+
+
+def test_resume_threads_is_false_when_only_some_resumes_fail() -> None:
+    k = _CountingK32(fail_ids={2})  # the second ResumeThread fails, the rest succeed
+    assert dj.resume_threads(os.getpid(), k) is False
+    assert k.resume_calls >= _SELF_THREADS  # it kept going: the others were resumed
+    assert len(k.closed) == len(k.opened) + 1  # and nothing leaked on the failure path
+
+
+def test_wait_until_running_sees_exit_cpu_and_times_out_on_a_suspended_child() -> None:
+    live = subprocess.Popen([sys.executable, "-c", "while True: pass"], stdin=subprocess.DEVNULL)
+    frozen = subprocess.Popen(
+        [sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL, creationflags=dj._CREATE_SUSPENDED
+    )
+    try:
+        assert dj.wait_until_running(live, 30) is True  # CPU time shows up
+        t0 = time.monotonic()
+        assert dj.wait_until_running(frozen, 1.0) is False  # never resumed: no CPU, no exit
+        assert 0.9 < time.monotonic() - t0 < 10
+        frozen.kill()
+        frozen.wait(timeout=30)
+        assert dj.wait_until_running(frozen, 1.0) is True  # exited
+    finally:
+        for p in (live, frozen):  # only the two processes this test started, via their handles
+            p.kill()
+            p.wait(timeout=30)
 
 
 def test_a_failed_resume_aborts_and_kills_the_child(
