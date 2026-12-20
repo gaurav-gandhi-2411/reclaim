@@ -12,6 +12,7 @@ from pathlib import Path
 import structlog
 
 from reclaim.app_paths import data_root
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import NotificationsConfig
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
@@ -432,7 +433,7 @@ def send_growth_toast(text: str) -> bool:
 
         _refuse_real_toast_under_pytest()
         ensure_toast_aumid()
-        toaster = InteractableWindowsToaster("Reclaim", TOAST_AUMID)
+        toaster = InteractableWindowsToaster(PRODUCT_NAME, TOAST_AUMID)
         return _show_toast_checked(toaster, Toast(["Your disk is growing fast", text]))
     except Exception:
         logger.info("notifications.growth_toast_failed", exc_info=True)
