@@ -631,32 +631,34 @@ def test_a_fresh_expected_file_is_done_and_its_sha_recorded(
     assert f"artifact {out} bytes=9" in _log(tmp_path)
 
 
-def _assign_after_the_child_ended(monkeypatch: pytest.MonkeyPatch, done: Path) -> None:
-    """A loaded runner thread reaching the Job Object step only after a short child is gone:
-    wait for `done` to exist and a moment more, then do the real assignment (which Windows
-    refuses for an ended process)."""
+def _slow_assign(monkeypatch: pytest.MonkeyPatch, seconds: object) -> list[int]:
+    """Delay the Job Object assignment (a loaded runner thread reaching it late); `seconds` is
+    a float or a callable giving one per call. Returns the job handles made, for the test."""
     real = dj._job_for
+    jobs: list[int] = []
 
     def late(handle: int) -> int | None:
-        deadline = time.monotonic() + 30
-        while not done.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        time.sleep(1.0)
-        return real(handle)
+        time.sleep(seconds() if callable(seconds) else seconds)  # type: ignore[operator]
+        job = real(handle)
+        if job:
+            jobs.append(job)
+        return job
 
     monkeypatch.setattr(dj, "_job_for", late)
+    return jobs
 
 
-def test_a_short_job_that_ends_before_the_job_object_is_judged_not_aborted(
+def test_a_slow_assignment_cannot_abort_a_short_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Mechanism of the CI flake (main run 50595146926): the child finished before the runner
-    could assign it to a Job Object, the assignment failed, and the run was aborted although the
-    child had succeeded. An ended child is judged by its rc and the freshness checks instead."""
+    """Mechanism of the CI flake (main run 50595146926): the child used to run from the moment
+    of Popen, finished before the runner assigned it to a Job Object, Windows refused the
+    assignment of an ended process, and the run aborted. The child now starts suspended, so it
+    cannot end before it is contained, however late the assignment."""
     _readings(monkeypatch, [9.0])
+    _slow_assign(monkeypatch, 1.5)
     out = tmp_path / "dist" / "reclaim-setup.exe"
     out.parent.mkdir()
-    _assign_after_the_child_ended(monkeypatch, out)
     job = f"open(r'{out}', 'wb').write(b'new build'); print('==> DONE.')"
     r = _runner(
         tmp_path,
@@ -666,30 +668,140 @@ def test_a_short_job_that_ends_before_the_job_object_is_judged_not_aborted(
     )
     assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "done"
-    assert "had already exited rc=0" in _log(tmp_path)
 
 
-def test_an_ended_child_with_a_stale_file_is_still_suspect(
+def test_a_slow_assignment_keeps_the_freshness_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The freshness guarantee survives the late-assignment path: an expected file the job did
-    not write (unchanged since before the start) is never accepted."""
+    """An expected file the job did not write is never accepted, whatever the timing."""
     _readings(monkeypatch, [9.0])
+    _slow_assign(monkeypatch, 0.5)
     out = tmp_path / "dist" / "reclaim-setup.exe"
     out.parent.mkdir()
     out.write_bytes(b"old build")
-    marker = tmp_path / "ran"
-    _assign_after_the_child_ended(monkeypatch, marker)
-    job = f"open(r'{marker}', 'wb').write(b'x'); print('==> DONE.')"
     r = _runner(
         tmp_path,
-        command=[sys.executable, "-c", job],
+        command=[sys.executable, "-c", "print('==> DONE.')"],
         expect_files=[str(out)],
         expect_lines=["==> DONE."],
     )
     assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "suspect" and "unchanged since the job started" in str(st["reason"])
+
+
+def test_a_slow_assignment_still_reports_a_nonzero_rc_as_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    _slow_assign(monkeypatch, 0.5)
+    job = "print('==> DONE.'); raise SystemExit(4)"
+    r = _runner(tmp_path, command=[sys.executable, "-c", job], expect_lines=["==> DONE."])
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
+    assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 4)
+
+
+def _pid_alive(pid: int) -> bool:
+    return dj.pid_alive(pid) is True
+
+
+def test_a_detached_grandchild_of_a_fast_child_is_contained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child that spawns a detached grandchild and exits at once must leave the grandchild
+    inside the Job Object (it ends with the job), never loose. Started suspended, the child
+    spawns nothing before it is contained."""
+    _readings(monkeypatch, [9.0])
+    jobs = _slow_assign(monkeypatch, 0.3)
+    pid_file = tmp_path / "grandchild.pid"
+    child = (
+        "import subprocess, sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],\n"
+        "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
+        "    creationflags=0x00000008 | 0x00000200)\n"  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        f"open(r'{pid_file}', 'w').write(str(p.pid))\n"
+        "print('==> DONE.')\n"
+    )
+    r = _runner(tmp_path, command=[sys.executable, "-c", child], expect_lines=["==> DONE."])
+    grandchild = 0
+    try:
+        assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
+        grandchild = int(pid_file.read_text(encoding="utf-8"))
+        assert _pid_alive(grandchild)
+        [job] = jobs
+        k32 = dj.ctypes.windll.kernel32
+        k32.OpenProcess.restype = dj.ctypes.c_void_p
+        h = k32.OpenProcess(0x1000, False, grandchild)  # PROCESS_QUERY_LIMITED_INFORMATION
+        assert h
+        inside = dj.ctypes.c_int(0)
+        try:
+            assert k32.IsProcessInJob(
+                dj.ctypes.c_void_p(h), dj.ctypes.c_void_p(job), dj.ctypes.byref(inside)
+            )
+        finally:
+            k32.CloseHandle(dj.ctypes.c_void_p(h))
+        assert inside.value, "the grandchild escaped the Job Object"
+        k32.TerminateJobObject(dj.ctypes.c_void_p(job), 1)  # what closing the job does
+        deadline = time.monotonic() + 15
+        while _pid_alive(grandchild) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _pid_alive(grandchild)
+    finally:
+        if not grandchild and pid_file.exists():
+            grandchild = int(pid_file.read_text(encoding="utf-8"))
+        if grandchild and _pid_alive(grandchild):  # only the process this test started, by PID
+            subprocess.run(  # noqa: S603
+                [dj.TASKKILL, "/PID", str(grandchild), "/F"], capture_output=True, check=False
+            )
+
+
+def test_the_suspended_child_is_killed_when_it_cannot_be_contained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No Job Object: the child has run nothing (it is suspended); it is killed, not resumed."""
+    _readings(monkeypatch, [9.0])
+    marker = tmp_path / "ran"
+    monkeypatch.setattr(dj, "_job_for", lambda _handle: None)
+    r = _runner(tmp_path, command=[sys.executable, "-c", f"open(r'{marker}', 'w').close()"])
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
+    time.sleep(0.5)
+    assert not marker.exists()
+    assert "Job Object" in str(_status(tmp_path)["reason"])
+
+
+def test_a_failed_resume_aborts_and_kills_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _readings(monkeypatch, [9.0])
+    marker = tmp_path / "ran"
+    monkeypatch.setattr(dj, "resume_threads", lambda _pid: False)
+    r = _runner(tmp_path, command=[sys.executable, "-c", f"open(r'{marker}', 'w').close()"])
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
+    time.sleep(0.5)
+    assert not marker.exists()
+    assert "could not resume" in str(_status(tmp_path)["reason"])
+
+
+def test_the_delay_before_assignment_never_aborts_a_trivial_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stress: a random 0-60 ms delay before assignment, N runs (RECLAIM_JOB_STRESS, default 15;
+    600 was used to check the fix) of a trivial child. Expected aborts: 0."""
+    import random
+
+    rng = random.Random(42)  # noqa: S311 -- timing jitter, not security
+    _readings(monkeypatch, [9.0])
+    _slow_assign(monkeypatch, lambda: rng.uniform(0.0, 0.06))
+    aborted: list[str] = []
+    for i in range(int(os.environ.get("RECLAIM_JOB_STRESS", "15"))):
+        base = tmp_path / f"run{i}"
+        base.mkdir()
+        r = _runner(
+            base, command=[sys.executable, "-c", "print('==> DONE.')"], expect_lines=["==> DONE."]
+        )
+        if r.run() != 0:  # type: ignore[attr-defined]
+            aborted.append(_diag(base))
+    assert not aborted, f"{len(aborted)} aborted; first:\n{aborted[0]}"
 
 
 def test_a_failed_rc_is_failed_even_when_the_checks_pass(
