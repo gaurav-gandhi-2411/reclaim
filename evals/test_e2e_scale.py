@@ -104,6 +104,44 @@ _FAST_TIER_TIMED_RUNS = 3
 _SCALE_TIER_MIN_ENTRIES_PER_SECOND = 5_000.0
 
 
+def _job_summary(tier: str, entries_per_second: float, floor: float) -> None:
+    """Append the measured throughput to the GitHub Actions job summary (no-op elsewhere), so a
+    passing run leaves a number too. Captured `print` output only surfaces on failure, which left
+    no history to judge a 4,736-vs-5,000 floor miss against (scale-nightly, 19 Dec 2026)."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+    line = (
+        f"- e2e scale {tier}: {entries_per_second:.0f} entries/sec "
+        f"(floor {floor:.0f}, margin {entries_per_second / floor - 1:+.1%})\n"
+    )
+    # Best-effort: the call sits before the floor assertion, so a failed write must never fail
+    # the test in place of (or instead of reporting) the throughput result.
+    try:
+        with open(summary, "a", encoding="utf-8") as fh:  # noqa: PTH123 -- path from runner env
+            fh.write(line)
+    except OSError as exc:
+        print(f"\n[e2e scale] job summary not written ({exc}); {line.strip()}")  # noqa: T201
+
+
+def test_job_summary_records_throughput_only_under_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    _job_summary("fast tier", 1234.0, 1200.0)  # no runner env: nothing written, no error
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    _job_summary("fast tier", 1260.0, 1200.0)
+    _job_summary("100k+ tier", 4736.0, 5000.0)
+    assert summary.read_text("utf-8").splitlines() == [
+        "- e2e scale fast tier: 1260 entries/sec (floor 1200, margin +5.0%)",
+        "- e2e scale 100k+ tier: 4736 entries/sec (floor 5000, margin -5.3%)",
+    ]
+    # An unwritable summary path must not raise: the floor assertion that follows still has to run.
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "no_such_dir" / "summary.md"))
+    _job_summary("fast tier", 1260.0, 1200.0)
+
+
 def _cleanup_tree(root: Path) -> None:
     """`shutil.rmtree` alone can fail against this fixture for two DELIBERATE reasons (both are
     the fixture doing its job, not a bug): the long-path case genuinely exceeds MAX_PATH (needs
@@ -226,6 +264,7 @@ def test_full_scan_completes_without_raising_fast_tier(scale_root: Path) -> None
         f"dirs_visited={stats.dirs_visited} skipped={stats.skipped_unreadable_count} "
         f"timed runs={[round(r) for r in rates]} entries/sec, best {entries_per_second:.0f}"
     )
+    _job_summary("fast tier", entries_per_second, _FAST_TIER_MIN_ENTRIES_PER_SECOND)
     assert stats.entries_total > manifest.filler_file_count
     # The junction and its cycle are recorded as leaf entries (D12 contract), never skipped.
     assert stats.skipped_unreadable_count >= 0  # always true; see the dedicated assertion below
@@ -302,6 +341,7 @@ def test_full_scan_completes_without_raising_100k_tier(scale_root: Path) -> None
         "too -- NOT a scan-isolated figure; see evals/test_scanner_peak_rss_budget.py for the "
         "clean, subprocess-isolated peak-RSS regression budget)"
     )
+    _job_summary("100k+ tier", entries_per_second, _SCALE_TIER_MIN_ENTRIES_PER_SECOND)
     assert stats.entries_total >= LARGE_FILLER_FILE_COUNT
     # CI regression floor (scale-gated -- this whole test only runs via `pytest -m scale`, never
     # per-PR). See this module's own comment above _SCALE_TIER_MIN_ENTRIES_PER_SECOND for the
