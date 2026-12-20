@@ -54,6 +54,23 @@ def test_every_series_draws_its_own_start_size_fill_cadence_and_gaps() -> None:
     assert any(len(s) < 721 for s in series) and all(len(s) > 650 for s in series)
 
 
+def test_starting_fill_and_cadence_are_jittered_within_their_bounds() -> None:
+    series = [s for seed in SEEDS for s in all_synthetic(seed)]
+    by = [s for s in series if s.params["name"] == "steady_growth"]
+    fills = [s.params["start_frac_drawn"] for s in by]
+    assert min(fills) < 0.57 and max(fills) > 0.63  # +-5 points around the nominal 0.60
+    assert all(0.55 <= f <= 0.65 for f in fills)  # type: ignore[operator]
+    devs = [
+        abs((b - a) - STEP_S)
+        for s in series
+        for a, b in zip(s.t, s.t[1:], strict=False)
+        if b - a < 1.5 * STEP_S
+    ]
+    assert max(devs) > 0.5 * JITTER_S  # sample times really wobble...
+    assert max(devs) <= 2 * JITTER_S + 1.0  # ...by at most +-10 min each, so 20 min between two
+    assert all(s.t[0] == s.params["t0"] for s in series)  # the first sample is never jittered
+
+
 def test_seed_roles_held_out_sets_are_distinct_and_never_the_calibration_set() -> None:
     assert len(SEEDS) == N_HELD_OUT == 20 and len(set(SEEDS)) == 20
     assert len(CALIBRATION_SEEDS) == N_CALIBRATION and len(set(CALIBRATION_SEEDS)) == N_CALIBRATION
