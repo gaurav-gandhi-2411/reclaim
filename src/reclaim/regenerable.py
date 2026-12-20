@@ -614,6 +614,7 @@ def _delete_tree_contents(
         )
         return
     dirs_to_try: list[str] = []
+    unlistable: set[str] = set()  # already counted as cannot_list_directory: counted once
     stack = [ext_top]
     while stack:
         current = stack.pop()
@@ -625,6 +626,7 @@ def _delete_tree_contents(
             continue  # vanished since it was listed: nothing left to delete there
         except OSError as exc:
             # Unlistable: its contents are unknown, so they cannot be reported as cleaned.
+            unlistable.add(current)
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
             continue
         for entry in entries:
@@ -653,7 +655,9 @@ def _delete_tree_contents(
         except OSError as exc:
             # Non-empty because a file inside was skipped/failed (already counted): leave it,
             # never force. An EMPTY directory that will not go is a removal that did not happen.
-            if not _dir_has_entries(directory):
+            # An unlistable directory is already recorded (and `_dir_has_entries` reads it as
+            # empty): recording it again as an "empty directory" would count one folder twice.
+            if directory not in unlistable and not _dir_has_entries(directory):
                 reason = f"{STILL_PRESENT_REASON}: empty directory could not be removed ({exc})"
                 _record_failed(env, result, directory, reason, "dir", dir_stat)
             continue
