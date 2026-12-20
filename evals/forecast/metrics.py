@@ -186,7 +186,14 @@ def summarize(
     """Pooled summary of `results` (one series' or several). Alert stats are computed per series
     and summed, so pooling never lets one series' alert mask another's miss. Abstention, coverage
     and false crossings see a beyond-horizon Estimate as Unclear (see effective); MAE, Winkler
-    and alerts see it as returned (the point is clipped at the horizon)."""
+    and alerts see it as returned (the point is clipped at the horizon).
+
+    Known asymmetry (review 3 L2, kept deliberately): an Estimate with a point <= 14 d but an
+    upper bound past the horizon is a beyond-horizon answer, so it is EXCLUDED from coverage, yet
+    it is still an alert and still in MAE. A candidate cannot use that to hide a miss (the
+    alert is scored for lead and falsity, the point for MAE) but it can drop a hard origin's
+    interval from the coverage denominator; the gate's n_beyond_horizon detail and the
+    abstention cap make the volume visible."""
     n = len(results)
     eff = [effective(r, horizon_days) for r in results]
     abstained = [isinstance(r.forecast, Unclear) for r in eff]
