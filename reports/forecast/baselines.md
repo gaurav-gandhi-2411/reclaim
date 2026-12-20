@@ -1,8 +1,8 @@
 # Days-to-full forecast eval: baselines and the honest reference
 
-Code SHA `e4626c5da6ead8f5f4473e5e34047a8b93f2a594`, base seed 42. Every number below is over 100 held-out seeds derived from the base seed (listed under Seeds), 6 scenarios each, every series drawing its own start time, disk size (256 GB - 4 TB), starting fill, cadence jitter and dropped samples. The baselines are run through the ship gate as if they were candidates (having no intervals they cannot pass); `theil_sen_14d` is an honest Theil-Sen reference candidate for documentation only: it is not in `src/` and was not tuned on these seeds (its two interval ratios come from the calibration seeds).
+Code SHA `fde2b74cc7ecb267f48cd1983a102ea7fdfb3f0e`, base seed 42. Every number below is over 100 held-out seeds derived from the base seed (listed under Seeds), 6 scenarios each, every series drawing its own start time, disk size (256 GB - 4 TB), starting fill, cadence jitter and dropped samples. The baselines are run through the ship gate as if they were candidates (having no intervals they cannot pass); `theil_sen_14d` is an honest Theil-Sen reference candidate for documentation only: it is not in `src/` and was not tuned on these seeds (its two interval ratios come from the calibration seeds).
 
-Definitions. **Lead time** = crossing minus the start of the final run of alerts (point <= 14 d) that continues to the last origin before the crossing, bridging at most one non-alert day; **missed** = no such run, or one shorter than 7 d; an alert is **false** if no crossing was observed within alert + 7 d, or it precedes the final run. **Coverage** counts a censored origin whose interval ends inside the observed window as a miss and (for a candidate) a missing interval as a miss; a point or upper bound past the 90-day horizon is an abstention, **beyond horizon** counts them. **Abstain near crossing** is measured only on origins whose crossing is within 30 d. Point forecasts are clipped at the horizon before scoring. Origins stop at the first crossing. The Winkler score uses alpha 0.2. A beyond-horizon estimate is excluded from coverage but is still an alert and still in MAE (an estimate with point <= 14 d and an upper bound past the horizon is both). **Verdict outcomes**: each bootstrapped rate (false-crossing, false-alert, missed-alert, per-scenario coverage floor) is judged on a 95% series-cluster bootstrap CI (1000 resamples, RNG seeded from the base seed): FAIL when the whole CI is beyond its cap, PASS when wholly inside, INCONCLUSIVE when it straddles (run more seeds); only an all-PASS verdict ships. The false-alert cap is max(0.25, best baseline in that scope + 0.05).
+Definitions. **Lead time** = crossing minus the start of the final run of alerts (point <= 14 d) that continues to the last origin before the crossing, bridging at most one non-alert day; **missed** = no such run, or one shorter than 7 d; an alert is **false** if no crossing was observed within alert + 7 d, or it precedes the final run. **Coverage** counts a censored origin whose interval ends inside the observed window as a miss and (for a candidate) a missing interval as a miss; a point or upper bound past the 90-day horizon is an abstention, **beyond horizon** counts them. **Abstain near crossing** is measured only on origins whose crossing is within 30 d. Point forecasts are clipped at the horizon before scoring. Origins stop at the first crossing. The Winkler score uses alpha 0.2. A beyond-horizon estimate is excluded from coverage but is still an alert and still in MAE (an estimate with point <= 14 d and an upper bound past the horizon is both). **Verdict outcomes**: each bootstrapped rate (false-crossing, false-alert, missed-alert, per-scenario coverage floor) is judged on a 95% series-cluster bootstrap CI (1000 resamples, RNG seeded from the base seed): FAIL when the whole CI is beyond its cap, PASS when wholly inside, INCONCLUSIVE when it straddles (run more seeds); only an all-PASS verdict ships; an inconclusive term whose point estimate is already beyond its bound is labelled `point over cap` (`point under floor`). The false-alert cap is the absolute 0.25 (no baseline-relative cap), pooled and per scenario; per-scenario terms apply only where at least 10 distinct series stand behind the denominator.
 
 ## Scenarios (pooled over the held-out seeds)
 
@@ -45,6 +45,8 @@ Better baseline on the calibration seeds: `baseline_linear_7d`; its empirical 10
   - refused: 33963 of 33963 estimates carry no interval (every one must)
   - refused: coverage 0.000 outside 0.8+-0.1
   - refused: Winkler support n=0 < 50: not comparable
+  - refused: false-alert rate 0.350 (95% CI 0.311-0.391) > 0.250 on scenario growth_weekly_cleanup (383 of 1093 alerts)
+  - refused: false-alert rate 0.506 (95% CI 0.443-0.571) > 0.250 on scenario noisy_high_variance (339 of 670 alerts)
   - refused: coverage 0.000 < 0.5 on scenario growth_weekly_cleanup (5012 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: coverage 0.000 < 0.5 on scenario steady_growth (6059 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: coverage 0.000 < 0.5 on scenario level_shift (6006 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
@@ -52,22 +54,18 @@ Better baseline on the calibration seeds: `baseline_linear_7d`; its empirical 10
   - refused: coverage 0.000 < 0.5 on scenario flat_noise (54 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: coverage 0.000 < 0.5 on scenario steady_with_bursts (6506 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: missed-alert rate 0.310 (95% CI 0.270-0.354) > the 20% ceiling (155 of 500 crossings missed), whatever the baselines miss
-  - inconclusive: false-alert rate 0.350 (95% CI 0.311-0.391) straddles the 0.374 cap on scenario growth_weekly_cleanup: run more seeds
-  - inconclusive: false-crossing rate 0.667 (95% CI 0.000-0.800) straddles the 0.1 cap on scenario level_shift: run more seeds
-  - inconclusive: false-crossing rate 0.231 (95% CI 0.067-0.389) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds
+  - inconclusive: false-alert rate 0.226 (95% CI 0.185-0.266) straddles the 0.250 cap on scenario steady_with_bursts: run more seeds
   - numbers: MAE on common support 10.688; pooled coverage 0.000; countable intervals 27795.000; estimates 33963.000; abstention near crossings 0.011; abstention cap 0.162; missed alerts 155.000; best baseline missed alerts 195.000; median lead d 10.001
   - coverage by scenario: growth_weekly_cleanup 0.00, steady_growth 0.00, level_shift 0.00, noisy_high_variance 0.00, flat_noise 0.00, steady_with_bursts 0.00
   - bootstrapped rates (95% series-cluster CI; cap/floor; outcome):
     - pooled false crossing: 0.003 [0.001, 0.004] over 600 series, must be <= 0.100: **pass**
-    - pooled false alert: 0.212 [0.191, 0.234] over 600 series, must be <= 0.406: **pass**
-    - scenario growth_weekly_cleanup false alert: 0.350 [0.311, 0.391] over 100 series, must be <= 0.374: **inconclusive**
+    - pooled false alert: 0.212 [0.191, 0.234] over 600 series, must be <= 0.250: **pass**
+    - scenario growth_weekly_cleanup false alert: 0.350 [0.311, 0.391] over 100 series, must be <= 0.250: **fail**
     - scenario steady_growth false alert: 0.026 [0.016, 0.037] over 100 series, must be <= 0.250: **pass**
-    - scenario level_shift false crossing: 0.667 [0.000, 0.800] over 100 series, must be <= 0.100: **inconclusive**
-    - scenario level_shift false alert: 0.115 [0.076, 0.153] over 100 series, must be <= 0.280: **pass**
-    - scenario noisy_high_variance false alert: 0.506 [0.443, 0.571] over 100 series, must be <= 0.829: **pass**
+    - scenario level_shift false alert: 0.115 [0.076, 0.153] over 100 series, must be <= 0.250: **pass**
+    - scenario noisy_high_variance false alert: 0.506 [0.443, 0.571] over 100 series, must be <= 0.250: **fail**
     - scenario flat_noise false crossing: 0.001 [0.001, 0.002] over 100 series, must be <= 0.100: **pass**
-    - scenario steady_with_bursts false crossing: 0.231 [0.067, 0.389] over 100 series, must be <= 0.100: **inconclusive**
-    - scenario steady_with_bursts false alert: 0.226 [0.185, 0.266] over 100 series, must be <= 0.421: **pass**
+    - scenario steady_with_bursts false alert: 0.226 [0.185, 0.266] over 100 series, must be <= 0.250: **inconclusive**
     - scenario growth_weekly_cleanup coverage: 0.000 [0.000, 0.000] over 100 series, must be >= 0.500: **fail**
     - scenario steady_growth coverage: 0.000 [0.000, 0.000] over 100 series, must be >= 0.500: **fail**
     - scenario level_shift coverage: 0.000 [0.000, 0.000] over 100 series, must be >= 0.500: **fail**
@@ -81,10 +79,10 @@ Better baseline on the calibration seeds: `baseline_linear_7d`; its empirical 10
   - refused: MAE 13.33172137259509 d does not beat baseline_linear_7d (10.688200195303747) by 2% on common support
   - refused: Winkler support n=0 < 50: not comparable
   - refused: 195 of 500 crossings missed > best baseline's 155 (no standing alert >= 7 d before the crossing)
-  - refused: false-alert rate 0.356 (95% CI 0.330-0.382) > 0.262 on pooled (2136 of 5999 alerts)
-  - refused: false-alert rate 0.779 (95% CI 0.734-0.822) > 0.556 on scenario noisy_high_variance (766 of 983 alerts)
-  - refused: false-crossing rate 0.385 (95% CI 0.200-0.529) > 0.1 on scenario steady_with_bursts (15 of 39 no-crossing origins)
-  - refused: false-alert rate 0.371 (95% CI 0.313-0.424) > 0.276 on scenario steady_with_bursts (457 of 1232 alerts)
+  - refused: false-alert rate 0.356 (95% CI 0.330-0.382) > 0.250 on pooled (2136 of 5999 alerts)
+  - refused: false-alert rate 0.324 (95% CI 0.286-0.362) > 0.250 on scenario growth_weekly_cleanup (364 of 1124 alerts)
+  - refused: false-alert rate 0.779 (95% CI 0.734-0.822) > 0.250 on scenario noisy_high_variance (766 of 983 alerts)
+  - refused: false-alert rate 0.371 (95% CI 0.313-0.424) > 0.250 on scenario steady_with_bursts (457 of 1232 alerts)
   - refused: coverage 0.000 < 0.5 on scenario growth_weekly_cleanup (5012 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: coverage 0.000 < 0.5 on scenario steady_growth (5816 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: coverage 0.000 < 0.5 on scenario level_shift (5930 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
@@ -92,21 +90,18 @@ Better baseline on the calibration seeds: `baseline_linear_7d`; its empirical 10
   - refused: coverage 0.000 < 0.5 on scenario flat_noise (1494 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: coverage 0.000 < 0.5 on scenario steady_with_bursts (6081 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters
   - refused: missed-alert rate 0.390 (95% CI 0.347-0.434) > the 20% ceiling (195 of 500 crossings missed), whatever the baselines miss
-  - inconclusive: false-crossing rate 0.500 (95% CI 0.000-0.600) straddles the 0.1 cap on scenario level_shift: run more seeds
   - inconclusive: false-alert rate 0.230 (95% CI 0.189-0.274) straddles the 0.250 cap on scenario level_shift: run more seeds
   - numbers: MAE on common support 13.332; pooled coverage 0.000; countable intervals 27616.000; estimates 33050.000; abstention near crossings 0.062; abstention cap 0.111; missed alerts 195.000; best baseline missed alerts 155.000; median lead d 9.002
   - coverage by scenario: growth_weekly_cleanup 0.00, steady_growth 0.00, level_shift 0.00, noisy_high_variance 0.00, flat_noise 0.00, steady_with_bursts 0.00
   - bootstrapped rates (95% series-cluster CI; cap/floor; outcome):
     - pooled false crossing: 0.056 [0.050, 0.063] over 600 series, must be <= 0.100: **pass**
-    - pooled false alert: 0.356 [0.330, 0.382] over 600 series, must be <= 0.262: **fail**
-    - scenario growth_weekly_cleanup false alert: 0.324 [0.286, 0.362] over 100 series, must be <= 0.400: **pass**
+    - pooled false alert: 0.356 [0.330, 0.382] over 600 series, must be <= 0.250: **fail**
+    - scenario growth_weekly_cleanup false alert: 0.324 [0.286, 0.362] over 100 series, must be <= 0.250: **fail**
     - scenario steady_growth false alert: 0.179 [0.150, 0.210] over 100 series, must be <= 0.250: **pass**
-    - scenario level_shift false crossing: 0.500 [0.000, 0.600] over 100 series, must be <= 0.100: **inconclusive**
     - scenario level_shift false alert: 0.230 [0.189, 0.274] over 100 series, must be <= 0.250: **inconclusive**
-    - scenario noisy_high_variance false alert: 0.779 [0.734, 0.822] over 100 series, must be <= 0.556: **fail**
+    - scenario noisy_high_variance false alert: 0.779 [0.734, 0.822] over 100 series, must be <= 0.250: **fail**
     - scenario flat_noise false crossing: 0.055 [0.049, 0.060] over 100 series, must be <= 0.100: **pass**
-    - scenario steady_with_bursts false crossing: 0.385 [0.200, 0.529] over 100 series, must be <= 0.100: **fail**
-    - scenario steady_with_bursts false alert: 0.371 [0.313, 0.424] over 100 series, must be <= 0.276: **fail**
+    - scenario steady_with_bursts false alert: 0.371 [0.313, 0.424] over 100 series, must be <= 0.250: **fail**
     - scenario growth_weekly_cleanup coverage: 0.000 [0.000, 0.000] over 100 series, must be >= 0.500: **fail**
     - scenario steady_growth coverage: 0.000 [0.000, 0.000] over 100 series, must be >= 0.500: **fail**
     - scenario level_shift coverage: 0.000 [0.000, 0.000] over 100 series, must be >= 0.500: **fail**
@@ -120,15 +115,13 @@ Better baseline on the calibration seeds: `baseline_linear_7d`; its empirical 10
   - coverage by scenario: growth_weekly_cleanup 0.91, steady_growth 0.96, level_shift 0.68, noisy_high_variance 0.71, flat_noise n/a, steady_with_bursts 0.68
   - bootstrapped rates (95% series-cluster CI; cap/floor; outcome):
     - pooled false crossing: 0.000 [0.000, 0.000] over 600 series, must be <= 0.100: **pass**
-    - pooled false alert: 0.073 [0.057, 0.090] over 600 series, must be <= 0.262: **pass**
-    - scenario growth_weekly_cleanup false alert: 0.059 [0.044, 0.075] over 100 series, must be <= 0.374: **pass**
+    - pooled false alert: 0.073 [0.057, 0.090] over 600 series, must be <= 0.250: **pass**
+    - scenario growth_weekly_cleanup false alert: 0.059 [0.044, 0.075] over 100 series, must be <= 0.250: **pass**
     - scenario steady_growth false alert: 0.000 [0.000, 0.000] over 100 series, must be <= 0.250: **pass**
-    - scenario level_shift false crossing: 0.000 [0.000, 0.000] over 100 series, must be <= 0.100: **pass**
     - scenario level_shift false alert: 0.120 [0.073, 0.166] over 100 series, must be <= 0.250: **pass**
-    - scenario noisy_high_variance false alert: 0.088 [0.043, 0.139] over 100 series, must be <= 0.556: **pass**
+    - scenario noisy_high_variance false alert: 0.088 [0.043, 0.139] over 100 series, must be <= 0.250: **pass**
     - scenario flat_noise false crossing: 0.000 [0.000, 0.000] over 100 series, must be <= 0.100: **pass**
-    - scenario steady_with_bursts false crossing: 0.000 [0.000, 0.000] over 100 series, must be <= 0.100: **pass**
-    - scenario steady_with_bursts false alert: 0.096 [0.058, 0.138] over 100 series, must be <= 0.276: **pass**
+    - scenario steady_with_bursts false alert: 0.096 [0.058, 0.138] over 100 series, must be <= 0.250: **pass**
     - scenario growth_weekly_cleanup coverage: 0.910 [0.902, 0.918] over 100 series, must be >= 0.500: **pass**
     - scenario steady_growth coverage: 0.963 [0.959, 0.967] over 100 series, must be >= 0.500: **pass**
     - scenario level_shift coverage: 0.675 [0.633, 0.716] over 100 series, must be >= 0.500: **pass**

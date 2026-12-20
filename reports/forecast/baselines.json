@@ -48,28 +48,31 @@
       "n_series": 600,
       "outcome": "pass",
       "point": 0.05618320610687023,
+      "point_beyond": false,
       "scope": "pooled",
       "term": "false_crossing"
      },
      {
-      "bound": 0.2622675250357654,
+      "bound": 0.25,
       "hi": 0.38228652793410967,
       "kind": "max",
       "lo": 0.33002715040731456,
       "n_series": 600,
       "outcome": "fail",
       "point": 0.3560593432238707,
+      "point_beyond": true,
       "scope": "pooled",
       "term": "false_alert"
      },
      {
-      "bound": 0.4004117108874657,
+      "bound": 0.25,
       "hi": 0.3617258241143368,
       "kind": "max",
       "lo": 0.2860821177062374,
       "n_series": 100,
-      "outcome": "pass",
+      "outcome": "fail",
       "point": 0.3238434163701068,
+      "point_beyond": true,
       "scope": "scenario growth_weekly_cleanup",
       "term": "false_alert"
      },
@@ -81,19 +84,9 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.1794871794871795,
+      "point_beyond": false,
       "scope": "scenario steady_growth",
       "term": "false_alert"
-     },
-     {
-      "bound": 0.1,
-      "hi": 0.6,
-      "kind": "max",
-      "lo": 0.0,
-      "n_series": 100,
-      "outcome": "inconclusive",
-      "point": 0.5,
-      "scope": "scenario level_shift",
-      "term": "false_crossing"
      },
      {
       "bound": 0.25,
@@ -103,17 +96,19 @@
       "n_series": 100,
       "outcome": "inconclusive",
       "point": 0.2301699716713881,
+      "point_beyond": false,
       "scope": "scenario level_shift",
       "term": "false_alert"
      },
      {
-      "bound": 0.5559701492537313,
+      "bound": 0.25,
       "hi": 0.8216548061271338,
       "kind": "max",
       "lo": 0.7339273096361589,
       "n_series": 100,
       "outcome": "fail",
       "point": 0.7792472024415056,
+      "point_beyond": true,
       "scope": "scenario noisy_high_variance",
       "term": "false_alert"
      },
@@ -125,28 +120,19 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.05460122699386503,
+      "point_beyond": false,
       "scope": "scenario flat_noise",
       "term": "false_crossing"
      },
      {
-      "bound": 0.1,
-      "hi": 0.5294117647058824,
-      "kind": "max",
-      "lo": 0.2,
-      "n_series": 100,
-      "outcome": "fail",
-      "point": 0.38461538461538464,
-      "scope": "scenario steady_with_bursts",
-      "term": "false_crossing"
-     },
-     {
-      "bound": 0.27580645161290324,
+      "bound": 0.25,
       "hi": 0.42413570143374296,
       "kind": "max",
       "lo": 0.3127349049206982,
       "n_series": 100,
       "outcome": "fail",
       "point": 0.37094155844155846,
+      "point_beyond": true,
       "scope": "scenario steady_with_bursts",
       "term": "false_alert"
      },
@@ -158,6 +144,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario growth_weekly_cleanup",
       "term": "coverage"
      },
@@ -169,6 +156,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario steady_growth",
       "term": "coverage"
      },
@@ -180,6 +168,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario level_shift",
       "term": "coverage"
      },
@@ -191,6 +180,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario noisy_high_variance",
       "term": "coverage"
      },
@@ -202,6 +192,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario flat_noise",
       "term": "coverage"
      },
@@ -213,6 +204,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario steady_with_bursts",
       "term": "coverage"
      },
@@ -224,6 +216,7 @@
       "n_series": 600,
       "outcome": "fail",
       "point": 0.39,
+      "point_beyond": true,
       "scope": "pooled",
       "term": "missed"
      }
@@ -232,7 +225,6 @@
     "winkler_n_common": 0
    },
    "inconclusive": [
-    "inconclusive: false-crossing rate 0.500 (95% CI 0.000-0.600) straddles the 0.1 cap on scenario level_shift: run more seeds",
     "inconclusive: false-alert rate 0.230 (95% CI 0.189-0.274) straddles the 0.250 cap on scenario level_shift: run more seeds"
    ],
    "reasons": [
@@ -241,10 +233,10 @@
     "MAE 13.33172137259509 d does not beat baseline_linear_7d (10.688200195303747) by 2% on common support",
     "Winkler support n=0 < 50: not comparable",
     "195 of 500 crossings missed > best baseline's 155 (no standing alert >= 7 d before the crossing)",
-    "false-alert rate 0.356 (95% CI 0.330-0.382) > 0.262 on pooled (2136 of 5999 alerts)",
-    "false-alert rate 0.779 (95% CI 0.734-0.822) > 0.556 on scenario noisy_high_variance (766 of 983 alerts)",
-    "false-crossing rate 0.385 (95% CI 0.200-0.529) > 0.1 on scenario steady_with_bursts (15 of 39 no-crossing origins)",
-    "false-alert rate 0.371 (95% CI 0.313-0.424) > 0.276 on scenario steady_with_bursts (457 of 1232 alerts)",
+    "false-alert rate 0.356 (95% CI 0.330-0.382) > 0.250 on pooled (2136 of 5999 alerts)",
+    "false-alert rate 0.324 (95% CI 0.286-0.362) > 0.250 on scenario growth_weekly_cleanup (364 of 1124 alerts)",
+    "false-alert rate 0.779 (95% CI 0.734-0.822) > 0.250 on scenario noisy_high_variance (766 of 983 alerts)",
+    "false-alert rate 0.371 (95% CI 0.313-0.424) > 0.250 on scenario steady_with_bursts (457 of 1232 alerts)",
     "coverage 0.000 < 0.5 on scenario growth_weekly_cleanup (5012 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters",
     "coverage 0.000 < 0.5 on scenario steady_growth (5816 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters",
     "coverage 0.000 < 0.5 on scenario level_shift (5930 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters",
@@ -304,28 +296,31 @@
       "n_series": 600,
       "outcome": "pass",
       "point": 0.002748091603053435,
+      "point_beyond": false,
       "scope": "pooled",
       "term": "false_crossing"
      },
      {
-      "bound": 0.40605934322387066,
+      "bound": 0.25,
       "hi": 0.23359872503475634,
       "kind": "max",
       "lo": 0.19096150744683743,
       "n_series": 600,
       "outcome": "pass",
       "point": 0.21226752503576538,
+      "point_beyond": false,
       "scope": "pooled",
       "term": "false_alert"
      },
      {
-      "bound": 0.37384341637010676,
+      "bound": 0.25,
       "hi": 0.3914890942892304,
       "kind": "max",
       "lo": 0.3113714279102366,
       "n_series": 100,
-      "outcome": "inconclusive",
+      "outcome": "fail",
       "point": 0.3504117108874657,
+      "point_beyond": true,
       "scope": "scenario growth_weekly_cleanup",
       "term": "false_alert"
      },
@@ -337,39 +332,31 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.026079869600651995,
+      "point_beyond": false,
       "scope": "scenario steady_growth",
       "term": "false_alert"
      },
      {
-      "bound": 0.1,
-      "hi": 0.8,
-      "kind": "max",
-      "lo": 0.0,
-      "n_series": 100,
-      "outcome": "inconclusive",
-      "point": 0.6666666666666666,
-      "scope": "scenario level_shift",
-      "term": "false_crossing"
-     },
-     {
-      "bound": 0.28016997167138813,
+      "bound": 0.25,
       "hi": 0.15298321633467557,
       "kind": "max",
       "lo": 0.07560458373345101,
       "n_series": 100,
       "outcome": "pass",
       "point": 0.11486001435750179,
+      "point_beyond": false,
       "scope": "scenario level_shift",
       "term": "false_alert"
      },
      {
-      "bound": 0.8292472024415056,
+      "bound": 0.25,
       "hi": 0.5712057142857143,
       "kind": "max",
       "lo": 0.4428853511045292,
       "n_series": 100,
-      "outcome": "pass",
+      "outcome": "fail",
       "point": 0.5059701492537313,
+      "point_beyond": true,
       "scope": "scenario noisy_high_variance",
       "term": "false_alert"
      },
@@ -381,28 +368,19 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.0014314928425357874,
+      "point_beyond": false,
       "scope": "scenario flat_noise",
       "term": "false_crossing"
      },
      {
-      "bound": 0.1,
-      "hi": 0.38892276422764227,
-      "kind": "max",
-      "lo": 0.0665625000000001,
-      "n_series": 100,
-      "outcome": "inconclusive",
-      "point": 0.23076923076923078,
-      "scope": "scenario steady_with_bursts",
-      "term": "false_crossing"
-     },
-     {
-      "bound": 0.42094155844155845,
+      "bound": 0.25,
       "hi": 0.2661847918056527,
       "kind": "max",
       "lo": 0.18494091233415424,
       "n_series": 100,
-      "outcome": "pass",
+      "outcome": "inconclusive",
       "point": 0.22580645161290322,
+      "point_beyond": false,
       "scope": "scenario steady_with_bursts",
       "term": "false_alert"
      },
@@ -414,6 +392,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario growth_weekly_cleanup",
       "term": "coverage"
      },
@@ -425,6 +404,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario steady_growth",
       "term": "coverage"
      },
@@ -436,6 +416,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario level_shift",
       "term": "coverage"
      },
@@ -447,6 +428,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario noisy_high_variance",
       "term": "coverage"
      },
@@ -458,6 +440,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario flat_noise",
       "term": "coverage"
      },
@@ -469,6 +452,7 @@
       "n_series": 100,
       "outcome": "fail",
       "point": 0.0,
+      "point_beyond": true,
       "scope": "scenario steady_with_bursts",
       "term": "coverage"
      },
@@ -480,6 +464,7 @@
       "n_series": 600,
       "outcome": "fail",
       "point": 0.31,
+      "point_beyond": true,
       "scope": "pooled",
       "term": "missed"
      }
@@ -488,14 +473,14 @@
     "winkler_n_common": 0
    },
    "inconclusive": [
-    "inconclusive: false-alert rate 0.350 (95% CI 0.311-0.391) straddles the 0.374 cap on scenario growth_weekly_cleanup: run more seeds",
-    "inconclusive: false-crossing rate 0.667 (95% CI 0.000-0.800) straddles the 0.1 cap on scenario level_shift: run more seeds",
-    "inconclusive: false-crossing rate 0.231 (95% CI 0.067-0.389) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds"
+    "inconclusive: false-alert rate 0.226 (95% CI 0.185-0.266) straddles the 0.250 cap on scenario steady_with_bursts: run more seeds"
    ],
    "reasons": [
     "33963 of 33963 estimates carry no interval (every one must)",
     "coverage 0.000 outside 0.8+-0.1",
     "Winkler support n=0 < 50: not comparable",
+    "false-alert rate 0.350 (95% CI 0.311-0.391) > 0.250 on scenario growth_weekly_cleanup (383 of 1093 alerts)",
+    "false-alert rate 0.506 (95% CI 0.443-0.571) > 0.250 on scenario noisy_high_variance (339 of 670 alerts)",
     "coverage 0.000 < 0.5 on scenario growth_weekly_cleanup (5012 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters",
     "coverage 0.000 < 0.5 on scenario steady_growth (6059 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters",
     "coverage 0.000 < 0.5 on scenario level_shift (6006 outcomes, 95% CI 0.000-0.000): calibrated on average, wrong where it matters",
@@ -559,28 +544,31 @@
       "n_series": 600,
       "outcome": "pass",
       "point": 0.0,
+      "point_beyond": false,
       "scope": "pooled",
       "term": "false_crossing"
      },
      {
-      "bound": 0.2622675250357654,
+      "bound": 0.25,
       "hi": 0.08958493846122202,
       "kind": "max",
       "lo": 0.056755616447335885,
       "n_series": 600,
       "outcome": "pass",
       "point": 0.07255008121277748,
+      "point_beyond": false,
       "scope": "pooled",
       "term": "false_alert"
      },
      {
-      "bound": 0.37384341637010676,
+      "bound": 0.25,
       "hi": 0.07498261716837912,
       "kind": "max",
       "lo": 0.04370618135078289,
       "n_series": 100,
       "outcome": "pass",
       "point": 0.058927000879507474,
+      "point_beyond": false,
       "scope": "scenario growth_weekly_cleanup",
       "term": "false_alert"
      },
@@ -592,19 +580,9 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.0,
+      "point_beyond": false,
       "scope": "scenario steady_growth",
       "term": "false_alert"
-     },
-     {
-      "bound": 0.1,
-      "hi": 0.0,
-      "kind": "max",
-      "lo": 0.0,
-      "n_series": 100,
-      "outcome": "pass",
-      "point": 0.0,
-      "scope": "scenario level_shift",
-      "term": "false_crossing"
      },
      {
       "bound": 0.25,
@@ -614,17 +592,19 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.12005551700208189,
+      "point_beyond": false,
       "scope": "scenario level_shift",
       "term": "false_alert"
      },
      {
-      "bound": 0.5559701492537313,
+      "bound": 0.25,
       "hi": 0.13905980066445184,
       "kind": "max",
       "lo": 0.043009103502869586,
       "n_series": 100,
       "outcome": "pass",
       "point": 0.08765652951699464,
+      "point_beyond": false,
       "scope": "scenario noisy_high_variance",
       "term": "false_alert"
      },
@@ -636,28 +616,19 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.0,
+      "point_beyond": false,
       "scope": "scenario flat_noise",
       "term": "false_crossing"
      },
      {
-      "bound": 0.1,
-      "hi": 0.0,
-      "kind": "max",
-      "lo": 0.0,
-      "n_series": 100,
-      "outcome": "pass",
-      "point": 0.0,
-      "scope": "scenario steady_with_bursts",
-      "term": "false_crossing"
-     },
-     {
-      "bound": 0.27580645161290324,
+      "bound": 0.25,
       "hi": 0.13806602410391394,
       "kind": "max",
       "lo": 0.05808496750180547,
       "n_series": 100,
       "outcome": "pass",
       "point": 0.09625212947189098,
+      "point_beyond": false,
       "scope": "scenario steady_with_bursts",
       "term": "false_alert"
      },
@@ -669,6 +640,7 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.9103129131776113,
+      "point_beyond": false,
       "scope": "scenario growth_weekly_cleanup",
       "term": "coverage"
      },
@@ -680,6 +652,7 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.9631786586511366,
+      "point_beyond": false,
       "scope": "scenario steady_growth",
       "term": "coverage"
      },
@@ -691,6 +664,7 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.6750998668442078,
+      "point_beyond": false,
       "scope": "scenario level_shift",
       "term": "coverage"
      },
@@ -702,6 +676,7 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.7071352502662407,
+      "point_beyond": false,
       "scope": "scenario noisy_high_variance",
       "term": "coverage"
      },
@@ -713,6 +688,7 @@
       "n_series": 100,
       "outcome": "pass",
       "point": 0.679814385150812,
+      "point_beyond": false,
       "scope": "scenario steady_with_bursts",
       "term": "coverage"
      },
@@ -724,6 +700,7 @@
       "n_series": 600,
       "outcome": "inconclusive",
       "point": 0.194,
+      "point_beyond": false,
       "scope": "pooled",
       "term": "missed"
      }
@@ -6679,8 +6656,7 @@
    15727716770767,
    180623074144390
   ],
-  "false_alert_rel_margin": 0.05,
-  "git_sha": "e4626c5da6ead8f5f4473e5e34047a8b93f2a594",
+  "git_sha": "fde2b74cc7ecb267f48cd1983a102ea7fdfb3f0e",
   "held_out_seeds": [
    66671486362916,
    83977699204245,
@@ -6790,6 +6766,7 @@
   "min_history_days": 7.0,
   "min_lead_days": 7.0,
   "min_scenario_coverage": 0.5,
+  "min_scenario_series": 10,
   "n_held_out_seeds": 100,
   "near_crossing_days": 30.0,
   "nominal_coverage": 0.8,
