@@ -12,6 +12,7 @@ import pytest
 
 from evals.forecast import run_forecast_eval as cli
 from evals.forecast import synthetic
+from evals.forecast.heldout import history_key
 from evals.forecast.metrics import ReferenceInterval
 from evals.forecast.series import DAY_S, Series
 from evals.forecast.theil_sen import TheilSenReference
@@ -59,7 +60,8 @@ def test_report_has_provenance_seed_lists_is_deterministic_and_real_is_insuffici
     outs = []
     for name in ("a", "b"):
         out = tmp_path / f"{name}.json"
-        argv = ["--synthetic", "--n-seeds", "3", "--real", str(db), "--out", str(out)]
+        argv = ["--synthetic", "--base-seed", "42", "--n-seeds", "3", "--real", str(db)]
+        argv += ["--out", str(out)]
         assert cli.main(argv) == 0
         outs.append(out)
     a, b = (json.loads(o.read_text(encoding="utf-8")) for o in outs)
@@ -82,7 +84,7 @@ def test_report_shows_the_review_columns_and_the_baselines_failing_the_gate(
     tmp_path: Path, fast: None
 ) -> None:
     out = tmp_path / "r.json"
-    assert cli.main(["--synthetic", "--n-seeds", "3", "--out", str(out)]) == 0
+    assert cli.main(["--synthetic", "--base-seed", "5", "--n-seeds", "3", "--out", str(out)]) == 0
     rep = json.loads(out.read_text(encoding="utf-8"))
     m = rep["scenarios"]["level_shift"]["results"]["baseline_delta_7d"]
     assert m["median_ae_days"] is not None and m["coverage"] is None  # no intervals: n/a
@@ -100,15 +102,16 @@ def test_report_shows_the_review_columns_and_the_baselines_failing_the_gate(
     assert "ship = **False**" in md and "3 held-out seeds < 20" in md
 
 
-def test_the_full_report_runs_twenty_held_out_seeds_and_the_honest_reference_gets_a_verdict(
+def test_a_report_over_twenty_held_out_seeds_gives_the_honest_reference_a_real_verdict(
     tmp_path: Path, clean_tree: None
 ) -> None:
     out = tmp_path / "full.json"
-    assert cli.main(["--synthetic", "--seed", "7", "--out", str(out)]) == 0
+    argv = ["--synthetic", "--base-seed", "7", "--n-seeds", "20", "--out", str(out)]
+    assert cli.main(argv) == 0
     rep = json.loads(out.read_text(encoding="utf-8"))
     name = rep["honest_reference"]["name"]
     assert len(rep["provenance"]["held_out_seeds"]) == 20 and rep["provenance"]["base_seed"] == 7
-    assert rep["provenance"]["held_out_seeds"] == list(synthetic.derive_seeds(7))  # --seed is used
+    assert rep["provenance"]["held_out_seeds"] == list(synthetic.derive_seeds(7, 20))
     assert [r["seed"] for r in rep["per_seed"]] == rep["provenance"]["held_out_seeds"]
     assert set(rep["per_seed"][0]["forecasters"]) == {
         name,
@@ -153,8 +156,85 @@ def test_baseline_histories_carry_opaque_keys_not_series_names(
         return real(s, f, **kw)  # type: ignore[arg-type]
 
     monkeypatch.setattr(cli.bt, "backtest", spy)
-    cli.run_backtests(synthetic.all_synthetic()[:2], 0.9)
-    assert {k for _, k in seen} == {"s0", "s1"} and not any(n == k for n, k in seen)
+    cli.run_backtests(synthetic.all_synthetic()[:2], 0.9, base_seed=77)
+    assert {k for _, k in seen} == {history_key(77, n) for n, _ in seen}
+    assert len(seen) == 4 and len({k for _, k in seen}) == 2 and not any(n == k for n, k in seen)
+
+
+def test_the_default_base_seed_is_drawn_with_secrets_and_recorded_review_3_b2(
+    tmp_path: Path, fast: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drawn: list[int] = []
+
+    def fake_randbits(k: int) -> int:
+        drawn.append(k)
+        return 123456789 + len(drawn)
+
+    monkeypatch.setattr(cli.secrets, "randbits", fake_randbits)
+    reps = []
+    for name in ("a", "b"):
+        out = tmp_path / f"{name}.json"
+        assert cli.main(["--synthetic", "--n-seeds", "3", "--out", str(out)]) == 0
+        reps.append(json.loads(out.read_text(encoding="utf-8")))
+    assert drawn == [63, 63]  # secrets.randbits(63), once per run
+    assert [r["provenance"]["base_seed"] for r in reps] == [123456790, 123456791]
+    assert reps[0]["provenance"]["held_out_seeds"] != reps[1]["provenance"]["held_out_seeds"]
+    assert all(r["provenance"]["base_seed_source"] == "secrets.randbits(63)" for r in reps)
+    md = (tmp_path / "a.md").read_text(encoding="utf-8")
+    assert "base seed 123456790" in md
+    pinned = tmp_path / "p.json"  # an explicit seed is used as given and never draws
+    assert (
+        cli.main(["--synthetic", "--base-seed", "9", "--n-seeds", "3", "--out", str(pinned)]) == 0
+    )
+    rep = json.loads(pinned.read_text(encoding="utf-8"))
+    assert rep["provenance"]["base_seed"] == 9 and drawn == [63, 63]
+    assert rep["provenance"]["base_seed_source"] == "--base-seed (pinned)"
+    legacy = tmp_path / "l.json"  # --seed stays as an alias
+    assert cli.main(["--synthetic", "--seed", "9", "--n-seeds", "3", "--out", str(legacy)]) == 0
+    assert json.loads(legacy.read_text(encoding="utf-8"))["provenance"]["base_seed"] == 9
+
+
+def test_the_default_held_out_seed_count_is_one_hundred(
+    tmp_path: Path, fast: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[int] = []
+    real = cli.ev.evaluate_candidate
+
+    def spy(cand: object, base_seed: int, **kw: int) -> object:
+        asked.append(kw["n_seeds"])
+        return real(cand, base_seed, **{**kw, "n_seeds": 3})  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli.ev, "evaluate_candidate", spy)
+    assert cli.main(["--synthetic", "--base-seed", "1", "--out", str(tmp_path / "r.json")]) == 0
+    assert asked == [100] == [synthetic.N_HELD_OUT]
+
+
+def test_the_report_says_inconclusive_run_more_seeds_and_lists_the_rate_cis() -> None:
+    gate = {
+        "ship": False,
+        "status": "inconclusive",
+        "reasons": [],
+        "inconclusive": ["inconclusive: false-alert rate 0.217 (95% CI 0.17-0.26): run more seeds"],
+        "details": {
+            "rate_terms": [
+                {
+                    "scope": "scenario level_shift",
+                    "term": "false_alert",
+                    "point": 0.217,
+                    "lo": 0.17,
+                    "hi": 0.26,
+                    "n_series": 100,
+                    "bound": 0.25,
+                    "kind": "max",
+                    "outcome": "inconclusive",
+                }
+            ]
+        },
+    }
+    text = "\n".join(cli._gate_lines("cand", gate))
+    assert "INCONCLUSIVE: run more seeds" in text and "ship = **False**" in text
+    assert "scenario level_shift false alert: 0.217 [0.170, 0.260] over 100 series" in text
+    assert "must be <= 0.250: **inconclusive**" in text
 
 
 def test_git_state_fails_closed_outside_a_repository(

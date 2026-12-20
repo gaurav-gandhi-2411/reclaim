@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 # CLI: runs the baselines and the honest Theil-Sen reference through the rolling-origin backtest on
-# held-out synthetic seeds (derived from --seed) and, optionally, one real growth.sqlite3, then
-# writes <out>.json and <out>.md (provenance included).
+# held-out synthetic seeds (derived from the base seed) and, optionally, one real growth.sqlite3,
+# then writes <out>.json and <out>.md (provenance included).
 #   python evals/forecast/run_forecast_eval.py --synthetic [--real PATH] --out OUT.json
 # No default for --real: the real profile is never read unless a path is named. The report is
 # refused unless the code SHA is known and the tree clean (--allow-dirty stamps it "dirty").
-# --seed is the BASE seed: the 20 held-out seeds are derived from it and listed in the report. A
-# report is a record of one run; a candidate must be gated at a base seed it has never seen.
+# The BASE seed is drawn with secrets.randbits(63) and recorded in the report (review 3 B2):
+# the 100 held-out seeds are derived from it, so a run cannot be anticipated by guessing small
+# seeds. --base-seed N pins it for reproduction (the committed report does). A report is a record
+# of one run; a candidate must be gated at a base seed it has never seen. This removes the
+# guessable part of the seed only: code in the gate's own process can still read it (gate.py).
 import argparse
 import hashlib
 import json
+import secrets
 import statistics
 import subprocess
 import sys
@@ -21,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))  # so `python evals/forecast/run_forecast_eval.py` finds the package
 
 from evals.forecast import backtest as bt  # noqa: E402
+from evals.forecast import cluster_bootstrap as cb  # noqa: E402
 from evals.forecast import evaluate as ev  # noqa: E402
 from evals.forecast import gate as gt  # noqa: E402
 from evals.forecast import heldout, synthetic  # noqa: E402
@@ -29,7 +34,7 @@ from evals.forecast.backtest import OriginResult  # noqa: E402
 from evals.forecast.forecaster import LastWeekDelta, LinearTrend7d  # noqa: E402
 from evals.forecast.series import (  # noqa: E402
     DAY_S,
-    MAX_GAP_S,
+    MAX_CONTINUITY_GAP_S,
     THRESHOLD_FRAC,
     Series,
     load_real_series,
@@ -64,10 +69,10 @@ def _sha256(path: Path) -> str:
 
 
 def longest_continuous_days(s: Series) -> float:
-    """Longest stretch whose consecutive samples are <= MAX_GAP_S apart, in days."""
+    """Longest stretch whose consecutive samples are <= MAX_CONTINUITY_GAP_S apart, in days."""
     best = start = 0.0
     for i in range(len(s)):
-        if i and s.t[i] - s.t[i - 1] > MAX_GAP_S:
+        if i and s.t[i] - s.t[i - 1] > MAX_CONTINUITY_GAP_S:
             start = s.t[i]
         elif i == 0:
             start = s.t[0]
@@ -75,9 +80,10 @@ def longest_continuous_days(s: Series) -> float:
     return best / DAY_S
 
 
-def run_backtests(series: list[Series], frac: float) -> Results:
-    """Both baselines over `series`; each history gets an opaque key (s0, s1, ...), not the name."""
-    return heldout.run_forecasters([LinearTrend7d(frac), LastWeekDelta(frac)], series, frac)
+def run_backtests(series: list[Series], frac: float, base_seed: int = 0) -> Results:
+    """Both baselines over `series`; each history gets the opaque hash key of (base seed, name)."""
+    bases = [LinearTrend7d(frac), LastWeekDelta(frac)]
+    return heldout.run_forecasters(bases, series, frac, base_seed)
 
 
 def summaries(results: Results, candidate: str | None = None) -> dict[str, dict[str, object]]:
@@ -97,16 +103,30 @@ def summaries(results: Results, candidate: str | None = None) -> dict[str, dict[
     return out
 
 
-def gate_verdicts(results: Results, reference: mx.ReferenceInterval | None) -> dict[str, object]:
+def verdict_dict(v: gt.Verdict) -> dict[str, object]:
+    """A verdict as the report stores it: the status (ship / fail / inconclusive), the failed
+    terms, the inconclusive ones (rates whose CI straddles a cap) and the numbers."""
+    return {
+        "ship": v.ship,
+        "status": v.status,
+        "reasons": v.reasons,
+        "inconclusive": v.inconclusive,
+        "details": v.details,
+    }
+
+
+def gate_verdicts(
+    results: Results, reference: mx.ReferenceInterval | None, base_seed: int = 0
+) -> dict[str, object]:
     """Each baseline run through the gate as if it were the candidate, against the other(s)."""
     out: dict[str, object] = {}
     for name in results:
-        v = gt.ship_gate(name, [b for b in results if b != name], results, reference)
-        out[name] = {"ship": v.ship, "reasons": v.reasons, "details": v.details}
+        others = [b for b in results if b != name]
+        out[name] = verdict_dict(gt.ship_gate(name, others, results, reference, rng_seed=base_seed))
     return out
 
 
-def real_section(path: Path, frac: float) -> dict[str, object]:
+def real_section(path: Path, frac: float, base_seed: int = 0) -> dict[str, object]:
     s = load_real_series(path)
     cont = longest_continuous_days(s)
     crossing = bt.first_crossing(s, s.t[0], frac) if len(s) else None
@@ -117,7 +137,7 @@ def real_section(path: Path, frac: float) -> dict[str, object]:
         )
     if crossing is None:
         reasons.append("no observed crossing (every origin is right-censored; MAE not computable)")
-    res = run_backtests([s], frac) if len(s) else {}
+    res = run_backtests([s], frac, base_seed) if len(s) else {}
     return {
         "source": path.name,
         "sha256": _sha256(path),
@@ -156,8 +176,11 @@ def _row(series: str, base: str, m: dict[str, object]) -> str:
 
 def _gate_lines(name: str, g: dict[str, object]) -> list[str]:
     d: dict[str, object] = g["details"]  # type: ignore[assignment]
-    lines = [f"- `{name}`: ship = **{g['ship']}**"]
+    status = str(g.get("status", "fail"))
+    words = {"ship": "ship", "fail": "refused", "inconclusive": "INCONCLUSIVE: run more seeds"}
+    lines = [f"- `{name}`: ship = **{g['ship']}** ({words.get(status, status)})"]
     lines += [f"  - refused: {r}" for r in g["reasons"]]  # type: ignore[attr-defined]
+    lines += [f"  - {r}" for r in g.get("inconclusive", [])]  # type: ignore[attr-defined]
     keys = (
         ("candidate_mae_common", "MAE on common support"),
         ("coverage_pooled", "pooled coverage"),
@@ -179,6 +202,16 @@ def _gate_lines(name: str, g: dict[str, object]) -> list[str]:
         lines.append(
             "  - coverage by scenario: " + ", ".join(f"{k} {_fmt(v, 2)}" for k, v in cov.items())  # type: ignore[attr-defined]
         )
+    terms: list[dict[str, object]] = d.get("rate_terms", [])  # type: ignore[assignment]
+    if terms:
+        lines.append("  - bootstrapped rates (95% series-cluster CI; cap/floor; outcome):")
+        for t in terms:
+            op = "<=" if t["kind"] == "max" else ">="
+            lines.append(
+                f"    - {t['scope']} {str(t['term']).replace('_', ' ')}: {_fmt(t['point'], 3)} "
+                f"[{_fmt(t['lo'], 3)}, {_fmt(t['hi'], 3)}] over {t['n_series']} series, must be "
+                f"{op} {_fmt(t['bound'], 3)}: **{t['outcome']}**"
+            )
     return lines
 
 
@@ -209,7 +242,17 @@ def markdown(rep: dict[str, object]) -> str:
         "**Abstain near crossing** is measured only on origins whose crossing is within "
         f"{prov['near_crossing_days']:g} d. Point forecasts are clipped at the horizon before "
         "scoring. Origins stop at the first crossing. The Winkler score uses alpha "
-        f"{prov['winkler_alpha']:.1f}.",
+        f"{prov['winkler_alpha']:.1f}. A beyond-horizon estimate is excluded from coverage but is "
+        "still an alert and still in MAE (an estimate with point <= 14 d and an upper bound past "
+        "the horizon is both). **Verdict outcomes**: each bootstrapped rate (false-crossing, "
+        "false-alert, missed-alert, per-scenario coverage floor) is judged on a "
+        f"{prov['bootstrap_ci_level']:.0%} series-cluster bootstrap CI "
+        f"({prov['bootstrap_resamples']} "
+        "resamples, RNG seeded from the base seed): FAIL when the whole CI is beyond its cap, PASS "
+        "when wholly inside, INCONCLUSIVE when it straddles (run more seeds); only an all-PASS "
+        "verdict ships. The false-alert cap is "
+        f"max({prov['max_false_alert_rate']}, best baseline in that scope + "
+        f"{prov['false_alert_rel_margin']}).",
         "",
         "## Scenarios (pooled over the held-out seeds)",
         "",
@@ -277,7 +320,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--synthetic", action="store_true", required=True)
     ap.add_argument("--real", type=Path, help="path to a growth.sqlite3 (opened read-only)")
     ap.add_argument("--out", type=Path, required=True, help="report .json path (.md alongside)")
-    ap.add_argument("--seed", type=int, default=synthetic.SEED, help="base seed (see header)")
+    ap.add_argument(
+        "--base-seed",
+        "--seed",
+        dest="base_seed",
+        type=int,
+        default=None,
+        help="pin the base seed (reproduction); default secrets.randbits(63), recorded",
+    )
     ap.add_argument(
         "--n-seeds",
         type=int,
@@ -293,16 +343,19 @@ def main(argv: list[str] | None = None) -> int:
     if dirty and not args.allow_dirty:
         sys.stderr.write("refusing to write a report: tree is dirty (--allow-dirty to stamp)\n")
         return 2
+    explicit = args.base_seed is not None
+    base_seed: int = args.base_seed if explicit else secrets.randbits(63)  # recorded below
     frac = THRESHOLD_FRAC
     bases = [LinearTrend7d(frac), LastWeekDelta(frac)]
     ref = heldout.calibrate_reference(bases, frac=frac)
     honest = ev.calibrate_theil_sen(frac=frac)
     run = ev.evaluate_candidate(
-        honest, args.seed, baselines=bases, n_seeds=args.n_seeds, reference=ref, frac=frac
+        honest, base_seed, baselines=bases, n_seeds=args.n_seeds, reference=ref, frac=frac
     )
     base_results = {b.name: run.results[b.name] for b in bases} if run.results else {}
     if not base_results:  # the honest reference was refused before any backtest ran
-        base_results = heldout.run_forecasters(bases, heldout.seed_series(run.seeds), frac)
+        series = heldout.seed_series(run.seeds, base_seed)
+        base_results = heldout.run_forecasters(bases, series, frac, base_seed)
     results = {**base_results, **({honest.name: run.results[honest.name]} if run.results else {})}
     summ = summaries(results, honest.name)
     scenarios = {
@@ -312,16 +365,13 @@ def main(argv: list[str] | None = None) -> int:
         }
         for sc in (s.name for s in synthetic.SPECS)
     }
-    gate = gate_verdicts(base_results, ref)
-    gate[honest.name] = {
-        "ship": run.verdict.ship,
-        "reasons": run.verdict.reasons,
-        "details": run.verdict.details,
-    }
+    gate = gate_verdicts(base_results, ref, base_seed)
+    gate[honest.name] = verdict_dict(run.verdict)
     rep: dict[str, object] = {
         "provenance": {
             "git_sha": f"{sha} (dirty)" if dirty else sha,
-            "base_seed": args.seed,
+            "base_seed": base_seed,
+            "base_seed_source": "--base-seed (pinned)" if explicit else "secrets.randbits(63)",
             "n_held_out_seeds": len(run.seeds),
             "held_out_seeds": list(run.seeds),
             "calibration_seeds": list(synthetic.CALIBRATION_SEEDS),
@@ -334,6 +384,13 @@ def main(argv: list[str] | None = None) -> int:
             "near_crossing_days": mx.NEAR_CROSSING_DAYS,
             "nominal_coverage": mx.NOMINAL_COVERAGE,
             "winkler_alpha": mx.WINKLER_ALPHA,
+            "bootstrap_resamples": cb.N_BOOT,
+            "bootstrap_ci_level": cb.CI_LEVEL,
+            "max_false_crossing_rate": gt.MAX_FALSE_CROSSING_RATE,
+            "max_false_alert_rate": gt.MAX_FALSE_ALERT_RATE,
+            "false_alert_rel_margin": gt.FALSE_ALERT_REL_MARGIN,
+            "max_missed_frac": gt.MAX_MISSED_FRAC,
+            "min_scenario_coverage": gt.MIN_SCENARIO_COVERAGE,
         },
         "reference_interval": asdict(ref) if ref else None,
         "honest_reference": {
@@ -348,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         "gate": gate,
     }
     if args.real:
-        rep["real"] = real_section(args.real, frac)
+        rep["real"] = real_section(args.real, frac, base_seed)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     args.out.with_suffix(".md").write_text(markdown(rep), encoding="utf-8")
