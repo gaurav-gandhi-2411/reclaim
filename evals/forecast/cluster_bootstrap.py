@@ -17,6 +17,13 @@ from __future__ import annotations
 # INCONCLUSIVE never ships (gate.py). The resampling RNG is a deterministic function of the
 # base seed, so a verdict is reproducible.
 #
+# Review 4 M1 (two changes). (1) A resample with a zero denominator for a rate (no alerts, say)
+# is SKIPPED for that rate; it used to count as rate 0, which dragged the lower end of a
+# concentrated failure's CI to 0 (the false alerts sit in a few series, so many resamples miss
+# them all) and made it look borderline. (2) When the CI straddles the cap but the POINT is
+# already beyond it, the term stays INCONCLUSIVE (never ships) and is labelled "point over cap"
+# (point_beyond), so a concentrated failure is not read like a borderline pass.
+#
 # The same disease, found in the first stability run at 100 seeds: the 20% missed-alert ceiling
 # (review 3 L3), first written as a point comparison, shipped the honest reference on 2 of 9 base
 # seeds (missed 18.0% and 20.0% of 500 crossings) and refused it on the other 7 (21.2%-23.2%): a
@@ -121,9 +128,9 @@ def bootstrap_rates(
     level: float = CI_LEVEL,
 ) -> dict[str, RateCI]:
     """Percentile CIs of the four pooled rates over `clusters`, resampling whole series with
-    replacement. A resample with no alerts (or no no-crossing origins) has a false rate of 0 (a
-    resample with nothing to be wrong about is not wrong); a resample with no countable interval
-    has no coverage and is skipped. Draws `n_boot` x len(clusters) numbers from `rng`."""
+    replacement. A resample whose denominator for a rate is zero (no alerts, no no-crossing
+    origins, no countable interval, no crossing) has no such rate and is SKIPPED for that rate,
+    never counted as 0 (review 4 M1). Draws `n_boot` x len(clusters) numbers from `rng`."""
     n = len(clusters)
     point = point_rates(clusters)
     if n == 0:
@@ -146,8 +153,14 @@ def bootstrap_rates(
     for _ in range(n_boot):
         idx = rng.choices(idx_range, k=n)
         s = {name: sum(map(col.__getitem__, idx)) for name, col in cols.items()}
-        draws[FALSE_CROSSING].append(_ratio(s["false_crossing"], s["no_crossing_origins"], 0.0))  # type: ignore[arg-type]
-        draws[FALSE_ALERT].append(_ratio(s["false_alert"], s["alerts"], 0.0))  # type: ignore[arg-type]
+        # A resample with nothing to be wrong about (no alerts / no no-crossing origins) has no
+        # rate: it is SKIPPED, not counted as 0 (review 4 M1). Counting it as 0 let resamples that
+        # happened to miss the few series carrying every false alert pull the lower end to 0 and
+        # turn a concentrated failure into a borderline "inconclusive".
+        if s["no_crossing_origins"]:
+            draws[FALSE_CROSSING].append(s["false_crossing"] / s["no_crossing_origins"])
+        if s["alerts"]:
+            draws[FALSE_ALERT].append(s["false_alert"] / s["alerts"])
         if s["countable"]:
             draws[COVERAGE].append(s["hits"] / s["countable"])
         if s["crossings"]:
@@ -184,3 +197,13 @@ def judge_at_least(ci: RateCI, floor: float) -> Outcome:
     if ci.hi < floor - TOL:
         return Outcome.FAIL
     return Outcome.PASS if ci.lo >= floor - TOL else Outcome.INCONCLUSIVE
+
+
+def point_beyond(ci: RateCI, bound: float, kind: str) -> bool:
+    """True when the POINT estimate itself is beyond `bound` ("max": above the cap, "min": below
+    the floor). Used only to label an INCONCLUSIVE term (review 4 M1): a CI that straddles the
+    cap with the point already over it is a concentrated failure, not a borderline pass. It never
+    changes the outcome: an inconclusive term does not ship either way."""
+    if ci.point is None or math.isnan(ci.point):
+        return False
+    return ci.point > bound + TOL if kind == "max" else ci.point < bound - TOL

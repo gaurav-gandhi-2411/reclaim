@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 # Held-out seed machinery: naming, opaque keys, calibration seeds, disjointness.
+from itertools import pairwise
+
 from evals.forecast import synthetic
 from evals.forecast.forecaster import Estimate, LastWeekDelta, LinearTrend7d, Unclear
 from evals.forecast.heldout import (
@@ -80,8 +82,17 @@ def test_the_key_and_the_visiting_order_do_not_predict_the_scenario_review_3_b3(
     features["last hex digit"] = [(k[-1], sc) for sc, k, _ in run]
     ranked = {k: r for r, (_, k, _) in enumerate(sorted(run, key=lambda x: x[1]))}
     features["key rank % 6"] = [(ranked[k] % 6, sc) for sc, k, _ in run]
+    # Review 4 L3 (mutant V24: shuffle, then re-group by scenario). Residue features (i % m)
+    # cannot see a grouped order: where in the run a series sits must not predict its scenario
+    # either. A contiguous block of the visiting order is a feature too (blocks of >= 100 series,
+    # so a fitted lookup stays near chance when the order is a real shuffle), as is "same scenario
+    # as the previous series" (chance 1/6, a grouped order ~1).
+    for width in (100, 200, 300):
+        features[f"position // {width}"] = [(i // width, sc) for sc, _, i in run]
     for name, rows in features.items():
         assert _best_map_accuracy(rows) < 0.30, name  # chance is 0.167; fitted lookups ~0.2
+    same_as_previous = sum(a == b for (a, _, _), (b, _, _) in pairwise(run))
+    assert same_as_previous / (len(run) - 1) < 0.25, same_as_previous  # shuffled: ~1/6 = 0.167
     # the order is a shuffle, not seed-major SPECS order
     ordered = [sc for sc, _, _ in run]
     assert ordered != [sp.name for sp in synthetic.SPECS] * 100
