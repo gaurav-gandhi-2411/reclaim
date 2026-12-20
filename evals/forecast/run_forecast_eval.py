@@ -207,10 +207,13 @@ def _gate_lines(name: str, g: dict[str, object]) -> list[str]:
         lines.append("  - bootstrapped rates (95% series-cluster CI; cap/floor; outcome):")
         for t in terms:
             op = "<=" if t["kind"] == "max" else ">="
+            outcome = str(t["outcome"])
+            if outcome == "inconclusive" and t.get("point_beyond"):
+                outcome += ", point over cap" if t["kind"] == "max" else ", point under floor"
             lines.append(
                 f"    - {t['scope']} {str(t['term']).replace('_', ' ')}: {_fmt(t['point'], 3)} "
                 f"[{_fmt(t['lo'], 3)}, {_fmt(t['hi'], 3)}] over {t['n_series']} series, must be "
-                f"{op} {_fmt(t['bound'], 3)}: **{t['outcome']}**"
+                f"{op} {_fmt(t['bound'], 3)}: **{outcome}**"
             )
     return lines
 
@@ -250,9 +253,11 @@ def markdown(rep: dict[str, object]) -> str:
         f"({prov['bootstrap_resamples']} "
         "resamples, RNG seeded from the base seed): FAIL when the whole CI is beyond its cap, PASS "
         "when wholly inside, INCONCLUSIVE when it straddles (run more seeds); only an all-PASS "
-        "verdict ships. The false-alert cap is "
-        f"max({prov['max_false_alert_rate']}, best baseline in that scope + "
-        f"{prov['false_alert_rel_margin']}).",
+        "verdict ships; an inconclusive term whose point estimate is already beyond its bound is "
+        "labelled `point over cap` (`point under floor`). The false-alert cap is the absolute "
+        f"{prov['max_false_alert_rate']} (no baseline-relative cap), pooled and per scenario; "
+        "per-scenario terms apply only where at least "
+        f"{prov['min_scenario_series']} distinct series stand behind the denominator.",
         "",
         "## Scenarios (pooled over the held-out seeds)",
         "",
@@ -388,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
             "bootstrap_ci_level": cb.CI_LEVEL,
             "max_false_crossing_rate": gt.MAX_FALSE_CROSSING_RATE,
             "max_false_alert_rate": gt.MAX_FALSE_ALERT_RATE,
-            "false_alert_rel_margin": gt.FALSE_ALERT_REL_MARGIN,
+            "min_scenario_series": gt.MIN_SCENARIO_SERIES,
             "max_missed_frac": gt.MAX_MISSED_FRAC,
             "min_scenario_coverage": gt.MIN_SCENARIO_COVERAGE,
         },

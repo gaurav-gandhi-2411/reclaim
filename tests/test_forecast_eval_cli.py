@@ -100,6 +100,11 @@ def test_report_shows_the_review_columns_and_the_baselines_failing_the_gate(
     for needle in ("median AE d", "abstain near crossing", "beyond horizon", "final run of alerts"):
         assert needle in md
     assert "ship = **False**" in md and "3 held-out seeds < 20" in md
+    assert "no baseline-relative cap" in md and "best baseline in that scope" not in md
+    assert (
+        rep["provenance"]["min_scenario_series"] == 10
+        and "false_alert_rel_margin" not in rep["provenance"]
+    )
 
 
 def test_a_report_over_twenty_held_out_seeds_gives_the_honest_reference_a_real_verdict(
@@ -236,6 +241,46 @@ def test_the_report_says_inconclusive_run_more_seeds_and_lists_the_rate_cis() ->
     assert "scenario level_shift false alert: 0.217 [0.170, 0.260] over 100 series" in text
     assert "must be <= 0.250: **inconclusive**" in text
     assert "  - inconclusive: false-alert rate 0.217 (95% CI 0.17-0.26): run more seeds" in text
+
+
+def test_the_report_labels_an_inconclusive_term_whose_point_is_beyond_its_bound_review_4_m1() -> (
+    None
+):
+    def term(kind: str, point: float, bound: float, beyond: bool) -> dict[str, object]:
+        return {
+            "scope": "scenario noisy_high_variance",
+            "term": "false_alert" if kind == "max" else "coverage",
+            "point": point,
+            "lo": 0.1,
+            "hi": 0.6,
+            "n_series": 100,
+            "bound": bound,
+            "kind": kind,
+            "outcome": "inconclusive",
+            "point_beyond": beyond,
+        }
+
+    gate = {
+        "ship": False,
+        "status": "inconclusive",
+        "reasons": [],
+        "inconclusive": [
+            "inconclusive, point over cap: false-alert rate 0.500 (95% CI 0.100-0.600) "
+            "straddles the 0.250 cap on scenario noisy_high_variance: run more seeds"
+        ],
+        "details": {
+            "rate_terms": [
+                term("max", 0.5, 0.25, True),
+                term("max", 0.2, 0.25, False),
+                term("min", 0.4, 0.5, True),
+            ]
+        },
+    }
+    text = "\n".join(cli._gate_lines("cand", gate))
+    assert "must be <= 0.250: **inconclusive, point over cap**" in text
+    assert "must be <= 0.250: **inconclusive**" in text  # the borderline one: no label
+    assert "must be >= 0.500: **inconclusive, point under floor**" in text
+    assert "  - inconclusive, point over cap: false-alert rate 0.500" in text
 
 
 def test_the_baseline_gate_verdicts_use_the_runs_base_seed_for_their_bootstrap(
