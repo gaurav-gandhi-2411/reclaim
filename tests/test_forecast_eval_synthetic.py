@@ -76,6 +76,8 @@ def test_seed_roles_held_out_sets_are_distinct_and_never_the_calibration_set() -
     assert len(CALIBRATION_SEEDS) == N_CALIBRATION and len(set(CALIBRATION_SEEDS)) == N_CALIBRATION
     assert not set(SEEDS) & set(CALIBRATION_SEEDS)
     assert not set(SEEDS) & set(derive_seeds(43))  # another base seed: another held-out set
+    # base seed 0 is the one that derives the calibration set: its held-out seeds must still differ
+    assert not set(derive_seeds(0)) & set(CALIBRATION_SEEDS)
     assert 42 not in SEEDS and derive_seeds(42) == SEEDS  # base seed is never itself a seed
 
 
