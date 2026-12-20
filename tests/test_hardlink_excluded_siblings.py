@@ -219,6 +219,48 @@ def test_apply_batch_without_a_validator_cannot_obtain_patterns_and_fails_closed
     assert reason == "hardlink_shared_active_install"
 
 
+def test_apply_batch_without_a_validator_fails_closed_for_a_plain_non_environment_sibling(
+    tmp_path: Path,
+) -> None:
+    """The sibling is NOT in any Python environment, so only the fail-closed `None` patterns path
+    can produce this skip (an empty pattern tuple would let it through)."""
+    cache_file = tmp_path / "cache" / "blob.bin"
+    cache_file.parent.mkdir()
+    cache_file.write_bytes(b"shared-blob-content")
+    plain = tmp_path / "plain" / "blob.bin"
+    plain.parent.mkdir()
+    os.link(cache_file, plain)
+
+    reason = executor_module._preflight_skip_reason(
+        _candidate(cache_file, is_dir=False, retention_days=None),
+        item_method="direct_delete",
+        scan_index=None,
+        allowed_roots=None,
+        safety=None,
+    )
+
+    assert reason == "hardlink_shared_active_install"
+
+
+def test_candidate_inside_an_excluded_path_blocks_without_resolving_any_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The candidate's OWN name is matched against the exclusions too: its only sibling is plain
+    and not an environment, so nothing but the candidate's own excluded name can block it."""
+    candidate_path = tmp_path / _EXCLUDED / "x.bin"
+    candidate_path.parent.mkdir()
+    candidate_path.write_bytes(b"shared-blob-content")
+    plain = tmp_path / "plain" / "x.bin"
+    plain.parent.mkdir()
+    os.link(candidate_path, plain)
+    resolved = _recording_environment_root(monkeypatch)
+
+    result = check_hardlink_shared_active_install(candidate_path, exclusion_patterns=_PATTERNS)
+
+    assert result.shares_with_excluded_path is True
+    assert resolved == []
+
+
 def test_directory_reverify_refuses_a_file_shared_with_an_excluded_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
