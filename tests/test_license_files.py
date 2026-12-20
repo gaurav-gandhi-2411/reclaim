@@ -34,6 +34,26 @@ def test_notice_keeps_the_data_deletion_warning_and_points_at_the_license() -> N
     assert "YOU ARE RESPONSIBLE FOR MAINTAINING YOUR OWN BACKUPS" in text
     assert "Apache License, Version 2.0" in text
     assert "MIT License" not in text
+    # Every numbered item of the warning, not just one: a verifier deleted item 2 (liability)
+    # and only the full-text pin below caught it.
+    for item in (
+        "1. THE AUTHOR PROVIDES NO WARRANTY",
+        "2. THE AUTHOR IS NOT LIABLE FOR ANY DATA LOSS",
+        "3. YOU ARE RESPONSIBLE FOR MAINTAINING YOUR OWN BACKUPS",
+        "4. This software defaults to a safe mode",
+        "sections 7 and 8 of the Apache License, Version 2.0",
+    ):
+        assert item in text
+
+
+# The notice is a legal text: any edit must be deliberate, so it is pinned in full (LF endings).
+# Changing NOTICE means updating this hash in the same commit, with the reason in its message.
+_NOTICE_SHA256 = "635e11e4e40667762e0ab82063da55cc6f4a0028261a48a63c0c0caaf8e9a22b"
+
+
+def test_notice_text_is_pinned_in_full() -> None:
+    text = _lf_text(ROOT / "NOTICE")
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == _NOTICE_SHA256
 
 
 def test_package_metadata_declares_apache_2_0_and_both_files() -> None:
