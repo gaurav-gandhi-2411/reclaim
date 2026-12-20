@@ -344,6 +344,21 @@ def test_median_lead_on_warned_crossings_must_be_at_least_seven_days(err: float,
     assert v.details["median_lead_days"] == 14.0 - err
 
 
+def test_the_lead_gate_is_a_median_not_a_mean() -> None:
+    # Three crossings warned about 2 d, 2 d and 20 d ahead: the mean (8) clears 7, the median (2)
+    # does not. Baselines are 1.5 d worse everywhere (lead 0.5 d: all missed), so only the lead
+    # term can refuse the candidate.
+    errs = {"s1": 12.0, "s2": 12.0, "s3": -6.0}
+    r: Results = {"cand": {}, "a": {}, "b": {}}
+    for s, e in errs.items():
+        r["cand"][s] = coherent(60, err=e, half=abs(e) + 1.0, hits=60 if e < 0 else 48, series=s)
+        r["a"][s] = r["b"][s] = base(13.5, 60, s)
+    v = gate(r)
+    assert v.details["median_lead_days"] == 2.0
+    assert not v.ship and has(v, "median lead 2.00 d on warned crossings < 7 d")
+    assert not has(v, "crossings missed")  # 2 missed <= the baselines' 3
+
+
 def test_false_crossing_rate_is_capped_at_ten_percent_pooled_and_per_scenario() -> None:
     def flat_with(answer: Estimate, k: int) -> Verdict:
         r = good()
