@@ -2145,6 +2145,7 @@ def _run_recover(args: argparse.Namespace) -> int:
         manifest_path=args.manifest,
         vault_dir=args.vault_dir,
         compare=do_compare,
+        stat_missing=True,
         compare_only=None if args.compare_all else requested,
         progress=progress,
     )

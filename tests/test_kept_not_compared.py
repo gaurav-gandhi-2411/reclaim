@@ -180,6 +180,26 @@ def test_cli_recover_listing_and_dry_run_read_no_content_and_say_not_compared(
     assert "comparing kept copy" not in err
 
 
+def test_cli_plain_recover_still_reports_a_gone_original_as_missing_without_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    top, _vault = _keep(tmp_path, monkeypatch)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("plain recover read file content")
+
+    monkeypatch.setattr(fsverify, "copy_is_redundant", boom)
+    monkeypatch.setattr(recovery_module, "copy_is_redundant", boom)
+    monkeypatch.setattr(fsverify, "_sha256_of", boom)
+    present = _recover_lines(tmp_path, capsys)
+    assert len(present) == 1 and "KEPT_VAULT_COPY [not_compared]" in present[0]
+
+    shutil.rmtree(_x(top))
+    gone = _recover_lines(tmp_path, capsys)
+    assert len(gone) == 1 and "KEPT_VAULT_COPY [missing]" in gone[0]
+    assert "the original is GONE, so this vault copy is the ONLY copy" in gone[0]
+
+
 def test_cli_recover_compare_one_reports_matches_then_differs_with_progress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

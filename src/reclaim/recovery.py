@@ -95,6 +95,7 @@ def kept_vault_copies(
     compare: bool = True,
     only: Collection[Path] | None = None,
     progress: Callable[[str], None] | None = None,
+    stat_missing: bool = False,
 ) -> tuple[KeptVaultCopy, ...]:
     """Every `apply` `needs_review` line that records a `failure_reason` (so not the ones
     `reclaim recover` itself writes) whose vault copy is still definitely on disk.
@@ -106,7 +107,8 @@ def kept_vault_copies(
 
     `only` (with `compare=True`) restricts the comparison to the kept copies whose vault path is
     listed; every other copy is reported "not_compared". `progress` gets one line before and one
-    after each comparison, so a long one is not silent."""
+    after each comparison, so a long one is not silent. `stat_missing` (the `recover` listing)
+    reports "missing" for a copy not compared whose original is gone, from one existence stat."""
     rows: list[tuple[QuarantineManifestEntry, Path, str]] = []
     for entry in read_manifest_entries(manifest_path):
         extra = entry.model_extra or {}
@@ -127,6 +129,12 @@ def kept_vault_copies(
     kept: list[KeptVaultCopy] = []
     for (entry, vault, reason), do_compare in zip(rows, to_compare, strict=True):
         state: KeptOriginalState = "not_compared"
+        if (
+            not do_compare
+            and stat_missing
+            and entry_state(to_extended(entry.original_path)) == "absent"
+        ):
+            state = "missing"  # one stat, no content read: the vault copy may be the only copy
         if do_compare:
             done += 1
             if progress is not None:
@@ -279,6 +287,7 @@ def compute_reconciliation(
     compare: bool = True,
     compare_only: Collection[Path] | None = None,
     progress: Callable[[str], None] | None = None,
+    stat_missing: bool = False,
 ) -> ReconciliationReport:
     """Read-only preview: classifies every orphaned intent against real on-disk state, but
     writes nothing. Safe to call from the dashboard on every page load — pure `os.stat` reads,
@@ -313,7 +322,11 @@ def compute_reconciliation(
         already_resolved=already_resolved,
         reconciled=tuple(reconciled),
         kept_copies=kept_vault_copies(
-            resolved_manifest_path, compare=compare, only=compare_only, progress=progress
+            resolved_manifest_path,
+            compare=compare,
+            only=compare_only,
+            progress=progress,
+            stat_missing=stat_missing,
         ),
     )
 
@@ -326,6 +339,7 @@ def reconcile_manifest(
     compare: bool = True,
     compare_only: Collection[Path] | None = None,
     progress: Callable[[str], None] | None = None,
+    stat_missing: bool = False,
 ) -> ReconciliationReport:
     """Same classification as `compute_reconciliation`, but appends a resolving manifest entry
     (fsynced, one per orphaned intent) for every item it reconciles — `phase="done"` for a
@@ -343,6 +357,7 @@ def reconcile_manifest(
         compare=compare,
         compare_only=compare_only,
         progress=progress,
+        stat_missing=stat_missing,
     )
 
     for item in preview.reconciled:
