@@ -409,3 +409,73 @@ def test_not_compared_hint_is_true_after_a_compare_of_another_copy(
     err = capsys.readouterr().err
     assert "1 kept vault copy(ies) not compared (their contents were not read" in err
     assert "none is shown" not in err
+
+
+# --- review 2: pin the stat-error case and the --compare path normalisation ----------------------
+
+
+def test_plain_recover_maps_an_unreadable_original_to_not_compared_never_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only a definite "absent" may read as `missing`: a stat error ("unknown") says nothing
+    about whether the original is gone, so it gets the cautious not_compared text."""
+    _keep(tmp_path, monkeypatch)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("plain recover read file content")
+
+    monkeypatch.setattr(fsverify, "copy_is_redundant", boom)
+    monkeypatch.setattr(recovery_module, "copy_is_redundant", boom)
+    monkeypatch.setattr(fsverify, "_sha256_of", boom)
+    monkeypatch.setattr(recovery_module, "entry_state", lambda _p: "unknown")
+    lines = _recover_lines(tmp_path, capsys)
+    assert len(lines) == 1 and "KEPT_VAULT_COPY [not_compared]" in lines[0]
+    assert "missing" not in lines[0].split("—")[0]
+    assert "may be the only copy: never delete it blindly" in lines[0]
+
+
+def _spelling_swapcase(vault: Path) -> str:
+    return str(vault).swapcase()
+
+
+def _spelling_forward_slashes(vault: Path) -> str:
+    return str(vault).replace("\\", "/")
+
+
+def _spelling_trailing_separator(vault: Path) -> str:
+    return str(vault) + os.sep
+
+
+def _spelling_dotdot(vault: Path) -> str:
+    return str(vault.parent / "detour" / ".." / vault.name)
+
+
+@pytest.mark.parametrize(
+    "spell",
+    [_spelling_swapcase, _spelling_forward_slashes, _spelling_trailing_separator, _spelling_dotdot],
+    ids=["case", "forward-slashes", "trailing-separator", "dotdot"],
+)
+def test_compare_matches_the_kept_copy_whatever_the_path_spelling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    spell: Any,
+) -> None:
+    _top, vault = _keep(tmp_path, monkeypatch)
+    code = cli.main(
+        ["recover", "--manifest", str(tmp_path / "manifest.jsonl"), "--compare", spell(vault)]
+    )
+    out = capsys.readouterr()
+    assert code == 1 and "KEPT_VAULT_COPY [matches]" in out.out, out.err
+
+
+def test_compare_matches_a_path_relative_to_the_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _top, vault = _keep(tmp_path, monkeypatch)
+    monkeypatch.chdir(vault.parent)
+    code = cli.main(
+        ["recover", "--manifest", str(tmp_path / "manifest.jsonl"), "--compare", vault.name]
+    )
+    out = capsys.readouterr()
+    assert code == 1 and "KEPT_VAULT_COPY [matches]" in out.out, out.err
