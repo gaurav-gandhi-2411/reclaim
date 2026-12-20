@@ -239,6 +239,25 @@ def test_the_countable_interval_share_must_reach_half_of_the_estimates() -> None
     assert not v.ship and has(v, "only 80 countable intervals for 161 estimates")
 
 
+def test_a_scenario_of_bare_points_fails_its_own_coverage_floor() -> None:
+    # Missing intervals are misses per scenario too, not only pooled: scenario t answers with
+    # bare points on 20 origins (pooled coverage stays 0.64 / 0.80 = fine either way).
+    r = good()
+    r["cand"]["t@1"] = coherent(20, series="t@1", ivs=False)
+    r["a"]["t@1"] = r["b"]["t@1"] = base(5, 20, "t@1")
+    v = gate(r)
+    assert not v.ship and has(v, "coverage 0.000 < 0.5 on scenario t (20 outcomes)")
+
+
+def test_no_series_with_a_crossing_means_missed_alerts_are_not_assessable() -> None:
+    def quiet(n: int = 100) -> list[OriginResult]:
+        return never("q", n, Unclear("x"), 0)
+
+    r = {"cand": {"q": quiet()}, "a": {"q": quiet()}, "b": {"q": quiet()}}
+    v = gate(r)
+    assert not v.ship and has(v, "no series with a crossing: missed alerts not assessable")
+
+
 def test_per_scenario_coverage_floor_applies_from_ten_outcomes() -> None:
     def with_t(hits: int, n: int) -> Verdict:
         r = {"cand": {"s": coherent(hits=72), "t@1": coherent(n, hits=hits, series="t@1")}}
@@ -314,15 +333,15 @@ def test_a_candidate_that_never_warns_is_refused() -> None:
 
 def test_missed_alerts_may_equal_but_not_exceed_the_best_baselines() -> None:
     # s2 is a short series (truth 14..1, point floored at 14.01: never an alert). Both baselines
-    # miss it, so the best baseline's missed count is 1 and the candidate may miss 1, not 2.
+    # miss it; b also misses s. The BEST baseline (a) therefore missed 1 and the candidate may
+    # miss 1, not 2 (comparing with the worst baseline, b: 2, would let it miss both).
     def run(cand_s_floor: float) -> Verdict:
         r = {"cand": {}, "a": {}, "b": {}}
         r["cand"]["s"] = coherent(floor=cand_s_floor, half=15.0)
         r["cand"]["s2"] = coherent(14, series="s2", floor=14.01, half=15.0, hits=14)
+        r["a"]["s"], r["b"]["s"] = base(5), base(5, floor=14.01)  # b misses s as well
         for b in ("a", "b"):
-            r[b]["s"] = base(5)
             r[b]["s2"] = base(5, 14, "s2", floor=14.01)
-        # the baselines' extra miss on s2 is theirs too; only the candidate's s varies
         return gate(r)
 
     ok = run(0.0)
@@ -498,8 +517,12 @@ def test_winkler_is_compared_on_the_origins_both_candidate_and_reference_baselin
     r["cand"]["x"] = wide
     r["a"]["x"] = [OriginResult("x", d * DAY_S, Unclear("x"), 60.0 - d, 30.0) for d in range(60)]
     r["b"]["x"] = r["a"]["x"]
-    v = gate(r, ReferenceInterval("a", 2.0, 8.0, 99, (1,)))
+    # a's reference interval is [p - 3, p + 3] around p = truth + 5: Winkler 6 + 10 x 2 = 26. The
+    # candidate's mean over s alone is ~6.7, over s and x ~40: only the common support passes.
+    v = gate(r, ReferenceInterval("a", -3.0, 3.0, 99, (1,)))
     assert v.details["winkler_n_common"] == N  # the 80 origins of s only
+    assert v.details["winkler_reference"] == pytest.approx(26.0)
+    assert v.details["winkler_candidate"] < 10.0
     assert not has(v, "Winkler"), v.reasons
 
 
