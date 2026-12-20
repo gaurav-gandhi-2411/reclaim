@@ -142,6 +142,30 @@ def first_matching_pattern(
     return _first_hit(tuple(patterns), _strip_candidate(base), other)
 
 
+def project_slug(path: Path | str) -> str:
+    """Claude Code's project slug for a path; every non-alphanumeric becomes `-` (how `_` and `.`
+    are mapped is not documented, so BOTH sides are normalised this way before comparing)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path)).casefold()
+
+
+def slug_excluded(name: str, patterns: Sequence[str]) -> bool:
+    """The exclusion globs against a Claude project slug: an excluded `my_proj` appears as
+    `my-proj`, an excluded `*/work/proj/*` as `C--work-proj`. The patterns get the same rewrite
+    (`re:` patterns cannot be rewritten and are not applied here), and the slug is also tried with
+    a trailing `-` (the slug of a directory has no trailing separator, a `/proj/*` glob needs
+    one). Shared by the agent-artifact scratch rule and the growth alerts."""
+    rewritten = [
+        re.sub(r"[^a-z0-9*?\[\]]", "-", pattern.lower())
+        for pattern in patterns
+        if not pattern.startswith("re:")
+    ]
+    slug = project_slug(name)
+    return (
+        first_matching_pattern(slug, rewritten) is not None
+        or first_matching_pattern(slug + "-", rewritten) is not None
+    )
+
+
 UNREADABLE_PREFIX = "<unreadable directory: "
 
 # Directories the full walk (see subtree_exclusion_match) may list through at least one
