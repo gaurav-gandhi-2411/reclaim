@@ -465,6 +465,33 @@ def _log(tmp_path: Path) -> str:
     return (tmp_path / "jobs" / "t" / "runner.log").read_text(encoding="utf-8")
 
 
+def _diag(tmp_path: Path, tail: int = 40) -> str:
+    """status.json and the runner-log tail, as an assertion message (evaluated only on failure).
+    CI once failed `r.run() == 0` with nothing to say why; this makes the next one explain itself.
+    Never raises: a missing file is itself part of the diagnosis."""
+    job_dir = tmp_path / "jobs" / "t"
+    parts = []
+    for name in ("status.json", "runner.log"):
+        try:
+            text = (job_dir / name).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            text = f"<unreadable: {e}>"
+        if name == "runner.log":
+            text = "\n".join(text.splitlines()[-tail:])
+        parts.append(f"--- {name} ---\n{text}")
+    return "\n".join(parts)
+
+
+def test_diag_shows_status_and_log_tail_and_survives_missing_files(tmp_path: Path) -> None:
+    assert "<unreadable" in _diag(tmp_path)
+    job_dir = tmp_path / "jobs" / "t"
+    job_dir.mkdir(parents=True)
+    (job_dir / "status.json").write_text('{"state": "aborted"}', encoding="utf-8")
+    (job_dir / "runner.log").write_text("\n".join(f"line{i}" for i in range(100)), encoding="utf-8")
+    text = _diag(tmp_path, tail=3)
+    assert '"state": "aborted"' in text and "line99" in text and "line96" not in text
+
+
 def test_runner_done_and_output_captured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _readings(monkeypatch, [9.0])
     r = _runner(
@@ -472,7 +499,7 @@ def test_runner_done_and_output_captured(tmp_path: Path, monkeypatch: pytest.Mon
         command=[sys.executable, "-c", "print('hello from job')"],
         expect_lines=["hello from job"],
     )
-    assert r.run() == 0  # type: ignore[attr-defined]
+    assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "done"
     assert "hello from job" in (tmp_path / "jobs" / "t" / "output.log").read_text()
     assert _log(tmp_path).rstrip().splitlines()[-1].endswith("END state=done rc=0 reason=-")
@@ -485,7 +512,7 @@ def test_rc_0_with_no_success_check_is_suspect(
     success checks existed, or hand-edited to drop them)."""
     _readings(monkeypatch, [9.0])
     r = _runner(tmp_path, command=[sys.executable, "-c", "pass"])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert (st["state"], st["rc"], st["reason"]) == ("suspect", 0, "no success check declared")
     assert "END state=suspect rc=0" in _log(tmp_path)
@@ -500,7 +527,7 @@ def test_rc_0_without_the_expected_line_is_suspect(
     r = _runner(
         tmp_path, command=[sys.executable, "-c", "print('half done')"], expect_lines=["==> DONE."]
     )
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "suspect"
     assert "expected line not in output: '==> DONE.'" in _log(tmp_path)
 
@@ -517,7 +544,7 @@ def test_an_expected_file_older_than_the_job_is_suspect(
     r = _runner(
         tmp_path, command=[sys.executable, "-c", "pass"], expect_files=[str(old), str(missing)]
     )
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "suspect" and st["artifacts"] == []
     assert "unchanged since the job started" in str(st["reason"])
@@ -537,7 +564,7 @@ def test_a_recent_file_the_job_did_not_touch_is_suspect(
     f.write_bytes(b"not this job's")
     os.utime(f, (time.time() - age_s, time.time() - age_s))
     r = _runner(tmp_path, command=[sys.executable, "-c", "pass"], expect_files=[str(f)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "suspect"
 
 
@@ -552,7 +579,7 @@ def test_a_copied_in_file_keeping_an_old_mtime_is_suspect(
     dest.parent.mkdir()
     job = f"import shutil; shutil.copy2(r'{old}', r'{dest}')"
     r = _runner(tmp_path, command=[sys.executable, "-c", job], expect_files=[str(dest)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert "mtime is outside the job's run" in str(_status(tmp_path)["reason"])
 
 
@@ -596,7 +623,7 @@ def test_a_fresh_expected_file_is_done_and_its_sha_recorded(
         expect_files=[str(out)],
         expect_lines=["==> DONE."],
     )
-    assert r.run() == 0  # type: ignore[attr-defined]
+    assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "done"
     [art] = st["artifacts"]  # type: ignore[misc]
@@ -637,7 +664,7 @@ def test_a_short_job_that_ends_before_the_job_object_is_judged_not_aborted(
         expect_files=[str(out)],
         expect_lines=["==> DONE."],
     )
-    assert r.run() == 0  # type: ignore[attr-defined]
+    assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "done"
     assert "had already exited rc=0" in _log(tmp_path)
 
@@ -660,7 +687,7 @@ def test_an_ended_child_with_a_stale_file_is_still_suspect(
         expect_files=[str(out)],
         expect_lines=["==> DONE."],
     )
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "suspect" and "unchanged since the job started" in str(st["reason"])
 
@@ -671,7 +698,7 @@ def test_a_failed_rc_is_failed_even_when_the_checks_pass(
     _readings(monkeypatch, [9.0])
     job = "print('==> DONE.'); raise SystemExit(4)"
     r = _runner(tmp_path, command=[sys.executable, "-c", job], expect_lines=["==> DONE."])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 4)
 
 
@@ -696,7 +723,7 @@ def test_validate_spec_rejects_bad_checks_and_mangled_paths(
 def test_runner_failed_keeps_rc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _readings(monkeypatch, [9.0])
     r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(3)"])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 3)
 
 
@@ -708,7 +735,7 @@ def test_runner_gate_waits_then_gives_up(tmp_path: Path, monkeypatch: pytest.Mon
         wait_max_min=0.005,
         command=[sys.executable, "-c", f"open(r'{marker}', 'w').close()"],
     )
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "gave_up"
     assert not marker.exists()
 
@@ -765,7 +792,7 @@ def test_runner_aborts_on_low_ram_ends_the_tree_and_cleans(
     monkeypatch.setattr(dj, "free_ram_gb", fake_ram)
     monkeypatch.setattr(dj, "disk_free_gb", lambda _drive: 100.0)
     r = _runner(tmp_path, command=cmd, cleanup=[str(out)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "aborted" and "free RAM" in str(st["reason"])
     assert out.is_dir() and not new.exists()
@@ -787,7 +814,7 @@ def test_runner_aborts_on_a_disk_floor(tmp_path: Path, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(dj, "disk_free_gb", fake_disk)
     r = _runner(tmp_path, command=cmd, cleanup=[str(out)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert "disk floor" in str(_status(tmp_path)["reason"])
     assert not new.exists()
 
@@ -804,7 +831,7 @@ def test_watchdog_crash_still_kills_and_cleans(
 
     monkeypatch.setattr(dj, "low_ram_step", broken)
     r = _runner(tmp_path, command=cmd, cleanup=[str(out)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "aborted" and "watchdog failed" in str(st["reason"])
     assert not new.exists()
@@ -816,7 +843,7 @@ def test_two_low_samples_abort_even_if_ram_recovers(
 ) -> None:
     _readings(monkeypatch, [9.0, 9.0, 9.0, 1.0, 1.0, 9.0])
     r = _runner(tmp_path, command=[sys.executable, "-c", "import time; time.sleep(5)"])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "aborted"
 
 
@@ -829,7 +856,7 @@ def test_ram_exactly_at_the_abort_floor_does_not_abort(
         command=[sys.executable, "-c", "import time; time.sleep(0.6); print('slept')"],
         expect_lines=["slept"],
     )
-    assert r.run() == 0  # type: ignore[attr-defined]
+    assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
 
 
 def test_cleanup_is_skipped_when_the_kill_is_not_confirmed(
@@ -854,7 +881,7 @@ def test_cleanup_is_skipped_when_the_kill_is_not_confirmed(
 
     monkeypatch.setattr(dj.Runner, "kill", unconfirmed)
     r = _runner(tmp_path, command=cmd, cleanup=[str(out)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert new.exists()
     assert "cleanup SKIPPED" in _log(tmp_path)
 
@@ -863,7 +890,7 @@ def test_no_job_object_means_no_run(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _readings(monkeypatch, [9.0])
     monkeypatch.setattr(dj, "_job_for", lambda _handle: None)
     r = _runner(tmp_path, command=[sys.executable, "-c", "import time; time.sleep(30)"])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "aborted" and "Job Object" in str(st["reason"])
 
@@ -908,7 +935,7 @@ def test_abort_never_cleans_a_cleanup_dir_the_job_made_a_junction(
     monkeypatch.setattr(dj, "free_ram_gb", fake_ram)
     monkeypatch.setattr(dj, "disk_free_gb", lambda _drive: 100.0)
     r = _runner(tmp_path, command=[sys.executable, "-c", job], cleanup=[str(out)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (precious / "only_copy.txt").read_text() == "data"
     assert "REFUSED cleanup" in _log(tmp_path)
 
@@ -925,7 +952,7 @@ def test_a_cleanup_dir_that_already_exists_is_refused(
         cleanup=[str(out)],
         command=[sys.executable, "-c", f"open(r'{marker}', 'w')"],
     )
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert "already exists" in str(_status(tmp_path)["reason"]) and not marker.exists()
 
 
@@ -953,9 +980,9 @@ def test_a_rerun_of_the_task_does_not_repeat_the_job(
         command=[sys.executable, "-c", f"open(r'{count}', 'a').write('x')"],
         expect_files=[str(count)],
     )
-    assert r.run() == 0  # type: ignore[attr-defined]
+    assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
     again = dj.Runner(tmp_path / "jobs" / "t", cleanup_root=tmp_path)
-    assert again.run() == 1
+    assert again.run() == 1, _diag(tmp_path)
     assert count.read_text() == "x" and _status(tmp_path)["state"] == "done"
 
 
@@ -977,7 +1004,7 @@ def test_runner_refuses_a_hand_edited_spec(tmp_path: Path, monkeypatch: pytest.M
     r = _runner(
         tmp_path, start_ram_gb=4.0, command=[sys.executable, "-c", f"open(r'{marker}','w')"]
     )
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "error" and not marker.exists()
     assert "END state=error" in _log(tmp_path)
 
@@ -1031,7 +1058,7 @@ def test_abort_never_cleans_through_an_ancestor_the_job_made_a_junction(
     monkeypatch.setattr(dj, "free_ram_gb", fake_ram)
     monkeypatch.setattr(dj, "disk_free_gb", lambda _drive: 100.0)
     r = _runner(tmp_path, command=[sys.executable, "-c", job], cleanup=[str(tmp_path / "a" / "b")])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (victim / "b" / "precious.txt").read_text() == "data"
     assert "REFUSED cleanup" in _log(tmp_path)
 
@@ -1387,7 +1414,7 @@ def test_a_forced_failure_keeps_its_logs_evidence_tail_and_toasts(
         "raise SystemExit(1)\n"
     )
     r = _runner(tmp_path, command=[sys.executable, "-c", job], evidence=[str(build_log)])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     kept = _kept(tmp_path)
     for name in ("spec.json", "status.json", "runner.log", "output.log", "MANIFEST.txt"):
         assert (kept / name).is_file(), name
@@ -1416,7 +1443,7 @@ def test_a_done_job_keeps_nothing_and_does_not_toast(
         expect_lines=["ok"],
         evidence=[str(tmp_path / "somewhere" / "build.log")],
     )
-    assert r.run() == 0  # type: ignore[attr-defined]
+    assert r.run() == 0, _diag(tmp_path)  # type: ignore[attr-defined]
     assert not (tmp_path / "failed").exists() and TOASTS == []
 
 
@@ -1432,7 +1459,7 @@ def test_every_non_done_end_keeps_and_toasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: dict[str, object], state: str
 ) -> None:
     _readings(monkeypatch, [7.0] if state == "gave_up" else [9.0])
-    assert _runner(tmp_path, **over).run() == 1  # type: ignore[attr-defined]
+    assert _runner(tmp_path, **over).run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == state
     assert (_kept(tmp_path) / "runner.log").is_file()
     assert len(TOASTS) == 1 and f"t: {state}" in TOASTS[0][1]
@@ -1443,7 +1470,7 @@ _FAIL_CMD = [sys.executable, "-c", "raise SystemExit(1)"]
 
 def _failed_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **over: object) -> None:
     _readings(monkeypatch, [9.0])
-    assert _runner(tmp_path, command=_FAIL_CMD, **over).run() == 1  # type: ignore[attr-defined]
+    assert _runner(tmp_path, command=_FAIL_CMD, **over).run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "failed"
 
 
@@ -1482,7 +1509,7 @@ def test_a_cancelled_job_of_any_kind_does_not_toast(
     _readings(monkeypatch, [9.0])
     r = _runner(tmp_path, kind=kind)
     (tmp_path / "jobs" / "t" / "cancel.request").write_text('{"reason": "x"}', encoding="utf-8")
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "cancelled"
     assert TOASTS == [] and not (tmp_path / "failed").exists()
 
@@ -1556,7 +1583,7 @@ def test_an_abort_keeps_the_evidence_before_its_cleanup_deletes_it(
         tmp_path, monkeypatch, evidence=[str(tmp_path / "build" / "partial"), str(log_file)]
     )
     want = (b"".join(b"gcc line %d\n" % i for i in range(300)), b"\x00\xffdeep")
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "aborted"
     assert not new.exists()  # the abort's cleanup still removed the partial output...
     kept = _kept(tmp_path) / "evidence" / "0-partial"  # ...after it was kept, bytes and all
@@ -1579,7 +1606,7 @@ def test_an_abort_whose_evidence_copy_fails_leaves_the_partial_output_in_place(
         "a file where the failure dir should be"
     )  # FAILED_ROOT blocked
     r, _out, new, gpid = _abort_with_content(tmp_path, monkeypatch)
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (new / "build.log").is_file() and (new / "sub" / "deep.txt").is_file()  # not deleted
     assert not any("removed" in line for line in _log(tmp_path).splitlines())
     assert "cleanup SKIPPED: the declared evidence was not kept in full" in _log(tmp_path)
@@ -1596,7 +1623,7 @@ def test_an_abort_whose_evidence_hit_the_cap_leaves_the_partial_output_in_place(
     # patch passes it explicitly.
     monkeypatch.setattr(dj, "copy_evidence", functools.partial(dj.copy_evidence, cap=100))
     r, _out, new, _gpid = _abort_with_content(tmp_path, monkeypatch)
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (new / "build.log").is_file()  # the original that was NOT fully copied survives
     kept = _kept(tmp_path)
     assert not (kept / "evidence" / "0-partial" / "build.log").exists()
@@ -1648,7 +1675,7 @@ def test_a_toast_that_fails_still_keeps_the_logs(
     _readings(monkeypatch, [9.0])
     monkeypatch.setattr(dj, "notify", lambda _t, _b: "toast failed: rc=1 boom")
     r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(2)"])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (_kept(tmp_path) / "output.log").is_file()
     assert "toast failed: rc=1 boom" in (_kept(tmp_path) / "MANIFEST.txt").read_text()
     assert "toast failed" in _log(tmp_path)
@@ -1660,7 +1687,7 @@ def test_an_unwritable_failure_root_still_toasts_with_the_job_dir(
     _readings(monkeypatch, [9.0])
     (tmp_path / "failed").write_text("a file where the dir should be")
     r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(2)"])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "failed"
     assert len(TOASTS) == 1 and str(tmp_path / "jobs" / "t") in TOASTS[0][1]
     assert "KEEPING FAILED" in _log(tmp_path)
@@ -2049,7 +2076,7 @@ def test_a_running_job_cancelled_mid_run_ends_cancelled_without_a_toast_or_clean
     cmd = [sys.executable, "-c", _CONTENT_JOB, str(new), str(gpid)]
     r = _runner(tmp_path, command=cmd, cleanup=[str(out)], evidence=[str(new)])
     th = _cancel_when_started(gpid, "superseded by a newer commit")
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     th.join(timeout=30)  # type: ignore[attr-defined]
     assert th.rc == [0]  # type: ignore[attr-defined]
     st = _status(tmp_path)
@@ -2078,7 +2105,7 @@ def test_a_job_cancelled_while_waiting_at_the_start_gate_never_starts(
         command=[sys.executable, "-c", f"open(r'{marker}', 'w').close()"],
     )
     assert dj.main(["cancel", "t", "--reason", "not needed"]) == 0  # waiting: no status yet
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "cancelled" and "not needed" in str(st["reason"])
     assert not marker.exists() and "started child" not in _log(tmp_path)
@@ -2106,7 +2133,7 @@ def test_a_cancel_noticed_while_the_gate_is_waiting_ends_the_wait(
 
     th = threading.Thread(target=go)
     th.start()
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     th.join(timeout=30)
     assert _status(tmp_path)["state"] == "cancelled" and TOASTS == []
 
@@ -2116,7 +2143,7 @@ def test_a_genuine_failure_in_the_same_harness_still_keeps_evidence_and_toasts_o
 ) -> None:
     _readings(monkeypatch, [9.0])
     r = _runner(tmp_path, command=[sys.executable, "-c", "raise SystemExit(3)"])
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert _status(tmp_path)["state"] == "failed"
     assert (_kept(tmp_path) / "MANIFEST.txt").is_file()
     assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
@@ -2131,7 +2158,7 @@ def test_a_child_that_fails_before_the_cancel_is_seen_is_still_failed_and_toasts
     # returns on the exit and never samples: a cancel must not relabel a real outcome.
     job = f"import pathlib; pathlib.Path(r'{request}').write_text('{{}}'); raise SystemExit(3)"
     r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=30)
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 3)
     assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
     assert (_kept(tmp_path) / "MANIFEST.txt").is_file()
@@ -2161,7 +2188,7 @@ def test_a_child_that_fails_while_the_cancel_is_being_read_is_still_failed_and_t
         " time.sleep(1.5); raise SystemExit(1)"
     )
     r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1)
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 1)
     assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
 
@@ -2185,7 +2212,7 @@ def test_a_child_that_fails_between_the_poll_and_the_kill_keeps_its_own_outcome(
         " time.sleep(2.5); raise SystemExit(3)"
     )
     r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1)
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 3)
     assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
     assert "already exited rc=3" in _log(tmp_path)
@@ -2199,7 +2226,7 @@ def test_a_malformed_request_of_any_shape_still_cancels_quietly(
     _readings(monkeypatch, [9.0])
     r = _runner(tmp_path)
     (tmp_path / "jobs" / "t" / dj.CANCEL_FILE).write_text("[" * 200_000, encoding="utf-8")
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     assert st["state"] == "cancelled" and "unreadable" in str(st["reason"])
     assert TOASTS == [] and not (tmp_path / "failed").exists()
@@ -2220,7 +2247,7 @@ def test_a_cancel_whose_kill_is_not_confirmed_is_aborted_and_toasts(
     cmd = [sys.executable, "-c", _SLOW_JOB, str(tmp_path / "build" / "partial"), str(gpid)]
     r = _runner(tmp_path, command=cmd)
     th = _cancel_when_started(gpid, "stop it")
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     th.join(timeout=30)  # type: ignore[attr-defined]
     st = _status(tmp_path)
     # A child that may still run unwatched is a genuine failure: kept and toasted, never quiet.
@@ -2267,7 +2294,7 @@ def test_status_and_forget_handle_a_cancelled_job(
     (tmp_path / "jobs" / "t" / dj.CANCEL_FILE).write_text(
         json.dumps({"reason": "x"}), encoding="utf-8"
     )
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert "cancelled" in dj.TERMINAL
     facts = _Facts(tmp_path / "jobs" / "t")
     facts.install(monkeypatch, alive=False, running=False)
@@ -2299,7 +2326,7 @@ def test_a_child_that_exits_1_by_itself_between_the_poll_and_the_kill_is_failed_
         " time.sleep(2.5); raise SystemExit(1)"
     )
     r = _runner(tmp_path, command=[sys.executable, "-c", job], sample_seconds=1, kind="build")
-    assert r.run() == 1  # type: ignore[attr-defined]
+    assert r.run() == 1, _diag(tmp_path)  # type: ignore[attr-defined]
     assert (_status(tmp_path)["state"], _status(tmp_path)["rc"]) == ("failed", 1)
     assert len(TOASTS) == 1 and "t: failed" in TOASTS[0][1]
 
