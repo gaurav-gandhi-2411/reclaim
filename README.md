@@ -487,3 +487,12 @@ npm test
 See `PLAN.md` for the full build history (including the real-disk validation runs and the bugs
 they found), `docs/architecture/adr/` for every architectural decision, and `docs/CASE_STUDY.md`
 for the narrative writeup.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). [`NOTICE`](NOTICE) carries the
+copyright line and the data-deletion notice: read it before use, because this software can
+permanently delete files. Third-party packages and model weights, and their licenses, are listed
+in [`NOTICES.md`](NOTICES.md). The license grants no rights to the project's name or marks
+(Apache-2.0 §6). Paid Pro and Team features, when they exist, will live outside this repository
+under their own terms; everything in this repository stays Apache-2.0 (ADR-0049).
