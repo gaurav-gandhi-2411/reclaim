@@ -71,7 +71,7 @@ def _keep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pre: Any = None) -> t
     return top, vault
 
 
-def _recover_lines(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
+def _recover_lines(tmp_path: Path, capsys: pytest.CaptureFixture[str], *flags: str) -> list[str]:
     cli.main(
         [
             "recover",
@@ -79,6 +79,7 @@ def _recover_lines(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> list[s
             str(tmp_path / "manifest.jsonl"),
             "--vault-dir",
             str(tmp_path / "vault"),
+            *flags,
         ]
     )
     return [ln for ln in capsys.readouterr().out.splitlines() if "KEPT_VAULT_COPY" in ln]
@@ -142,7 +143,7 @@ def test_cli_recover_reports_differs_for_a_held_handle_frozen_mtime_write(
         n = wintypes.DWORD(0)
         k32.SetFilePointerEx(held["h"], 0, None, 0)
         assert k32.WriteFile(held["h"], b"\x00" * 1000, 1000, ctypes.byref(n), None)
-        lines = _recover_lines(tmp_path, capsys)  # handle still open
+        lines = _recover_lines(tmp_path, capsys, "--compare-all")  # handle still open
     finally:
         k32.CloseHandle(held["h"])
     assert len(lines) == 1 and "KEPT_VAULT_COPY [differs]" in lines[0]
@@ -154,9 +155,82 @@ def test_cli_recover_reports_matches_for_an_identical_original(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _keep(tmp_path, monkeypatch)
-    lines = _recover_lines(tmp_path, capsys)
+    lines = _recover_lines(tmp_path, capsys, "--compare-all")
     assert len(lines) == 1 and "KEPT_VAULT_COPY [matches]" in lines[0]
     assert "not_compared" not in lines[0]
+
+
+def test_cli_recover_listing_and_dry_run_read_no_content_and_say_not_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _keep(tmp_path, monkeypatch)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("plain recover read file content")
+
+    monkeypatch.setattr(fsverify, "copy_is_redundant", boom)
+    monkeypatch.setattr(recovery_module, "copy_is_redundant", boom)
+    monkeypatch.setattr(fsverify, "_sha256_of", boom)
+    for flags in ((), ("--apply",)):
+        lines = _recover_lines(tmp_path, capsys, *flags)
+        assert len(lines) == 1 and "KEPT_VAULT_COPY [not_compared]" in lines[0]
+    cli.main(["recover", "--manifest", str(tmp_path / "manifest.jsonl")])
+    err = capsys.readouterr().err
+    assert "NOT compared" in err and "--compare-all" in err and '--compare "' in err
+    assert "comparing kept copy" not in err
+
+
+def test_cli_recover_compare_one_reports_matches_then_differs_with_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    top, vault = _keep(tmp_path, monkeypatch)
+    flags = ("--compare", str(vault))
+    cap = capsys.readouterr  # progress goes to stderr; read both streams per run
+    argv = ["recover", "--manifest", str(tmp_path / "manifest.jsonl"), *flags]
+    cli.main(argv)
+    res = cap()
+    assert "KEPT_VAULT_COPY [matches]" in res.out
+    assert "comparing kept copy 1/1" in res.err and "-> matches" in res.err
+
+    with open(_x(top / "a.bin"), "ab") as fh:  # noqa: PTH123
+        fh.write(b"changed")
+    cli.main(argv)
+    res = cap()
+    assert "KEPT_VAULT_COPY [differs]" in res.out and "-> differs" in res.err
+
+
+def test_cli_recover_compare_of_an_unknown_path_is_a_usage_error_and_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    top, vault = _keep(tmp_path, monkeypatch)
+    code = cli.main(
+        ["recover", "--manifest", str(tmp_path / "manifest.jsonl"), "--compare", str(tmp_path)]
+    )
+    assert code == 2 and "not a kept vault copy" in capsys.readouterr().err
+    assert top.exists() and vault.exists()
+
+
+def test_recover_never_deletes_even_when_the_compare_says_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`recover` has no delete path (advice only), so there is no compare-then-act to guard;
+    pin that: a "matches" verdict (and a forced one) leaves both copies untouched."""
+    top, vault = _keep(tmp_path, monkeypatch)
+    monkeypatch.setattr(recovery_module, "copy_is_redundant", lambda *a, **k: True)
+    cli.main(
+        ["recover", "--apply", "--manifest", str(tmp_path / "manifest.jsonl"), "--compare-all"]
+    )
+    assert top.exists() and vault.exists()
+
+
+def test_kept_vault_copies_only_restricts_the_comparison_to_the_listed_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _top, vault = _keep(tmp_path, monkeypatch)
+    manifest = tmp_path / "manifest.jsonl"
+    other = tmp_path / "elsewhere"
+    assert [k.original_state for k in kept_vault_copies(manifest, only=[other])] == ["not_compared"]
+    assert [k.original_state for k in kept_vault_copies(manifest, only=[vault])] == ["matches"]
 
 
 def test_cli_given_a_not_compared_copy_prints_the_cautious_text_not_a_key_error(
