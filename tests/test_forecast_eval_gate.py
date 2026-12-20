@@ -659,6 +659,37 @@ def test_a_concentrated_failure_is_inconclusive_but_labelled_point_over_cap_revi
     assert all(not m.startswith("inconclusive, point") for m in border.inconclusive)
 
 
+def test_the_missed_alert_ceiling_labels_a_point_over_it_too_review_4_m1() -> None:
+    # The honest reference's pooled missed rate sits at 0.22-0.23 with a CI reaching under 0.20:
+    # a point over the ceiling, never a ship, and labelled as such; 0.15 with a CI reaching over
+    # the ceiling is borderline and carries no label.
+    from types import SimpleNamespace
+
+    from evals.forecast.cluster_bootstrap import RateCI
+
+    def line(point: float, lo: float, hi: float) -> tuple[list[str], list[str], list[dict]]:  # type: ignore[type-arg]
+        reasons: list[str] = []
+        inconclusive: list[str] = []
+        table: list[dict] = []  # type: ignore[type-arg]
+        s = SimpleNamespace(n_crossings=500, n_missed_alerts=int(point * 500))
+        gate_mod._missed_ceiling_term(
+            s,  # type: ignore[arg-type]
+            RateCI(point, lo, hi, 100),
+            reasons,
+            inconclusive,
+            table,
+        )
+        return reasons, inconclusive, table
+
+    reasons, inconclusive, table = line(0.23, 0.19, 0.27)
+    assert reasons == [] and table[0]["outcome"] == "inconclusive" and table[0]["point_beyond"]
+    assert len(inconclusive) == 1
+    assert inconclusive[0].startswith("inconclusive, point over cap: missed-alert rate 0.230")
+    reasons, inconclusive, table = line(0.15, 0.10, 0.25)
+    assert table[0]["outcome"] == "inconclusive" and table[0]["point_beyond"] is False
+    assert inconclusive[0].startswith("inconclusive: missed-alert rate 0.150")
+
+
 def test_a_rate_whose_ci_straddles_its_cap_is_inconclusive_and_never_ships() -> None:
     # 2 of 12 series are wolves: pooled 12 / (12 + 120) = 0.09 under the cap, but a resample with
     # 4 wolves in 12 draws is at 0.25 and above. The CI reaches the cap: INCONCLUSIVE.
