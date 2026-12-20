@@ -586,8 +586,9 @@ class KeptCopyOut(BaseModel):
     # "matches" (original holds everything the vault copy holds, maybe more: the VAULT copy is
     # the redundant one) | "missing" | "differs" | "unknown" (the vault copy may be the ONLY
     # copy): ADR-0047 addendum. This endpoint never compares content (loading the dashboard must
-    # not hash the kept copies), so it always reports "not_compared"; only `reclaim recover`
-    # produces the four comparison values. Treat "not_compared" like "unknown".
+    # not hash the kept copies), so it always reports "not_compared"; only `reclaim recover
+    # --compare/--compare-all` produces the comparison values (a plain `recover` stats the
+    # original and says "missing" or "not_compared"). Treat "not_compared" like "unknown".
     original_state: str = "unknown"
 
 

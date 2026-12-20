@@ -157,7 +157,9 @@ or scheduled purge was counted as purged and freed without checking the vault co
     vault copy is the redundant one, so delete that one, never the original), or `missing` /
     `differs` / `unknown` (the vault copy may be the ONLY copy: never delete it blindly), from
     `reclaim recover` only; `GET /api/recovery/status` reports `not_compared` (point 15). The
-    check hashes the files of each kept copy every time `reclaim recover` runs. Exit code 1 is kept for every kept
+    check hashes the files of each kept copy when `reclaim recover --compare`/`--compare-all`
+    runs (amendment to point 15, 2026-12-20; a plain run only reports `missing` or
+    `not_compared`). Exit code 1 is kept for every kept
     copy and is correct: each needs a person, and `recover` never deletes anything. The restore
     path was NOT safe on the base, contrary to what this point said before the third review: if
     the original path gained an occupant after restore's pre-check and before the move, the base
@@ -248,7 +250,8 @@ or scheduled purge was counted as purged and freed without checking the vault co
       `reclaim recover` and `GET /api/recovery/status` (the dashboard banner calls it on load);
       a 20,000-file tree took 48 s warm and 439 s cold, inline in `apply_batch` after a
       `SourceStillPresentError`. Resolved for the dashboard by point 15 (the API no longer
-      compares). `reclaim recover` still hashes, by design.
+      compares). `reclaim recover` hashed by design; since the 2026-12-20 amendment to point 15 it
+      hashes only on `--compare`/`--compare-all`.
     - A cross-volume restore whose vault copy is held is recorded `aborted` although the file is
       back at its original path. Pre-existing.
     - The `failure_reason` wording "tree is still on disk" is wrong when every child was removed.
@@ -277,6 +280,17 @@ or scheduled purge was counted as purged and freed without checking the vault co
     `tests/test_kept_not_compared.py` (zero hash calls, zero content reads and a listing of a
     1 GiB kept copy under 0.5 s on the API path; the CLI reports `differs` for a held-handle,
     frozen-mtime write and `matches` for an identical original).
+    **Amendment, 2026-12-20 (the CLI no longer compares by default).** Measured on build 17,
+    `reclaim recover` hashing both sides on every run, dry run included, cost about 2x the
+    vault bytes (1 GiB 3.1 s, 5 GiB 16.5 s, a 20,000-file tree about 205 s) only to choose the
+    advice text. Now `reclaim recover` compares only on `--compare VAULT_PATH` or
+    `--compare-all` (the exact comparison described above, with per-copy progress on stderr);
+    a plain run lists with `compare=False` and one existence stat of the original, so a gone
+    original still reads `missing` and a present one reads `not_compared` (treat it like
+    `unknown`). `recover` never deletes a kept copy, so the comparison is advisory. There is
+    still no cache or stored fingerprint: this point's intent is unchanged. The sentences above
+    that say "only `reclaim recover` compares" or that `recover` "hashes every time" describe
+    the behaviour before this amendment. The API still reports `not_compared` for every copy.
 
 ## Consequences
 

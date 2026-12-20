@@ -2129,7 +2129,12 @@ def _run_purge(args: argparse.Namespace) -> int:
 
 
 def _run_recover(args: argparse.Namespace) -> int:
-    from reclaim.recovery import compute_reconciliation, path_key, reconcile_manifest
+    from reclaim.recovery import (
+        compute_reconciliation,
+        kept_vault_copies,
+        path_key,
+        reconcile_manifest,
+    )
 
     # Listing never reads content (ADR-0047 point 15, same as the dashboard): comparing hashes
     # both sides of every kept copy (~2x the vault bytes). `recover` only advises and never
@@ -2140,6 +2145,24 @@ def _run_recover(args: argparse.Namespace) -> int:
     def progress(line: str) -> None:
         print(f"reclaim recover: {line}", file=sys.stderr, flush=True)  # noqa: T201
 
+    if requested:
+        # Validate every --compare path BEFORE anything is written (--apply appends manifest
+        # records): listing without comparing is stat-only, and the kept-copy set is the same
+        # one the real run reports (recover's own records carry no failure_reason).
+        known = {
+            path_key(k.vault_path)
+            for k in kept_vault_copies(args.manifest or DEFAULT_MANIFEST_PATH, compare=False)
+        }
+        unknown = [p for p in requested if path_key(p) not in known]
+        if unknown:
+            for path in unknown:
+                print(  # noqa: T201
+                    f"reclaim recover: --compare {path}: not a kept vault copy in the manifest "
+                    "(use the vault path shown on a KEPT_VAULT_COPY line)",
+                    file=sys.stderr,
+                )
+            return 2
+
     fn = reconcile_manifest if args.apply else compute_reconciliation
     report = fn(
         manifest_path=args.manifest,
@@ -2149,16 +2172,6 @@ def _run_recover(args: argparse.Namespace) -> int:
         compare_only=None if args.compare_all else requested,
         progress=progress,
     )
-    known = {path_key(k.vault_path) for k in report.kept_copies}
-    unknown = [p for p in requested if path_key(p) not in known]
-    if unknown and not args.compare_all:
-        for path in unknown:
-            print(  # noqa: T201
-                f"reclaim recover: --compare {path}: not a kept vault copy in the manifest "
-                "(use the vault path shown on a KEPT_VAULT_COPY line)",
-                file=sys.stderr,
-            )
-        return 2
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(  # noqa: T201
@@ -2202,8 +2215,9 @@ def _run_recover(args: argparse.Namespace) -> int:
     not_compared = [k for k in report.kept_copies if k.original_state == "not_compared"]
     if not_compared:
         print(  # noqa: T201
-            f"reclaim recover: {len(not_compared)} kept vault copy(ies) NOT compared (no file "
-            "content was read, so none is shown as redundant). To compare one against its "
+            f"reclaim recover: {len(not_compared)} kept vault copy(ies) not compared (their "
+            "contents were not read, so they are not shown as redundant). To compare one "
+            "against its "
             "original (reads both in full; can take minutes for large trees): "
             f'reclaim recover --compare "{not_compared[0].vault_path}"; to compare every one: '
             "reclaim recover --compare-all",

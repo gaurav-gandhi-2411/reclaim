@@ -6,6 +6,8 @@ from __future__ import annotations
 # had changed (NTFS metadata cannot prove an open file unchanged).
 import builtins
 import ctypes
+import hashlib
+import json
 import os
 import shutil
 import time
@@ -176,7 +178,7 @@ def test_cli_recover_listing_and_dry_run_read_no_content_and_say_not_compared(
         assert len(lines) == 1 and "KEPT_VAULT_COPY [not_compared]" in lines[0]
     cli.main(["recover", "--manifest", str(tmp_path / "manifest.jsonl")])
     err = capsys.readouterr().err
-    assert "NOT compared" in err and "--compare-all" in err and '--compare "' in err
+    assert "not compared" in err and "--compare-all" in err and '--compare "' in err
     assert "comparing kept copy" not in err
 
 
@@ -299,3 +301,111 @@ def test_listing_a_one_gib_kept_copy_without_comparing_is_fast(
     assert body["kept_copies"][0]["original_state"] == "not_compared"
     # Backstop only: comparing 2 GiB measured ~4 s/GiB (ADR-0047), so 2 s still catches a read.
     assert elapsed < 2.0, f"API kept-copy listing took {elapsed:.3f}s"
+
+
+# --- review 1: validate before writing; compare_only/stat_missing reach both entry points -------
+
+
+def _keep_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path, Path]:
+    """Two kept copies A and B: returns (top_a, vault_a, top_b, vault_b)."""
+    _skip_preflight(monkeypatch)
+    tops = [tmp_path / "src" / "a", tmp_path / "src" / "b"]
+    for top in tops:
+        _make_tree(top)
+    monkeypatch.setattr(executor_module, "_atomic_move", _copy_then_fail)
+    report = _apply(
+        tmp_path, [_candidate(t, is_dir=True, size_bytes=9000, retention_days=30) for t in tops]
+    )
+    vaults = [item.vault_path for item in report.items]
+    assert all(v is not None for v in vaults)
+    return tops[0], vaults[0], tops[1], vaults[1]  # type: ignore[return-value]
+
+
+def _add_orphan_intent(tmp_path: Path) -> None:
+    """An orphaned `apply` intent that `recover --apply` WOULD resolve by appending a record."""
+    manifest = tmp_path / "manifest.jsonl"
+    row = json.loads(manifest.read_text(encoding="utf-8").splitlines()[0])
+    row.update(phase="intent", intent_id="orphan-1", operation="apply")
+    row.pop("failure_reason", None)
+    row["vault_path"] = str(tmp_path / "vault" / "never-created")
+    with manifest.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "extra", [(), ("--apply",), ("--compare-all",), ("--apply", "--compare-all")]
+)
+def test_unknown_compare_path_exits_2_and_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: tuple[str, ...],
+) -> None:
+    _keep(tmp_path, monkeypatch)
+    _add_orphan_intent(tmp_path)
+    manifest = tmp_path / "manifest.jsonl"
+    before = _sha(manifest)
+    code = cli.main(
+        ["recover", "--manifest", str(manifest), "--compare", str(tmp_path / "nope"), *extra]
+    )
+    assert code == 2 and "not a kept vault copy" in capsys.readouterr().err
+    assert _sha(manifest) == before, "an unknown --compare path must not write the manifest"
+    # Control: the same orphan IS resolved (the manifest changes) by a valid --apply run.
+    assert cli.main(["recover", "--apply", "--manifest", str(manifest)]) == 1
+    assert _sha(manifest) != before
+
+
+@pytest.mark.parametrize("apply_flag", [(), ("--apply",)])
+def test_compare_one_leaves_the_other_copy_not_compared(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    apply_flag: tuple[str, ...],
+) -> None:
+    _top_a, vault_a, _top_b, vault_b = _keep_two(tmp_path, monkeypatch)
+    real = fsverify.copy_is_redundant
+
+    def only_a(original: Path, vault: Path, **k: Any) -> bool:
+        if Path(vault) == vault_b:
+            raise AssertionError("copy B was compared although only A was requested")
+        return real(original, vault, **k)
+
+    monkeypatch.setattr(recovery_module, "copy_is_redundant", only_a)
+    cli.main(
+        [
+            "recover",
+            "--manifest",
+            str(tmp_path / "manifest.jsonl"),
+            *apply_flag,
+            "--compare",
+            str(vault_a),
+        ]
+    )
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "KEPT_VAULT_COPY" in ln]
+    by_vault = {str(v): ln for v in (vault_a, vault_b) for ln in lines if str(v) in ln}
+    assert "[matches]" in by_vault[str(vault_a)]
+    assert "[not_compared]" in by_vault[str(vault_b)]
+
+
+def test_plain_recover_apply_still_reports_a_gone_original_as_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    top, _vault = _keep(tmp_path, monkeypatch)
+    shutil.rmtree(_x(top))
+    cli.main(["recover", "--apply", "--manifest", str(tmp_path / "manifest.jsonl")])
+    out = capsys.readouterr().out
+    assert "KEPT_VAULT_COPY [missing]" in out
+
+
+def test_not_compared_hint_is_true_after_a_compare_of_another_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _top_a, vault_a, _top_b, _vault_b = _keep_two(tmp_path, monkeypatch)
+    cli.main(["recover", "--manifest", str(tmp_path / "manifest.jsonl"), "--compare", str(vault_a)])
+    err = capsys.readouterr().err
+    assert "1 kept vault copy(ies) not compared (their contents were not read" in err
+    assert "none is shown" not in err

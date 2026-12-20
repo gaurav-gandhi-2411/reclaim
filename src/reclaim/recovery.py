@@ -55,8 +55,10 @@ class KeptVaultCopy:
     delete one); anything else = the vault copy may be the ONLY copy of some or all of the
     bytes, so it must never be deleted blindly: "missing" (the original is gone), "differs"
     (the original is there but lost files or differs), "unknown" (the original could not be
-    read). "not_compared" = the listing was made without comparing (the dashboard path: no
-    content is read; treat it like "unknown"); only `reclaim recover` compares."""
+    read). "not_compared" = the listing was made without comparing (the dashboard path and a
+    plain `reclaim recover`: no content is read; treat it like "unknown"); `reclaim recover`
+    compares only on `--compare`/`--compare-all`, and a plain run stats the original and reports
+    "missing" when it is gone. There is no cache (ADR-0047 point 15)."""
 
     batch_id: str
     original_path: Path
