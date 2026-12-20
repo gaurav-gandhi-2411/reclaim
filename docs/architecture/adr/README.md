@@ -57,3 +57,4 @@ it. These numbers are used by more than one ADR: 0032.
 | 0048 | [A folder rename waits out a brief third-party hold](0048-rename-waits-out-a-brief-third-party-hold.md) |
 | 0049 | [The core is licensed Apache-2.0](0049-apache-2-0-core-license.md) |
 | 0050 | [Alerts name the cause of the growth, by one stated rule](0050-cause-named-alerts.md) |
+| 0051 | [Open-core boundary and offline licensing](0051-open-core-boundary-and-offline-licensing.md) |
