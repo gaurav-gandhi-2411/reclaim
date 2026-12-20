@@ -188,6 +188,32 @@ def test_notices_route_serves_third_party_notices(tmp_path: Path) -> None:
     assert "onnxruntime" in response.text
 
 
+def test_license_route_serves_the_data_deletion_notice_then_the_license(tmp_path: Path) -> None:
+    """ADR-0049: LICENSE is the verbatim Apache-2.0 text and the data-deletion notice moved to
+    NOTICE. The first-run "License & no-warranty terms" link must still show that notice."""
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    response = client.get("/LICENSE")
+    assert response.status_code == 200
+    assert response.text.startswith("Copyright 2026 Gaurav Gandhi")
+    notice_at = response.text.index("DATA-DELETION SOFTWARE, READ BEFORE USE")
+    license_at = response.text.index("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION")
+    assert notice_at < license_at
+    assert response.text.rstrip().endswith("limitations under the License.")
+
+
+def test_license_route_serves_the_license_alone_without_a_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    served = tmp_path / "served"
+    served.mkdir()
+    (served / "LICENSE").write_text("license text only\n", encoding="utf-8")
+    monkeypatch.chdir(served)
+    response = client.get("/LICENSE")
+    assert response.status_code == 200
+    assert response.text == "license text only\n"
+
+
 # --- Error paths -------------------------------------------------------------------------------
 
 

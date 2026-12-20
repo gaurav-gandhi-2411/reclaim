@@ -2,6 +2,9 @@
 name = "reclaim"
 version = "1.4.0"
 description = "Rules-first Windows disk-cleanup tool with hard safety gates and fully recoverable actions."
+# ADR-0049: the core is Apache-2.0; NOTICE carries the data-deletion notice.
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [
     { name = "Gaurav Gandhi", email = "gaurav.gandhi2411@gmail.com" }
 ]

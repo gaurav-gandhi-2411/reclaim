@@ -197,7 +197,13 @@ def create_app(
         license_path = Path("LICENSE")
         if not license_path.exists():
             return JSONResponse(status_code=404, content={"detail": "LICENSE file not found"})
-        return Response(content=license_path.read_text(encoding="utf-8"), media_type="text/plain")
+        text = license_path.read_text(encoding="utf-8")
+        # ADR-0049: LICENSE is the verbatim Apache-2.0 text; the data-deletion notice the link
+        # promises ("no-warranty terms") lives in NOTICE, so it is served first when present.
+        notice_path = Path("NOTICE")
+        if notice_path.exists():
+            text = notice_path.read_text(encoding="utf-8") + "\n" + "=" * 78 + "\n\n" + text
+        return Response(content=text, media_type="text/plain")
 
     @app.get("/NOTICES", include_in_schema=False)
     def notices_text() -> Response:
