@@ -239,6 +239,25 @@ def test_the_countable_interval_share_must_reach_half_of_the_estimates() -> None
     assert not v.ship and has(v, "only 80 countable intervals for 161 estimates")
 
 
+def test_a_scenario_of_bare_points_fails_its_own_coverage_floor() -> None:
+    # Missing intervals are misses per scenario too, not only pooled: scenario t answers with
+    # bare points on 20 origins (pooled coverage stays 0.64 / 0.80 = fine either way).
+    r = good()
+    r["cand"]["t@1"] = coherent(20, series="t@1", ivs=False)
+    r["a"]["t@1"] = r["b"]["t@1"] = base(5, 20, "t@1")
+    v = gate(r)
+    assert not v.ship and has(v, "coverage 0.000 < 0.5 on scenario t (20 outcomes)")
+
+
+def test_no_series_with_a_crossing_means_missed_alerts_are_not_assessable() -> None:
+    def quiet(n: int = 100) -> list[OriginResult]:
+        return never("q", n, Unclear("x"), 0)
+
+    r = {"cand": {"q": quiet()}, "a": {"q": quiet()}, "b": {"q": quiet()}}
+    v = gate(r)
+    assert not v.ship and has(v, "no series with a crossing: missed alerts not assessable")
+
+
 def test_per_scenario_coverage_floor_applies_from_ten_outcomes() -> None:
     def with_t(hits: int, n: int) -> Verdict:
         r = {"cand": {"s": coherent(hits=72), "t@1": coherent(n, hits=hits, series="t@1")}}
