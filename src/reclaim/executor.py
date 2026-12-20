@@ -1589,7 +1589,11 @@ def _opaque_aggregate_mismatch(root: FileRecord) -> str | None:
     return None
 
 
-def _direct_delete_directory_mismatch(candidate: Candidate, scan_index: ScanIndex) -> str | None:
+def _direct_delete_directory_mismatch(
+    candidate: Candidate,
+    scan_index: ScanIndex,
+    exclusion_patterns: Sequence[str] | None = None,
+) -> str | None:
     """M1: full-subtree re-verification for an irreversible (`item_method="direct_delete"`)
     DIRECTORY candidate, run immediately before the real `shutil.rmtree`. Unlike every other
     category (`_top_level_identity_mismatch`'s top-level `(dev, ino)` only), a direct-delete
@@ -1636,6 +1640,10 @@ def _direct_delete_directory_mismatch(candidate: Candidate, scan_index: ScanInde
     by row. Condition (c) is untouched and still runs over EVERY live file of the live tree,
     opaque or not. The aggregate check is weaker than the per-file identity it replaces in one
     respect (a file swapped for a same-size one carrying an older-than-newest mtime is not seen).
+
+    O2: `exclusion_patterns` (the validator's user exclusions) is handed to condition (c) so a
+    hardlink sibling inside an excluded path is never probed; it blocks instead. `None` (not
+    obtainable) fails closed there.
     """
     recorded_by_path = {
         record.path.as_posix(): record
@@ -1681,7 +1689,13 @@ def _direct_delete_directory_mismatch(candidate: Candidate, scan_index: ScanInde
             return f"{posix_path}: could not be inspected for hardlinks ({exc})"
         if nlink <= 1:
             continue
-        if check_hardlink_shared_active_install(live_record.path).is_shared_with_other_environment:
+        share = check_hardlink_shared_active_install(
+            live_record.path, exclusion_patterns=exclusion_patterns
+        )
+        if share.shares_with_excluded_path:
+            # Fixed phrase: the excluded sibling's name must not be surfaced anywhere (O2).
+            return f"{posix_path}: hardlink-connected into an excluded location"
+        if share.is_shared_with_other_environment:
             return f"{posix_path}: hardlink-connected into a different live environment"
     return None
 
@@ -1778,9 +1792,14 @@ def _preflight_skip_reason(
 
     if check_file_in_use(candidate.path, is_dir=candidate.is_dir):
         return "file_in_use"
+    # O2: the user's exclusions travel with the check so no excluded sibling is ever probed;
+    # without a validator they are unobtainable (None) and the check fails closed.
+    exclusion_patterns = safety.exclusion_patterns if safety is not None else None
     if (
         item_method != "vault"
-        and check_hardlink_shared_active_install(candidate.path).is_shared_with_other_environment
+        and check_hardlink_shared_active_install(
+            candidate.path, exclusion_patterns=exclusion_patterns
+        ).blocks_unattended_delete
     ):
         return "hardlink_shared_active_install"
 
@@ -1797,7 +1816,9 @@ def _preflight_skip_reason(
                 path=str(candidate.path),
             )
         else:
-            subtree_detail = _direct_delete_directory_mismatch(candidate, scan_index)
+            subtree_detail = _direct_delete_directory_mismatch(
+                candidate, scan_index, exclusion_patterns
+            )
             if subtree_detail is not None:
                 logger.info("executor.identity_mismatch_detected", detail=subtree_detail)
                 return "identity_changed_since_scan"
