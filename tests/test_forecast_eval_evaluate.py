@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 # The honest Theil-Sen reference candidate, the import check, and the held-out evaluation entry.
+import dataclasses
+import sys
+import types
+
 import pytest
 
+from evals.forecast import backtest, heldout, synthetic
 from evals.forecast import evaluate as ev
-from evals.forecast import heldout, synthetic
+from evals.forecast.backtest import OriginResult
 from evals.forecast.forecaster import Estimate, LastWeekDelta, LinearTrend7d, Unclear
 from evals.forecast.series import DAY_S, History
 from evals.forecast.theil_sen import TheilSenReference, theil_sen_slope
@@ -45,6 +50,47 @@ def test_reference_abstains_when_stale_short_flat_or_falling() -> None:
     assert isinstance(ts.forecast(ramp(20, rate_gb=0.0)), Unclear)
     assert isinstance(ts.forecast(ramp(20, rate_gb=-1.0)), Unclear)
     assert ts.forecast(ramp(20, start_gb=900.0)) == Estimate(0.0, 0.0, 0.0)  # already over
+
+
+def test_the_level_is_the_robust_intercept_not_the_last_sample() -> None:
+    h = ramp(20)  # 700 GB at the end; the last sample alone is a 30 GB burst
+    spiked = dataclasses.replace(h, used=(*h.used[:-1], h.used[-1] + 30 * GB))
+    f = TheilSenReference(0.5, 1.5).forecast(spiked)
+    assert isinstance(f, Estimate) and f.point_days == pytest.approx(20.0)  # not 17 d
+
+
+def _from_module(monkeypatch: pytest.MonkeyPatch, **attrs: object) -> object:
+    """An instance whose class lives in a throwaway module holding exactly `attrs`."""
+    mod = types.ModuleType("fake_candidate_module")
+    vars(mod).update(attrs)
+    monkeypatch.setitem(sys.modules, "fake_candidate_module", mod)
+    return type("C", (), {"__module__": "fake_candidate_module", "name": "c"})()
+
+
+def test_forbidden_import_catches_each_forbidden_module_alone_by_import_or_from_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    syn, ho = "evals.forecast.synthetic", "evals.forecast.heldout"
+    assert ev.forbidden_import(_from_module(monkeypatch, syn=synthetic)) == syn
+    assert ev.forbidden_import(_from_module(monkeypatch, generate=synthetic.generate)) == syn
+    assert ev.forbidden_import(_from_module(monkeypatch, h=heldout)) == ho
+    assert ev.forbidden_import(_from_module(monkeypatch, s=heldout.seed_series)) == ho
+    assert ev.forbidden_import(_from_module(monkeypatch, x=1, y="synthetic")) is None
+    assert ev.forbidden_import(_from_module(monkeypatch)) is None
+    assert ev.forbidden_import(_from_module(monkeypatch, bt=backtest)) is None  # helpers are fine
+
+
+def test_the_interval_ratios_are_the_10th_and_90th_percentiles_of_truth_over_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Ratios 0.5, 0.6, ..., 1.5 on in-horizon points -> q10 0.6, q90 1.4. Excluded: a censored
+    # origin and a point beyond the 90-day horizon (ratio 0.1 would drag q10 down).
+    rows = [OriginResult("s", float(i), Estimate(10.0), 5.0 + i, 30.0) for i in range(11)]
+    rows += [OriginResult("s", 99.0, Estimate(10.0), None, 30.0)]
+    rows += [OriginResult("s", 98.0, Estimate(100.0), 10.0, 30.0)]
+    monkeypatch.setattr(ev.heldout, "backtest_forecaster", lambda *a, **k: {"s": rows})
+    ts = ev.calibrate_theil_sen()
+    assert (ts.lo_ratio, ts.hi_ratio) == (pytest.approx(0.6), pytest.approx(1.4))
 
 
 def test_forbidden_import_sees_the_generator_and_the_heldout_wrapper_only() -> None:
