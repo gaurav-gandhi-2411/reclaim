@@ -108,6 +108,7 @@ def test_the_full_report_runs_twenty_held_out_seeds_and_the_honest_reference_get
     rep = json.loads(out.read_text(encoding="utf-8"))
     name = rep["honest_reference"]["name"]
     assert len(rep["provenance"]["held_out_seeds"]) == 20 and rep["provenance"]["base_seed"] == 7
+    assert rep["provenance"]["held_out_seeds"] == list(synthetic.derive_seeds(7))  # --seed is used
     assert [r["seed"] for r in rep["per_seed"]] == rep["provenance"]["held_out_seeds"]
     assert set(rep["per_seed"][0]["forecasters"]) == {
         name,
