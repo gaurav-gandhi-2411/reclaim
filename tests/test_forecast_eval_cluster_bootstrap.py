@@ -14,6 +14,7 @@ from evals.forecast.cluster_bootstrap import (
     FALSE_ALERT,
     FALSE_CROSSING,
     MISSED,
+    N_BOOT,
     Counts,
     Outcome,
     RateCI,
@@ -119,14 +120,79 @@ def test_the_bootstrap_is_a_pure_function_of_the_rng_seed() -> None:
     assert a == b and a != c
 
 
-def test_a_resample_without_alerts_has_a_false_rate_of_zero_not_a_skipped_one() -> None:
-    # One wolf among 3 series: resamples that miss it have no alert at all (rate 0), those that
-    # draw it once or more have rate 1. If empty resamples were skipped the CI would be [1, 1]
-    # and a lone wolf would FAIL outright instead of being INCONCLUSIVE.
+def test_a_resample_without_alerts_is_skipped_not_counted_as_rate_zero_review_4_m1() -> None:
+    # One wolf among 3 series: the resamples that miss it have no alert at all. They have no
+    # false-alert rate, so they are SKIPPED; every remaining resample holds the wolf and is at
+    # rate 1: the CI is [1, 1] and the lone wolf FAILS. (Counted as 0 the CI was [0, 1] and the
+    # same data was merely INCONCLUSIVE: the zeros came from resamples with nothing to judge.)
     ci = bootstrap_rates(
         [wolf("w", 5), Counts(0, 0, 0, 0, 0, 0), Counts(0, 0, 0, 0, 0, 0)], random.Random(0)
     )
-    assert ci[FALSE_ALERT].lo == 0.0 and ci[FALSE_ALERT].hi == 1.0
+    assert ci[FALSE_ALERT].lo == 1.0 and ci[FALSE_ALERT].hi == 1.0
+    assert judge_at_most(ci[FALSE_ALERT], 0.25) is Outcome.FAIL
+    # the same for false crossings: a resample with no no-crossing origin has no such rate
+    only = Counts(4, 10, 0, 0, 0, 0)  # 4 false crossings in 10 no-crossing origins
+    none = Counts(0, 0, 0, 0, 0, 0)
+    fc = bootstrap_rates([only, none, none, none], random.Random(0))[FALSE_CROSSING]
+    assert fc.lo == 0.4 and fc.hi == 0.4  # every resample that has a rate has 4/10
+
+
+def test_every_rate_skips_a_resample_with_a_zero_denominator() -> None:
+    # Coverage and missed already skipped; pin all four so a resample is never read as a zero.
+    one = Counts(1, 2, 1, 2, 1, 2, 1, 1)
+    empty = Counts(0, 0, 0, 0, 0, 0)
+    ci = bootstrap_rates([one, empty, empty, empty, empty, empty], random.Random(3))
+    for name in (FALSE_CROSSING, FALSE_ALERT, COVERAGE, MISSED):
+        assert (ci[name].lo, ci[name].hi) == (ci[name].point, ci[name].point), name
+
+
+def test_the_resample_count_is_pinned_review_4_l3() -> None:
+    # The CI's stability (about +-0.005 on a percentile) rests on this count: lowering it widens
+    # the noise in a verdict near a cap without any test noticing.
+    import inspect
+
+    assert N_BOOT == 1000
+    assert inspect.signature(bootstrap_rates).parameters["n_boot"].default == N_BOOT
+    calls: list[int] = []
+
+    class Spy(random.Random):
+        def choices(self, population, weights=None, *, cum_weights=None, k=1):  # type: ignore[no-untyped-def]
+            calls.append(k)
+            return super().choices(population, weights, cum_weights=cum_weights, k=k)
+
+    bootstrap_rates([clean("a", 4)] * 5, Spy(0))
+    assert len(calls) == 1000 and set(calls) == {5}  # one whole-series resample per draw
+
+
+def test_point_beyond_says_whether_the_point_itself_is_over_the_cap_or_under_the_floor() -> None:
+    from evals.forecast.cluster_bootstrap import point_beyond
+
+    assert point_beyond(RateCI(0.30, 0.1, 0.5, 9), 0.25, "max")
+    assert not point_beyond(RateCI(0.25, 0.1, 0.5, 9), 0.25, "max")  # exactly at the cap
+    assert not point_beyond(RateCI(0.25 + 1e-10, 0.1, 0.5, 9), 0.25, "max")  # inside the slack
+    assert not point_beyond(RateCI(0.20, 0.1, 0.5, 9), 0.25, "max")
+    assert point_beyond(RateCI(0.40, 0.3, 0.7, 9), 0.5, "min")  # under a floor
+    assert not point_beyond(RateCI(0.50, 0.3, 0.7, 9), 0.5, "min")
+    assert not point_beyond(RateCI(0.60, 0.3, 0.7, 9), 0.5, "min")
+    assert not point_beyond(RateCI(None, None, None, 0), 0.25, "max")  # no rate: no label
+    assert not point_beyond(RateCI(math.nan, 0.1, 0.2, 9), 0.25, "max")
+
+
+def test_a_concentrated_failure_has_point_over_cap_and_a_straddling_ci_review_4_m1() -> None:
+    # review 4's bprobe: true pooled false-alert rate 0.50, all false alerts in 5 of 100 series
+    # (190 alerts each, all false), the other 95 raise 10 true alerts. The CI [~0.16, ~0.65]
+    # straddles 0.25 (INCONCLUSIVE, correctly never a ship), but the point 0.50 is 2x the cap.
+    cl = [Counts(0, 0, 190, 190, 0, 0)] * 5 + [Counts(0, 0, 0, 10, 0, 0)] * 95
+    ci = bootstrap_rates(cl, random.Random("bootstrap/1"))[FALSE_ALERT]
+    assert ci.point == pytest.approx(0.5) and ci.lo is not None and ci.hi is not None
+    assert ci.lo < 0.25 < ci.hi and judge_at_most(ci, 0.25) is Outcome.INCONCLUSIVE
+    from evals.forecast.cluster_bootstrap import point_beyond
+
+    assert point_beyond(ci, 0.25, "max")
+    spread = [Counts(0, 0, 5, 10, 0, 0)] * 100  # same 0.50 spread evenly: wholly over the cap
+    assert judge_at_most(bootstrap_rates(spread, random.Random(0))[FALSE_ALERT], 0.25) is (
+        Outcome.FAIL
+    )
 
 
 def test_an_empty_scope_has_no_rates() -> None:
