@@ -18,16 +18,27 @@ so no new user-visible string spells the product name.
 
 One module, `cause_text`, used by both alerts. Input: the volume's growth `T` over the window and
 the existing attribution (`growth.contributors`: drilled, non-overlapping, exclusion-filtered
-rows). A share is always of `T`, never of the attributed part.
+rows). The share base is `B = max(T, P)`, where `T` is the volume's net growth and `P` the sum
+of the growing folders: a share of the attributed part alone would make 10 GiB of a 50 GiB jump
+read as "mostly", and a share of net `T` alone would make +30 GiB of one folder read as "mostly"
+of a +6 GiB net when other folders shrank by 20.
 
-- **majority**: the top item (>= 1 GiB) explains more than 50% of `T`:
+- **majority**: the top item (>= 1 GiB) explains more than 50% of `B`, and `P <= T`:
   `C: grew 18.0 GiB in 3 days, mostly sess (agent scratch for proj)`.
-- **named**: no majority, but the top 2-3 items (each >= 1 GiB) together explain >= 50% of `T`:
+- **named**: no majority, but the top 1-3 items (each >= 1 GiB) together explain >= 50% of `B`
+  (a single item at exactly half is named with its size):
   `C: grew 20.0 GiB in 3 days: alpha 8.0 GiB, bravo 7.0 GiB, charlie 5.0 GiB`.
-- **spread**: growth exists but no 3 folders explain half of it: `..., spread across many folders`.
+- **offset** (`P > T`, others shrank): never "mostly"; the sentence is net and names the growers
+  with signed sizes: `C: grew 6.0 GiB net in 3 days: alpha +30.0 GiB, partly offset by other
+  folders shrinking`. A `T` of zero or below reads `C: changed +0.0 GiB net in 3 days: ...`; a
+  NaN or negative `T` adds nothing to `B`.
+- **spread**: growth exists but no 3 folders explain half of `B`: `..., spread across many folders`.
 - **none**: no folder-level attribution (store has no fresh keys): `..., cause not attributed
   (no recent folder history)`. Stale keys are dropped by the existing freshness limits, so stale
-  attribution lands here instead of being quoted.
+  attribution lands here instead of being quoted. If excluded projects grew by more than half
+  of `T`, it reads `..., mostly in excluded projects (+18.0 GiB, not itemised)` instead. The 80%
+  line stays silent in the none case (as on main) and, unlike the first draft, still shows a cause
+  when the net is zero but a folder grew (cleanup plus regrowth).
 
 Labels are only those attribution already gives: a `scratch` root reads "agent scratch for
 `<project>`", every other kind keeps its own label (cache name, top-level folder, opaque folder).
@@ -36,10 +47,18 @@ dashboard use it); the alert words the sentence from the same window and growth.
 
 **Exclusions.** (1) Series are filtered by `hide_excluded` (path patterns: `[safety] deny` and
 `*name*` globs, case-folded) before any text is built, as before. (2) New second line: a key whose
-label, project or session itself matches an exclusion pattern is dropped even if its path does
-not, so a name cannot arrive through a label. (3) The only mention of excluded projects is one
-sentence, `Excluded projects: +30.0 GiB (not itemised)`, from the existing aggregate series, shown
-at >= 1 GiB, with no name, path or breakdown. Dropped keys never raise a share: shares are of `T`.
+label, project or session matches an exclusion pattern, as written or as a Claude project slug
+(`secret_proj` appears as `secret-proj`, `*/work/proj/*` as `C--work-proj`), is dropped even if its
+path does not match. The slug match is `safety.slug_excluded`, factored out of
+`agent_artifacts._slug_excluded` (now a thin wrapper) rather than duplicated. It fails closed: a
+text that cannot be checked is treated as excluded. This is a best-effort layer, not a proof:
+`re:` patterns are not applied to slugs, and a name that is in no label, project, session or path
+is invisible to it. The same label was printed on main, so this also closes a pre-existing gap.
+(3) The only mention of excluded projects is one sentence,
+`Excluded projects: +30.0 GiB (not itemised)`, from the existing machine-wide aggregate series,
+shown at >= 1 GiB, with no name, path or breakdown. The aggregate is not per volume, so it is
+shown only when the store tracks exactly one volume and omitted otherwise. Dropped keys never
+raise a share.
 
 Thresholds, defaults and the opt-in gate are unchanged. `branding.PRODUCT_NAME` is added as the
 single source for user-visible naming (routed into the growth toast sender only); AppUserModelID,
@@ -47,8 +66,8 @@ task names, paths and package names are not touched (rename migration 1c).
 
 ## Consequences
 
-- Existing toast texts change (tests updated). The 80% line now needs the volume's own growth to
-  be fresh and >= 1 GiB; it was previously shown if any contributor reached 1 GiB.
+- Existing toast texts change (tests updated). The 80% line keeps main's trigger (any fresh
+  contributor >= 1 GiB).
 - **The button is not in this change.** `reclaim-notify:` is registered by the installer with a
   command that ignores the URI and always snoozes, so a second button on that scheme would snooze;
   the dashboard has no URL route and is not running when a scheduled task fires. A button needs
