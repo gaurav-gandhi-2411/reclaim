@@ -246,3 +246,55 @@ def test_directory_reverify_refuses_a_file_shared_with_an_excluded_path(
     assert _EXCLUDED not in detail.lower()
     assert unavailable is not None  # patterns not obtainable -> fail closed
     assert resolved == []
+
+
+def test_directory_reverify_passes_an_unexcluded_hardlink_when_patterns_are_threaded(
+    tmp_path: Path,
+) -> None:
+    """Call site 2 reached through `_preflight_skip_reason`: the validator's patterns must be
+    threaded down, otherwise the default `None` fails closed and refuses EVERY nlink>1 file."""
+    target = tmp_path / "victim"
+    target.mkdir()
+    inside = target / "six.py"
+    inside.write_bytes(b"shared-module-content")
+    outside = tmp_path / "plainproj" / "six_alias.py"  # not excluded, no environment markers
+    outside.parent.mkdir()
+    os.link(inside, outside)
+    safety = SafetyValidator(Config(safety=SafetyConfig(deny=list(_PATTERNS))))
+
+    with ScanIndex(tmp_path / "index.sqlite3") as index:
+        scan_tree(target, index)
+        reason = executor_module._preflight_skip_reason(
+            _candidate(target, is_dir=True, retention_days=None),
+            item_method="direct_delete",
+            scan_index=index,
+            allowed_roots=None,
+            safety=safety,
+        )
+
+    assert reason is None
+
+
+@pytest.mark.parametrize(
+    ("dir_name", "pattern"),
+    [
+        ("SecretProj", "*secretproj*"),
+        ("secretproj", "*SECRETPROJ*"),
+        ("SecretProj", "*SecretProj*"),
+    ],
+)
+def test_excluded_sibling_matches_regardless_of_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_name: str, pattern: str
+) -> None:
+    cache_file = tmp_path / "cache" / "six.py"
+    cache_file.parent.mkdir()
+    cache_file.write_bytes(b"shared-module-content")
+    venv = _make_venv(tmp_path / dir_name / ".venv")
+    os.link(cache_file, venv / "Lib" / "site-packages" / "six.py")
+    resolved = _recording_environment_root(monkeypatch)
+
+    result = check_hardlink_shared_active_install(cache_file, exclusion_patterns=(pattern,))
+
+    assert result.shares_with_excluded_path is True
+    assert result.blocks_unattended_delete is True
+    assert resolved == []
