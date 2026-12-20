@@ -15,7 +15,11 @@ bit us. Read `docs/RESUME.md` first (it is the living checkpoint).
    `shipdoc-extract` or `intent-router`** (under `C:\Users\gaura\ml-projects\`, incl. worktrees, venvs,
    data, models, caches): no deletions, no cache/data/model removal, no git operations, no tags, no
    worktree changes. Any reclaim cleanup run keeps them on its exclusion list and its report states
-   that none appeared among applied candidates.
+   that none appeared among applied candidates. **Backups and copies count as excluded (owner
+   decision 2026-12-20)**, wherever they live: any folder whose name contains a full project name
+   (e.g. `C:\Users\gaura\backup-fr-en-transformer-20261004-110527`), and any `fr-en-*` sibling.
+   `scripts/hard_exclusion.py` (`EXCLUDED_PREFIXES` + `EXCLUDED_NAMES`) enforces this from the path
+   string before any stat; a 19 Dec dry run walked such a backup before the rule existed.
 3a. **Never copy the real index (`reclaim_index.sqlite3`, ~5 GB) with a bare `Copy-Item`/`shutil.copy`.**
    Use `scripts/scratch_index.py` (`with scratch_index_copy(src) as db:` or
    `python scripts/scratch_index.py SRC -- cmd {DB}`): it refuses without 2x free space and always

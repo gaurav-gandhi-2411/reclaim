@@ -11,7 +11,11 @@ DAY_S = 86400.0
 THRESHOLD_FRAC = 0.90  # "C: reaches 90%": the parameter every function takes, never a literal
 
 
-MAX_GAP_S = 12 * 3600.0  # a longer hole between consecutive samples ends a continuous stretch
+MAX_GAP_S = 12 * 3600.0  # the newest sample may be at most this old at the origin (staleness)
+# A longer hole between consecutive samples ends a continuous stretch. 12.5 h, not 12: two dropped
+# samples on a 4 h cadence leave a 12 h gap that sampling jitter (+-10 min each) stretches to
+# 12 h 20 min at worst, and that routine loss must not break continuity (review 3 L1).
+MAX_CONTINUITY_GAP_S = 12.5 * 3600.0
 
 
 @dataclass(frozen=True)
@@ -43,7 +47,7 @@ class History:
         every forecaster, baselines and candidates alike, must return Unclear when this holds."""
         return not self.t or self.as_of - self.t[-1] > max_gap_s
 
-    def continuous_days(self, max_gap_s: float = MAX_GAP_S) -> float:
+    def continuous_days(self, max_gap_s: float = MAX_CONTINUITY_GAP_S) -> float:
         """Length in days of the trailing stretch (ending at the last sample) whose consecutive
         samples are all <= max_gap_s apart. A long calendar span with holes does not count."""
         if not self.t:

@@ -4,8 +4,12 @@ from __future__ import annotations
 #   evaluate_candidate(candidate, base_seed=<chosen at gate time>)
 # derives N_HELD_OUT seeds from the base seed, generates fresh randomised series for them, runs
 # the baselines and the candidate, fits the reference interval on the calibration seeds, and
-# hands the lot to gate.ship_gate. The base seed is meant to be picked when the gate is run; the
-# committed report records the one it used, which therefore does not help the NEXT run.
+# hands the lot to gate.ship_gate. The base seed is meant to be picked when the gate is run (the
+# CLI draws it with secrets.randbits); the committed report records the one it used, which
+# therefore does not help the NEXT run. The default is N_HELD_OUT = 100 seeds: fewer leave the
+# bootstrapped rates inconclusive more often (and < 20 is refused). Threat model: see gate.py; in
+# short, randomisation defeats OFFLINE knowledge, it does not defeat an oracle that runs in this
+# process, and the import check below is a shallow tripwire for the obvious one.
 import inspect
 import statistics
 import sys
@@ -29,8 +33,10 @@ def forbidden_import(candidate: object) -> str | None:
     """The name of a forbidden module (the generator, or the held-out machinery that wraps it)
     that the candidate's own module has imported, or None. Shallow by design: it sees `import
     evals.forecast.synthetic [as x]` and `from ... import name` at the top of the candidate's
-    module, not an indirect import or a copied generator. Held-out randomisation is the defence;
-    this makes the contract explicit and catches the obvious oracle."""
+    module, not an indirect import or a copied generator, and not a generator fetched from
+    sys.modules or a backtest frame read at call time. It is a TRIPWIRE: it states the contract
+    and catches the obvious oracle. It is not a defence against an oracle in the gate's own
+    process (nothing here can be; see gate.py for the threat model and the hardening path)."""
     module = sys.modules.get(type(candidate).__module__)
     if module is None:
         return None
@@ -121,7 +127,8 @@ def evaluate_candidate(
     check_imports: bool = True,
     frac: float = THRESHOLD_FRAC,
 ) -> GateRun:
-    """The gate verdict over `n_seeds` (>= 20) held-out seeds derived from `base_seed`.
+    """The gate verdict over `n_seeds` (default 100, >= 20) held-out seeds derived from `base_seed`.
+    `base_seed` also keys the opaque history keys, the visiting order and the bootstrap RNG.
 
     `reference` is fitted on the calibration seeds when not given; `baseline_results` lets a
     caller that gates many candidates reuse one baseline run for the same (base_seed, n_seeds).
@@ -139,13 +146,13 @@ def evaluate_candidate(
         early.append(f"candidate module imports {bad}: it could regenerate the held-out data")
     if early:
         return GateRun(base_seed, seeds, Verdict(False, early), ref, [])
-    series = heldout.seed_series(seeds)
+    series = heldout.seed_series(seeds, base_seed)
     results: Results = (
         dict(baseline_results)
         if baseline_results is not None
-        else heldout.run_forecasters(bases, series, frac)
+        else heldout.run_forecasters(bases, series, frac, base_seed)
     )
-    results[candidate.name] = heldout.backtest_forecaster(candidate, series, frac)
-    verdict = ship_gate(candidate.name, [b.name for b in bases], results, ref)
+    results[candidate.name] = heldout.backtest_forecaster(candidate, series, frac, base_seed)
+    verdict = ship_gate(candidate.name, [b.name for b in bases], results, ref, rng_seed=base_seed)
     table = per_seed_table(candidate.name, results, seeds)
     return GateRun(base_seed, seeds, verdict, ref, table, results)

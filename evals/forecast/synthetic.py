@@ -7,10 +7,18 @@ from __future__ import annotations
 # pure function of (spec, seed). The ground truth is the first crossing of the generated path
 # itself, noise included (see backtest.first_crossing).
 #
+# Layout randomisation (review 3 H1). The scenario timeline is not the same for every seed: the
+# level shift lands on day 30-70 instead of always day 50, the weekly cleanups run at a random
+# phase, and a random prefix of 3-28 days is cropped off every series, so a candidate that
+# indexes "days since the first sample" (or keys on t[0]) learns nothing about the scenario. The
+# layout draws come from their own Random so they do not disturb the noise stream.
+#
 # Seed roles. SEED is the base seed of the committed report. The ship gate never scores a single
 # seed: it scores N_HELD_OUT seeds derived from a base seed chosen at gate time (derive_seeds),
 # and calibrates its reference interval on CALIBRATION_SEEDS, which are disjoint from every
-# held-out set (the gate refuses an overlap).
+# held-out set (the gate refuses an overlap). N_HELD_OUT is 100: at 20 seeds the false-alert
+# rates the gate caps are driven by about 20 series per scenario and a verdict flipped with the
+# base seed (review 3 B1).
 import hashlib
 import math
 import random
@@ -19,16 +27,19 @@ from dataclasses import dataclass, field
 from evals.forecast.series import DAY_S, Series
 
 SEED = 42
-N_HELD_OUT = 20  # held-out seeds a gate verdict is computed over
+N_HELD_OUT = 100  # held-out seeds a gate verdict is computed over (see header)
 N_CALIBRATION = 10
 GB = 1e9
 MIN_TOTAL_GB = 256.0
 MAX_TOTAL_GB = 4096.0
 STEP_S = 4 * 3600.0
 JITTER_S = 600.0  # sample times wobble +-10 min around the 4 h grid
-P_MISSING = 0.01  # a sample is dropped with this probability (two in a row break continuity)
+P_MISSING = 0.01  # a sample is dropped with this probability; 3 in a row break continuity
 START_JITTER = 0.05  # starting fill moves +-5 points around the scenario's nominal fill
 DAYS = 120
+SHIFT_DAY_SCALE = (0.6, 1.4)  # level_shift lands on day 30-70 (nominal 50)
+CROP_MIN_DAYS = 3.0  # a random prefix of this many days...
+CROP_MAX_DAYS = 28.0  # ...to this many is cropped off every series (review 3 H1)
 T0_MIN = 1_767_225_600.0  # 2026-01-01; start times are drawn from the 2 years after it
 
 
@@ -50,7 +61,9 @@ class Spec:
 
 
 SPECS: tuple[Spec, ...] = (
-    Spec("steady_growth", 0.60, 0.0035, 0.005, notes="crosses 90% near day 86 (+- fill draw)"),
+    Spec(
+        "steady_growth", 0.60, 0.0035, 0.005, notes="crosses 90% near day 86 of the uncropped path"
+    ),
     Spec("steady_with_bursts", 0.60, 0.0025, 0.005, n_bursts=4, notes="four +2% step downloads"),
     Spec("growth_weekly_cleanup", 0.65, 0.006, 0.005, cleanup_every_days=7, cleanup_frac=0.02),
     Spec("flat_noise", 0.75, 0.0, 0.008, notes="truth: never crosses"),
@@ -81,6 +94,11 @@ def generate(spec: Spec, seed: int = SEED) -> Series:
     t0 = T0_MIN + rng.uniform(0.0, 2 * 365 * DAY_S)
     start = min(max(spec.start_frac + rng.uniform(-START_JITTER, START_JITTER), 0.05), 0.85)
     burst_days = sorted(rng.uniform(5, DAYS - 5) for _ in range(spec.n_bursts))
+    layout = random.Random(f"{seed}/{spec.name}/layout")  # noqa: S311 -- simulation, not crypto
+    shift_scale = layout.uniform(*SHIFT_DAY_SCALE)
+    cleanup_phase = layout.uniform(0.0, spec.cleanup_every_days)
+    crop_days = layout.uniform(CROP_MIN_DAYS, CROP_MAX_DAYS)
+    shift_day = spec.shift_day * shift_scale
     ts: list[float] = []
     used: list[float] = []
     for i in range(DAYS * 6 + 1):
@@ -88,13 +106,13 @@ def generate(spec: Spec, seed: int = SEED) -> Series:
         level = start + spec.rate_frac_day * day
         level += spec.burst_frac * sum(day >= b for b in burst_days)
         if spec.cleanup_every_days:
-            level -= spec.cleanup_frac * int(day // spec.cleanup_every_days)
-        if spec.shift_day and day >= spec.shift_day:
+            level -= spec.cleanup_frac * int((day + cleanup_phase) // spec.cleanup_every_days)
+        if shift_day and day >= shift_day:
             level += spec.shift_frac
         level += rng.gauss(0.0, spec.noise_frac)
         jitter = rng.uniform(-JITTER_S, JITTER_S) if i else 0.0
         dropped = i > 0 and rng.random() < P_MISSING
-        if not dropped:
+        if not dropped and day >= crop_days:  # the cropped prefix is generated, then discarded
             ts.append(t0 + i * STEP_S + jitter)
             used.append(min(max(level, 0.0), 1.0) * total)
     params: dict[str, object] = {k: v for k, v in vars(spec).items() if k != "notes"}
@@ -104,6 +122,9 @@ def generate(spec: Spec, seed: int = SEED) -> Series:
         t0=t0,
         start_frac_drawn=round(start, 4),
         burst_days=[round(b, 2) for b in burst_days],
+        shift_day_drawn=round(shift_day, 2),
+        cleanup_phase_days=round(cleanup_phase, 2),
+        crop_days=round(crop_days, 2),
     )
     return Series(spec.name, tuple(ts), tuple(used), (total,) * len(ts), "synthetic", params)
 
