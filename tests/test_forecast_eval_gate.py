@@ -749,6 +749,15 @@ def test_a_scenario_coverage_floor_is_judged_on_the_ci_too() -> None:
     assert term(ok, "scenario t", "coverage")["outcome"] == "pass"  # type: ignore[index]
 
 
+def test_the_gate_resamples_n_boot_1000_times_by_default_review_4_l3() -> None:
+    import inspect
+
+    from evals.forecast.cluster_bootstrap import N_BOOT
+
+    assert N_BOOT == 1000
+    assert inspect.signature(ship_gate).parameters["n_boot"].default == N_BOOT
+
+
 def test_the_bootstrap_rng_is_a_pure_function_of_the_rng_seed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
