@@ -235,6 +235,21 @@ def test_the_report_says_inconclusive_run_more_seeds_and_lists_the_rate_cis() ->
     assert "INCONCLUSIVE: run more seeds" in text and "ship = **False**" in text
     assert "scenario level_shift false alert: 0.217 [0.170, 0.260] over 100 series" in text
     assert "must be <= 0.250: **inconclusive**" in text
+    assert "  - inconclusive: false-alert rate 0.217 (95% CI 0.17-0.26): run more seeds" in text
+
+
+def test_the_baseline_gate_verdicts_use_the_runs_base_seed_for_their_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeds: list[object] = []
+
+    def stub(*a: object, **k: object) -> object:
+        seeds.append(k.get("rng_seed"))
+        return cli.gt.Verdict(False, ["stub"], {}, {})
+
+    monkeypatch.setattr(cli.gt, "ship_gate", stub)
+    out = cli.gate_verdicts({"a": {}, "b": {}}, None, base_seed=555)  # type: ignore[dict-item]
+    assert seeds == [555, 555] and set(out) == {"a", "b"}
 
 
 def test_git_state_fails_closed_outside_a_repository(
