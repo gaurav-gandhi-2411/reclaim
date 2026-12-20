@@ -55,3 +55,4 @@ it. These numbers are used by more than one ADR: 0032.
 | 0046 | [Disk growth attribution](0046-disk-growth-attribution.md) |
 | 0047 | [Delete postcondition and extended-length paths](0047-delete-postcondition-and-extended-paths.md) |
 | 0048 | [A folder rename waits out a brief third-party hold](0048-rename-waits-out-a-brief-third-party-hold.md) |
+| 0049 | [The core is licensed Apache-2.0](0049-apache-2-0-core-license.md) |
