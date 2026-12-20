@@ -1,6 +1,6 @@
 # Disk growth attribution: eval on this machine's real logs
 
-Produced by `python evals/growth/growth_eval.py` at commit `bf9fa67f1c08bc8dfbf545c3fdd655978e3a60dc` (code and fixtures);
+Produced by `python evals/growth/growth_eval.py` at commit `963a3fb9926770577d87173314c94c5bc26212d9` (code and fixtures);
 machine-readable twin: `reports/growth_eval.json`. Ground truth:
 `evals/fixtures/growth/events.json` (5 evaluable of 12 documented events). Detector = `reclaim.growth.detect_anomalies`
 with spec defaults (window freshness 6 h / 1 h), replayed unchanged; baseline = alert
@@ -213,8 +213,8 @@ to be tested honestly.
 ## Fixture SHA-256 (line endings normalised to LF)
 
 - `attrib.csv`: `e2cf6034ee47598e49f66bd85b5906d506503d97b55ea5fc4e7d21ed07e7a8df`
-- `census.csv`: `9af4404d540dfabcc3ef8a6ec320aa1db0b4e655d172cee78b2ad8e1dcf309b1`
+- `census.csv`: `8e207f43adf95c2cabee5471cc3714c575fedf99f291ca9ccba44ec2b003e63f`
 - `events.json`: `71e2a9d10fe58db3002260cf3d5929c55e2dc68d12476a5de74d841bf182c437`
 - `jobs.csv`: `73ea0cb7aaf1098c7643496900992e4c522d1c76510bae7e6f4b5ccaa872ab2d`
-- `meta.json`: `ff2d25040604c86252c4dfd76b64a772b325b179ec19d954dd4e3b1234b21863`
+- `meta.json`: `9b454179972573d98ebc73a994490ab38688585a391738a18f4d6b116b35ef01`
 - `watchdog.csv`: `083c456a735fa186d0c04a3db6c55466a19793e7a2460e153f19beae22d9758f`

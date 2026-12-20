@@ -6,6 +6,7 @@ from __future__ import annotations
 # measurement reported in reports/growth_eval.md, not a pass/fail threshold set on 30 hours of
 # data. Committed fixtures only: no D: access, no machine state.
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -13,6 +14,9 @@ import growth_eval as ge
 import pytest
 
 ROOT = ge.ROOT
+sys.path.insert(0, str(ROOT / "scripts"))
+from hard_exclusion import is_excluded  # noqa: E402 -- needs the scripts dir on sys.path
+
 FORBIDDEN = ("fr-en-transformer", "shipdoc-extract", "intent-router")  # hard exclusion list
 
 
@@ -28,10 +32,25 @@ def test_fixtures_load_within_size_budget() -> None:
         assert ge.load_rows(source), f"{source} is empty"
 
 
+def _published_growth_files() -> list[Path]:
+    """Every fixture under evals/fixtures/growth/ plus the two published growth reports."""
+    files = [p for p in sorted(ge.FIXTURES.rglob("*")) if p.is_file()]
+    return [*files, ROOT / "reports" / "growth_eval.json", ROOT / "reports" / "growth_eval.md"]
+
+
 def test_fixtures_never_name_an_excluded_project() -> None:
-    for path in ge.FIXTURES.iterdir():
-        text = path.read_text().lower()
-        assert not any(name in text for name in FORBIDDEN), path.name
+    # The same matcher the tools use (prefixes `fr-en-`, `intent-router`, `shipdoc-extract` on any
+    # path component, plus full names anywhere), applied to EVERY token of EVERY published file:
+    # the old full-name check let 60 `fr-en-wt-*` worktree rows through. Tokens are split on
+    # separators so a path embedded in prose, a CSV cell or a JSON string is judged on its own.
+    # `FORBIDDEN` is kept as a plain substring backstop for names glued to other text.
+    files = _published_growth_files()
+    assert len(files) >= 8
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert not any(name in text.lower() for name in FORBIDDEN), path.name
+        for token in re.split(r"""[\s,;|"'`()\[\]{}=<>]+""", text):
+            assert not is_excluded(token), (path.name, token)
 
 
 def test_every_event_is_cited_to_an_existing_doc_line() -> None:

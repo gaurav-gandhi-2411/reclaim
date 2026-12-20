@@ -179,36 +179,6 @@ ts,key,bytes
 2026-10-09T15:34:25,C:\Users\gaura\ml-projects\expense-tracker,2385481182
 2026-10-09T15:34:25,C:\Users\gaura\ml-projects\expense-tracker\.venv,1161034519
 2026-10-09T15:34:25,C:\Users\gaura\ml-projects\expense-tracker\frontend,1007902658
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-audit,1209148837
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-audit\.venv,1200319230
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-baseline,1226519008
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-baseline\.venv,1200360076
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-bootstrap,1209051814
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-bootstrap\.venv,1200333017
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-comet,1262878245
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-comet\.venv,1206254637
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-decode,1248198193
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-decode\.venv,1204438110
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-eval,1246834500
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-eval\.venv,1204170083
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-extend,1247261744
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-extend\.venv,1204149656
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-final,1210280693
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-final-b,4656975131
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-final-b\.venv,1200361770
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-final-b\envs,3431612098
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-final\.venv,1200352892
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-gapv2,1219755808
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-gapv2\.venv,1200418396
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-prep,1208903059
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-prep\.venv,1200297043
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-probe,1214026885
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-probe\.venv,1204120572
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-prod,1701386297
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-prod\.venv,1200348901
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-prod\runs,480857442
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-pullverify,1210255321
-2026-10-09T15:34:25,C:\Users\gaura\ml-projects\fr-en-wt-pullverify\.venv,1200375086
 2026-10-09T15:34:25,C:\Users\gaura\ml-projects\gg-portfolio,2223189795
 2026-10-09T15:34:25,C:\Users\gaura\ml-projects\gg-portfolio-wt-dir-a,1767967921
 2026-10-09T15:34:25,C:\Users\gaura\ml-projects\gg-portfolio-wt-dir-a\node_modules,1165395033
@@ -344,7 +314,7 @@ ts,key,bytes
 2026-10-09T15:34:25,C:\Windows\WinSxS,16962564537
 2026-10-09T15:34:25,C:\Windows\assembly,1222038991
 2026-10-09T15:34:25,C:\Windows\servicing,505284434
-2026-10-09T15:34:25,Excluded projects,31381471114
+2026-10-09T15:34:25,Excluded projects,52452946649
 2026-10-09T15:34:25,__done__,706
 2026-10-12T21:31:43,C:\Program Files,14901727739
 2026-10-12T21:31:43,C:\Program Files (x86),12187257083
@@ -532,36 +502,6 @@ ts,key,bytes
 2026-10-12T21:31:43,C:\Users\gaura\ml-projects\expense-tracker,2385481182
 2026-10-12T21:31:43,C:\Users\gaura\ml-projects\expense-tracker\.venv,1161034519
 2026-10-12T21:31:43,C:\Users\gaura\ml-projects\expense-tracker\frontend,1007902658
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-audit,1209148837
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-audit\.venv,1200319230
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-baseline,1226519008
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-baseline\.venv,1200360076
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-bootstrap,1209051814
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-bootstrap\.venv,1200333017
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-comet,1262878245
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-comet\.venv,1206254637
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-decode,1248198193
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-decode\.venv,1204438110
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-eval,1246834500
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-eval\.venv,1204170083
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-extend,1247261744
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-extend\.venv,1204149656
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-final,1210280693
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-final-b,4656975131
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-final-b\.venv,1200361770
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-final-b\envs,3431612098
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-final\.venv,1200352892
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-gapv2,1219755808
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-gapv2\.venv,1200418396
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-prep,1208903059
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-prep\.venv,1200297043
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-probe,1214026885
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-probe\.venv,1204120572
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-prod,1701386297
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-prod\.venv,1200348901
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-prod\runs,480857442
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-pullverify,1210255321
-2026-10-12T21:31:43,C:\Users\gaura\ml-projects\fr-en-wt-pullverify\.venv,1200375086
 2026-10-12T21:31:43,C:\Users\gaura\ml-projects\gg-portfolio,2360135265
 2026-10-12T21:31:43,C:\Users\gaura\ml-projects\gg-portfolio-verify306,1674595647
 2026-10-12T21:31:43,C:\Users\gaura\ml-projects\gg-portfolio-verify306\node_modules,1172980367
@@ -745,5 +685,5 @@ ts,key,bytes
 2026-10-12T21:31:43,C:\Windows\WinSxS,16962564537
 2026-10-12T21:31:43,C:\Windows\assembly,1222038991
 2026-10-12T21:31:43,C:\Windows\servicing,505284434
-2026-10-12T21:31:43,Excluded projects,31381471114
+2026-10-12T21:31:43,Excluded projects,52452946649
 2026-10-12T21:31:43,__done__,2153
