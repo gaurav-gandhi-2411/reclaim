@@ -8,20 +8,48 @@ from __future__ import annotations
 # scores as a coverage hit, a handful of intervals on self-selected origins. Each term below
 # closes one of those; all of them fail CLOSED (missing/NaN/empty never passes).
 #
-# What this module does NOT defend against, and what does:
-#  - Memorisation. ship_gate scores whatever results it is given; evaluate.evaluate_candidate
-#    gives it N >= 20 held-out seeds derived from a base seed chosen at gate time (synthetic
-#    series randomise start time, disk size, fill and cadence per (seed, name)), so a table built
-#    from any earlier run or committed seed does not match. That randomisation is the real
-#    defence. evaluate.py also fails a candidate whose module imports evals.forecast.synthetic or
-#    .heldout, but that check is shallow (an indirect import or a copied generator passes it); it
-#    documents the contract, it does not enforce it.
-#  - Candidates must give Unclear when History.is_stale() (see forecaster.Forecaster).
+# Review 3 made the verdict a three-way outcome that no longer flips with the base seed. The
+# honest Theil-Sen reference shipped on 14 of 20 base seeds because its level_shift false-alert
+# rate (mean 0.217, sd 0.051 across base seeds) sat next to the 0.25 cap and rests on only ~20
+# series. Now: (1) 100 held-out seeds by default; (2) the false-crossing rate, the false-alert
+# rate and the per-scenario coverage floor are judged on a series-cluster bootstrap CI
+# (cluster_bootstrap.py): FAIL when the whole CI is beyond the cap/floor, PASS when it is wholly
+# inside, INCONCLUSIVE when it straddles ("run more seeds"); the verdict is "ship" only when every
+# term passes, and an inconclusive term never ships; (3) the false-alert cap is relative as
+# well as absolute, see MAX_FALSE_ALERT_RATE.
+#
+# Threat model, stated exactly. The party being guarded against is the candidate's AUTHOR, who is
+# the project itself: a mistake or a convenient shortcut, not a hostile third party. This gate
+# CANNOT detect an oracle that runs in the same process as the gate (it can read the backtest's
+# stack frame, take the generator out of sys.modules, brute-force small base seeds): that code
+# sees what the gate sees. What the held-out machinery does defeat is OFFLINE knowledge (a table or
+# regenerated copy of the committed set or of an earlier run) and inference from labels, order
+# and day indices; the per-run random base seed (secrets.randbits in the CLI) removes the guessable
+# part of the seed. The import check in evaluate.py is a TRIPWIRE for the obvious oracle and is
+# shallow by design (an indirect import or a copied generator passes it). The hardening path,
+# not built here, is running each candidate in a subprocess that is handed histories over a pipe
+# and never the generator, the seeds or the series.
+#
+# Candidates must give Unclear when History.is_stale() (see forecaster.Forecaster).
 import math
+import random
 import statistics
 from dataclasses import dataclass, field
 
 from evals.forecast.backtest import OriginResult
+from evals.forecast.cluster_bootstrap import (
+    COVERAGE,
+    FALSE_ALERT,
+    FALSE_CROSSING,
+    N_BOOT,
+    Counts,
+    Outcome,
+    RateCI,
+    bootstrap_rates,
+    judge_at_least,
+    judge_at_most,
+    series_counts,
+)
 from evals.forecast.forecaster import Estimate
 from evals.forecast.heldout import scenario_of
 from evals.forecast.metrics import (
@@ -37,7 +65,17 @@ from evals.forecast.metrics import (
 
 COVERAGE_TOL = 0.10  # pooled coverage must land in [0.70, 0.90] for a nominal 0.80
 MAX_FALSE_CROSSING_RATE = 0.10  # of origins with no crossing, at most 10% may forecast one
-MAX_FALSE_ALERT_RATE = 0.25  # a channel wrong more than 1 alert in 4 gets muted by users
+# A channel wrong more than 1 alert in 4 gets muted by users: the ABSOLUTE cap. It is also
+# RELATIVE (review 3 B1c): the cap in force for a scope is max(0.25, best baseline's rate in
+# that scope + FALSE_ALERT_REL_MARGIN). Reason: the rate is a property of the scenario's
+# difficulty as much as of the candidate (a noisy disk makes every forecaster cry wolf), so a
+# candidate that is no worse than the best thing already shipped (the baselines) plus a 5-point
+# margin should not be refused for the scenario being hard, while the absolute 0.25 still binds
+# wherever the baselines are good. The margin is a tolerance for sampling noise, fixed before
+# any measurement and not tuned on the held-out seeds.
+MAX_FALSE_ALERT_RATE = 0.25
+FALSE_ALERT_REL_MARGIN = 0.05
+MAX_MISSED_FRAC = 0.20  # absolute ceiling on missed alerts, next to <= the best baseline's
 MIN_RATE_N = 5  # per-scenario rate caps need >= 5 origins/alerts behind them (pooled always)
 MAE_IMPROVEMENT = 0.98  # candidate MAE <= 0.98 x each baseline's: >= 2% better (champion rule)
 ABSTAIN_MARGIN = 0.10  # may abstain at most this much more than the best baseline...
@@ -52,10 +90,22 @@ TOL = 1e-9  # float slack on every boundary comparison
 
 @dataclass(frozen=True)
 class Verdict:
+    """ship is True only when `reasons` (terms that FAILED) and `inconclusive` (terms whose CI
+    straddles its cap/floor) are both empty. `status` names the three outcomes."""
+
     ship: bool
     reasons: list[str]
     per_series_wins: dict[str, bool] = field(default_factory=dict)  # per scenario: beats all
     details: dict[str, object] = field(default_factory=dict)  # the numbers behind the verdict
+    inconclusive: list[str] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        """ "ship", "fail" (some term failed or the run was refused) or "inconclusive" (nothing
+        failed, but at least one rate's CI straddles its cap: run more seeds)."""
+        if self.ship:
+            return "ship"
+        return "fail" if self.reasons or not self.inconclusive else "inconclusive"
 
 
 def interval_problem(f: Estimate) -> str | None:
@@ -79,25 +129,86 @@ def _over(x: float | None, cap: float) -> bool:
     return x is not None and not x <= cap + TOL  # NaN counts as over
 
 
-def _rate_reasons(label: str, s: Summary, reasons: list[str]) -> None:
-    """False-crossing and false-alert caps. Pooled always; per scenario only with >= MIN_RATE_N
-    origins/alerts behind the rate, so one stray alert on a busy scenario is not a veto. The
-    exception (review 2 M2): on a scenario where nothing ever crosses, every alert is false, so
-    the false-alert cap applies from the FIRST alert (4 cries stayed under MIN_RATE_N before)."""
+def false_alert_cap(baseline_rates: list[float | None]) -> float:
+    """The false-alert cap in force for a scope: max(absolute cap, best baseline's rate in the
+    scope + FALSE_ALERT_REL_MARGIN); baselines with no alerts there (None) are ignored."""
+    known = [r for r in baseline_rates if r is not None]
+    return (
+        max(MAX_FALSE_ALERT_RATE, min(known) + FALSE_ALERT_REL_MARGIN)
+        if known
+        else (MAX_FALSE_ALERT_RATE)
+    )
+
+
+def _pt(ci: RateCI) -> str:
+    return "n/a" if ci.point is None else f"{ci.point:.3f}"
+
+
+def _ci(ci: RateCI) -> str:
+    return "n/a" if ci.lo is None or ci.hi is None else f"95% CI {ci.lo:.3f}-{ci.hi:.3f}"
+
+
+def _record(
+    out: list[dict[str, object]],
+    scope: str,
+    term: str,
+    ci: RateCI,
+    bound: float,
+    kind: str,
+    outcome: Outcome,
+) -> None:
+    out.append(
+        {"scope": scope, "term": term, "bound": bound, "kind": kind, **ci.as_dict()}
+        | {"outcome": outcome.value}
+    )
+
+
+def _rate_terms(
+    label: str,
+    s: Summary,
+    ci: dict[str, RateCI],
+    fa_cap: float,
+    reasons: list[str],
+    inconclusive: list[str],
+    table: list[dict[str, object]],
+) -> None:
+    """False-crossing and false-alert caps, judged on the cluster-bootstrap CI (see
+    cluster_bootstrap). Pooled always; per scenario only with >= MIN_RATE_N origins/alerts behind
+    the rate, so one stray alert on a busy scenario is not a veto. The exception (review 2 M2): on
+    a scenario where nothing ever crosses, every alert is false, so the false-alert cap applies
+    from the FIRST alert (4 cries stayed under MIN_RATE_N before). `s` carries the point counts."""
     pooled = label == "pooled"
-    if _over(s.false_crossing_rate, MAX_FALSE_CROSSING_RATE) and (
-        pooled or s.n_no_crossing_origins >= MIN_RATE_N
-    ):
-        reasons.append(
-            f"false-crossing rate {s.false_crossing_rate:.3f} > {MAX_FALSE_CROSSING_RATE} on "
-            f"{label} ({s.n_false_crossing} of {s.n_no_crossing_origins} no-crossing origins)"
-        )
+    if pooled or s.n_no_crossing_origins >= MIN_RATE_N:
+        rate, cap = ci[FALSE_CROSSING], MAX_FALSE_CROSSING_RATE
+        out = judge_at_most(rate, cap)
+        _record(table, label, FALSE_CROSSING, rate, cap, "max", out)
+        text = _pt(rate)
+        if out is Outcome.FAIL:
+            reasons.append(
+                f"false-crossing rate {text} ({_ci(rate)}) > {cap} on {label} "
+                f"({s.n_false_crossing} of {s.n_no_crossing_origins} no-crossing origins)"
+            )
+        elif out is Outcome.INCONCLUSIVE:
+            inconclusive.append(
+                f"inconclusive: false-crossing rate {text} ({_ci(rate)}) straddles the {cap} cap "
+                f"on {label}: run more seeds"
+            )
     enough = s.n_alerts >= MIN_RATE_N or (s.n_crossings == 0 and s.n_alerts >= 1)
-    if _over(s.false_alert_rate, MAX_FALSE_ALERT_RATE) and (pooled or enough):
-        reasons.append(
-            f"false-alert rate {s.false_alert_rate:.3f} > {MAX_FALSE_ALERT_RATE} on "
-            f"{label} ({s.n_false_alerts} of {s.n_alerts} alerts)"
-        )
+    if pooled or enough:
+        rate = ci[FALSE_ALERT]
+        out = judge_at_most(rate, fa_cap)
+        _record(table, label, FALSE_ALERT, rate, fa_cap, "max", out)
+        text = _pt(rate)
+        if out is Outcome.FAIL:
+            reasons.append(
+                f"false-alert rate {text} ({_ci(rate)}) > {fa_cap:.3f} on {label} "
+                f"({s.n_false_alerts} of {s.n_alerts} alerts)"
+            )
+        elif out is Outcome.INCONCLUSIVE:
+            inconclusive.append(
+                f"inconclusive: false-alert rate {text} ({_ci(rate)}) straddles the "
+                f"{fa_cap:.3f} cap on {label}: run more seeds"
+            )
 
 
 def _mean_median(errs: list[float]) -> tuple[float | None, float | None]:
@@ -126,9 +237,7 @@ def _structural_problem(
     return f"baselines without results: {absent}" if absent else None
 
 
-def _interval_reasons(
-    cand: Summary, ests: list[Estimate], by_scen: dict[str, Summary], reasons: list[str]
-) -> None:
+def _interval_reasons(cand: Summary, ests: list[Estimate], reasons: list[str]) -> None:
     """Validity, presence, count and calibration of the candidate's intervals."""
     bad = [p for e in ests if (p := interval_problem(e)) is not None]
     if bad:
@@ -146,15 +255,34 @@ def _interval_reasons(
         )
     if abs(cand.coverage - NOMINAL_COVERAGE) > COVERAGE_TOL + TOL:
         reasons.append(f"coverage {cand.coverage:.3f} outside {NOMINAL_COVERAGE}+-{COVERAGE_TOL}")
+
+
+def _coverage_floor_terms(
+    by_scen: dict[str, Summary],
+    cis: dict[str, dict[str, RateCI]],
+    reasons: list[str],
+    inconclusive: list[str],
+    table: list[dict[str, object]],
+) -> None:
+    """Per-scenario coverage must stay >= MIN_SCENARIO_COVERAGE on scenarios with >= 10 outcomes,
+    judged on the cluster-bootstrap CI: a calibrated-on-average candidate is not allowed to be
+    wrong on one scenario, and a floor missed by sampling noise is INCONCLUSIVE, not a ship."""
     for scen, s in by_scen.items():
-        if (
-            s.coverage is not None
-            and s.n_interval >= MIN_SCENARIO_INTERVALS
-            and s.coverage < MIN_SCENARIO_COVERAGE - TOL
-        ):
+        if s.coverage is None or s.n_interval < MIN_SCENARIO_INTERVALS:
+            continue
+        rate = cis[scen][COVERAGE]
+        out = judge_at_least(rate, MIN_SCENARIO_COVERAGE)
+        _record(table, f"scenario {scen}", COVERAGE, rate, MIN_SCENARIO_COVERAGE, "min", out)
+        if out is Outcome.FAIL:
             reasons.append(
-                f"coverage {s.coverage:.3f} < {MIN_SCENARIO_COVERAGE} on scenario {scen} "
-                f"({s.n_interval} outcomes): calibrated on average, wrong where it matters"
+                f"coverage {_pt(rate)} < {MIN_SCENARIO_COVERAGE} on scenario {scen} "
+                f"({s.n_interval} outcomes, {_ci(rate)}): calibrated on average, wrong where it "
+                "matters"
+            )
+        elif out is Outcome.INCONCLUSIVE:
+            inconclusive.append(
+                f"inconclusive: coverage {_pt(rate)} ({_ci(rate)}) straddles the "
+                f"{MIN_SCENARIO_COVERAGE} floor on scenario {scen}: run more seeds"
             )
 
 
@@ -210,6 +338,12 @@ def _alert_reasons(
                 f"{cand.n_missed_alerts} of {cand.n_crossings} crossings missed > best baseline's "
                 f"{best} (no standing alert >= {MIN_LEAD_DAYS:g} d before the crossing)"
             )
+        if cand.n_missed_alerts > MAX_MISSED_FRAC * cand.n_crossings + TOL:
+            reasons.append(
+                f"{cand.n_missed_alerts} of {cand.n_crossings} crossings missed "
+                f"({cand.n_missed_alerts / cand.n_crossings:.1%}) > the {MAX_MISSED_FRAC:.0%} "
+                "ceiling, whatever the baselines miss"
+            )
         if med is None:
             reasons.append("no crossing was warned about: median lead not defined")
         elif med < MIN_LEAD_DAYS - TOL:
@@ -227,17 +361,23 @@ def ship_gate(
     baselines: list[str],
     results: dict[str, dict[str, list[OriginResult]]],
     reference: ReferenceInterval | None = None,
+    rng_seed: int = 0,
+    n_boot: int = N_BOOT,
 ) -> Verdict:
     """`results[forecaster][series]` are backtest results (series named "<scenario>@<seed>" or
     plain). Ships only if ALL hold: every interval present, valid and finite; >= 50 countable
     intervals and >= 50% of the estimates; pooled coverage (censored misses and missing
-    intervals included, beyond-horizon answers excluded as abstentions) within COVERAGE_TOL and
-    >= 0.5 on every scenario with >= 10 outcomes; candidate MAE <= 0.98 x EACH baseline's on
-    common support (n >= 50); mean Winkler score <= the reference interval's; abstention within
-    30 d of a crossing <= best baseline + 0.10 and <= 0.30; missed alerts <= the best
-    baseline's with median lead >= 7 d; false-crossing and false-alert rates under their caps,
-    pooled and per scenario. Per-scenario wins are reported (not gated) so a pooled result
-    carried by one scenario is visible."""
+    intervals included, beyond-horizon answers excluded as abstentions) within COVERAGE_TOL;
+    candidate MAE <= 0.98 x EACH baseline's on common support (n >= 50); mean Winkler score <=
+    the reference interval's; abstention within 30 d of a crossing <= best baseline + 0.10 and
+    <= 0.30; missed alerts <= the best baseline's, <= 20% of the crossings, with median lead
+    >= 7 d; and the three bootstrapped rates PASS: false-crossing rate <= 0.10 and false-alert
+    rate <= max(0.25, best baseline + 0.05), pooled and per scenario, and coverage >= 0.5 on
+    every scenario with >= 10 outcomes. Each bootstrapped rate is FAIL when its 95% series-cluster
+    CI lies wholly beyond the cap/floor, PASS when wholly inside, INCONCLUSIVE when it straddles;
+    an inconclusive verdict is not a ship (`Verdict.inconclusive`, "run more seeds"). `rng_seed`
+    seeds the resampling (the evaluator passes the base seed). Per-scenario wins are reported
+    (not gated) so a pooled result carried by one scenario is visible."""
     problem = _structural_problem(candidate, baselines, results)
     if problem:
         return Verdict(False, [problem])
@@ -250,7 +390,7 @@ def ship_gate(
     base = {b: summarize(flat[b]) for b in baselines}
 
     ests = [r.forecast for r in flat[candidate] if isinstance(r.forecast, Estimate)]
-    _interval_reasons(cand, ests, by_scen, reasons)
+    _interval_reasons(cand, ests, reasons)
 
     errs = common_support_errors(flat)
     n_common = len(errs[candidate])
@@ -279,9 +419,36 @@ def ship_gate(
 
     alert = _alert_reasons(cand, base, reasons)
 
-    _rate_reasons("pooled", cand, reasons)
+    # Rates: cluster bootstrap over the candidate's series (see cluster_bootstrap). The RNG is a
+    # pure function of rng_seed, so a verdict is reproducible; the scopes are visited in order.
+    inconclusive: list[str] = []
+    table: list[dict[str, object]] = []
+    rng = random.Random(f"bootstrap/{rng_seed}")  # noqa: S311 -- resampling, not crypto
+    counts: dict[str, Counts] = {
+        name: series_counts(rs, require_interval=True) for name, rs in results[candidate].items()
+    }
+    scope_counts: dict[str, list[Counts]] = {"pooled": list(counts.values())}
+    for name, c in counts.items():
+        scope_counts.setdefault(scenario_of(name), []).append(c)
+    cis = {k: bootstrap_rates(v, rng, n_boot) for k, v in scope_counts.items()}
+    base_scen = {b: {s: summarize(rs) for s, rs in scen[b].items()} for b in baselines}
+
+    def baseline_rates(scope: str) -> list[float | None]:
+        sums = [base[b] if scope == "pooled" else base_scen[b].get(scope) for b in baselines]
+        return [
+            s.false_alert_rate
+            for s in sums
+            if s is not None and (scope == "pooled" or s.n_alerts >= MIN_RATE_N)
+        ]
+
+    _rate_terms(
+        "pooled", cand, cis["pooled"], false_alert_cap(baseline_rates("pooled")), reasons,
+        inconclusive, table,
+    )  # fmt: skip
     for s, ps in by_scen.items():
-        _rate_reasons(f"scenario {s}", ps, reasons)
+        cap_s = false_alert_cap(baseline_rates(s))
+        _rate_terms(f"scenario {s}", ps, cis[s], cap_s, reasons, inconclusive, table)
+    _coverage_floor_terms(by_scen, cis, reasons, inconclusive, table)
 
     wins: dict[str, bool] = {}
     for s in scen[candidate]:
@@ -308,4 +475,5 @@ def ship_gate(
         **winkler,
         **alert,
     }
-    return Verdict(not reasons, reasons, wins, details)
+    details["rate_terms"] = table
+    return Verdict(not reasons and not inconclusive, reasons, wins, details, inconclusive)

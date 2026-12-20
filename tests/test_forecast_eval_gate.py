@@ -14,6 +14,7 @@ import pytest
 from evals.forecast.backtest import OriginResult
 from evals.forecast.forecaster import Estimate, Forecast, Unclear
 from evals.forecast.gate import Verdict, _over, interval_problem, ship_gate
+from evals.forecast.heldout import scenario_of
 from evals.forecast.metrics import ReferenceInterval
 from evals.forecast.series import DAY_S
 
@@ -92,12 +93,40 @@ def good() -> Results:
     return res(coherent(), base(5), base(5))
 
 
-def gate(r: Results, ref: ReferenceInterval | None = REF) -> Verdict:
-    return ship_gate("cand", ["a", "b"], r, ref)
+def spread(r: Results, k: int) -> Results:
+    """Every series of every forecaster replicated k times as "<scenario>@<name>/<i>". The
+    gate's rates are series-cluster bootstrapped, so a fixture of two or three series has a
+    confidence interval as wide as the data allow (INCONCLUSIVE, correctly); k identical copies of
+    each series make a cluster-resampled rate exact again, so a boundary test can pin it."""
+    return {
+        f: {
+            f"{scenario_of(n)}@{n}/{i}": [dataclasses.replace(o, series=f"{n}/{i}") for o in rs]
+            for n, rs in per.items()
+            for i in range(k)
+        }
+        for f, per in r.items()
+    }
+
+
+def gate(r: Results, ref: ReferenceInterval | None = REF, k: int = 1) -> Verdict:
+    return ship_gate("cand", ["a", "b"], spread(r, k) if k > 1 else r, ref)
+
+
+def term(v: Verdict, scope: str, name: str) -> dict[str, object] | None:
+    """The bootstrapped-rate term `name` judged on `scope` ("pooled", "scenario w"), or None when
+    it did not apply there (too few alerts / origins behind it)."""
+    rows = [t for t in v.details["rate_terms"] if t["scope"] == scope and t["term"] == name]  # type: ignore[attr-defined]
+    return rows[0] if rows else None
 
 
 def has(v: Verdict, text: str) -> bool:
     return any(text in r for r in v.reasons)
+
+
+def has_rate(v: Verdict, head: str, tail: str) -> bool:
+    """A failed bootstrapped rate: `head` (name and point) and `tail` (cap and scope) with the
+    95% CI between them, e.g. "false-alert rate 0.333 (95% CI 0.333-0.333) > 0.250 on pooled"."""
+    return any(r.startswith(head) and "95% CI" in r and tail in r for r in v.reasons)
 
 
 def swap(rs: list[OriginResult], i: int, f: Forecast) -> list[OriginResult]:
@@ -246,7 +275,7 @@ def test_a_scenario_of_bare_points_fails_its_own_coverage_floor() -> None:
     r["cand"]["t@1"] = coherent(20, series="t@1", ivs=False)
     r["a"]["t@1"] = r["b"]["t@1"] = base(5, 20, "t@1")
     v = gate(r)
-    assert not v.ship and has(v, "coverage 0.000 < 0.5 on scenario t (20 outcomes)")
+    assert not v.ship and has(v, "coverage 0.000 < 0.5 on scenario t (20 outcomes")
 
 
 def test_no_series_with_a_crossing_means_missed_alerts_are_not_assessable() -> None:
@@ -342,13 +371,34 @@ def test_missed_alerts_may_equal_but_not_exceed_the_best_baselines() -> None:
         r["a"]["s"], r["b"]["s"] = base(5), base(5, floor=14.01)  # b misses s as well
         for b in ("a", "b"):
             r[b]["s2"] = base(5, 14, "s2", floor=14.01)
+        for i in range(8):  # eight more crossings everyone warns about: the 20% ceiling holds
+            for name in ("cand", "a", "b"):
+                r[name][f"w{i}"] = (coherent if name == "cand" else base)(series=f"w{i}")
         return gate(r)
 
     ok = run(0.0)
     assert ok.ship, ok.reasons
     assert ok.details["missed_alerts"] == 1 and ok.details["best_baseline_missed_alerts"] == 1
     bad = run(14.01)  # now it misses s as well: 2 > 1
-    assert not bad.ship and has(bad, "2 of 2 crossings missed > best baseline's 1")
+    assert not bad.ship and has(bad, "2 of 10 crossings missed > best baseline's 1")
+
+
+def test_missed_alerts_have_an_absolute_ceiling_of_twenty_percent_review_3_l3() -> None:
+    # Every forecaster misses the same share (the baselines have a 14 d floor on the point, so
+    # none ever alerts): "no worse than the best baseline" is satisfied, the ceiling is not.
+    def run(n_missed: int) -> Verdict:
+        r: Results = {"cand": {}, "a": {}, "b": {}}
+        for i in range(10):
+            miss = i < n_missed
+            r["cand"][f"w{i}"] = coherent(series=f"w{i}", floor=14.01 if miss else 0.0, half=15.0)
+            for b in ("a", "b"):
+                r[b][f"w{i}"] = base(5, series=f"w{i}", floor=14.01 if miss else 0.0)
+        return gate(r)
+
+    assert run(2).ship  # 2 of 10 = 20%: the ceiling is inclusive
+    v = run(3)  # 3 of 10 = 30% > 20%, though both baselines miss exactly as many
+    assert not v.ship and has(v, "3 of 10 crossings missed (30.0%) > the 20% ceiling")
+    assert not has(v, "> best baseline's")
 
 
 @pytest.mark.parametrize("err,ok", [(7.0, True), (6.0, True), (8.0, False), (9.0, False)])
@@ -375,20 +425,20 @@ def test_the_lead_gate_is_a_median_not_a_mean() -> None:
     v = gate(r)
     assert v.details["median_lead_days"] == 2.0
     assert not v.ship and has(v, "median lead 2.00 d on warned crossings < 7 d")
-    assert not has(v, "crossings missed")  # 2 missed <= the baselines' 3
+    assert not has(v, "> best baseline's")  # 2 missed <= the baselines' 3
 
 
 def test_false_crossing_rate_is_capped_at_ten_percent_pooled_and_per_scenario() -> None:
     def flat_with(answer: Estimate, k: int) -> Verdict:
         r = good()
         add(r, "flat", never("flat", 100, answer, k), [])
-        return gate(r)
+        return gate(r, k=8)
 
     cries = Estimate(20.0, 18.0, 35.0)  # "full in 20 days" with the observed window 30 d
     assert flat_with(cries, 10).ship  # 10 of 100 no-crossing origins: exactly the cap
     v = flat_with(cries, 11)
-    assert not v.ship and has(v, "false-crossing rate 0.110 > 0.1 on pooled")
-    assert has(v, "false-crossing rate 0.110 > 0.1 on scenario flat")
+    assert not v.ship and has_rate(v, "false-crossing rate 0.110", "> 0.1 on pooled")
+    assert has_rate(v, "false-crossing rate 0.110", "> 0.1 on scenario flat")
     # A point exactly at the window end is inside it (<=): review 2 mutant 4.
     assert not flat_with(Estimate(30.0, 28.0, 35.0), 11).ship
     assert flat_with(Estimate(30.001, 28.0, 35.0), 11).ship
@@ -428,17 +478,20 @@ def test_false_alerts_on_a_never_crossing_scenario_are_capped_from_the_first_ale
     # "flat", so every alert there is false: one is enough.
     assert gate(stray_alerts(0)).ship  # 12 true alerts, no false ones
     v = gate(stray_alerts(1))  # 1 of 13 pooled = 0.08 is fine; 1 of 1 on the scenario is not
-    assert not v.ship and has(v, "false-alert rate 1.000 > 0.25 on scenario flat")
+    assert not v.ship and has_rate(v, "false-alert rate 1.000", "> 0.250 on scenario flat")
     assert not has(v, "on pooled")
-    v = gate(stray_alerts(6))  # 6 of 18 = 0.333 pooled too
-    assert has(v, "false-alert rate 0.333 > 0.25 on pooled")
+    v = gate(stray_alerts(6))  # 6 of 18 = 0.333 pooled, but only two series stand behind it
+    t = term(v, "pooled", "false_alert")
+    assert t is not None and t["point"] == pytest.approx(1 / 3)
+    assert t["outcome"] == "inconclusive" and t["lo"] < 0.25 < t["hi"]  # type: ignore[operator]
+    assert any("inconclusive: false-alert rate 0.333" in r for r in v.inconclusive)
 
 
 def _scenario_with_crossing_and_k_false_alerts(k: int) -> Results:
     """Scenario "w" has a crossing series (no alerts raised, both baselines miss it too) and a
     never-crossing one with k false alerts; "s" and "s2" dilute the pooled rate under the cap."""
     r = {"cand": {}, "a": {}, "b": {}}
-    for s in ("s", "s2"):
+    for s in ("s", "s2", "s3", "s4", "s5"):
         r["cand"][s] = coherent(series=s)
         r["a"][s] = r["b"][s] = base(5, series=s)
     r["cand"]["w@2"] = coherent(10, series="w@2", floor=14.01, half=15.0, hits=10)
@@ -448,10 +501,14 @@ def _scenario_with_crossing_and_k_false_alerts(k: int) -> Results:
 
 
 def test_per_scenario_rates_need_five_alerts_when_the_scenario_has_a_crossing() -> None:
-    assert gate(_scenario_with_crossing_and_k_false_alerts(4)).ship  # 4 alerts: below MIN_RATE_N
-    v = gate(_scenario_with_crossing_and_k_false_alerts(5))  # 5 of 5 false on scenario w
-    assert not v.ship and has(v, "false-alert rate 1.000 > 0.25 on scenario w")
-    assert not has(v, "on pooled")  # 5 of 31 pooled = 0.16
+    # 4 alerts: below MIN_RATE_N, the term does not apply to scenario w at all (the pooled rate,
+    # 4 false of 4 + 60 true alerts over 7 series, is only noise-wide: inconclusive at worst)
+    v4 = gate(_scenario_with_crossing_and_k_false_alerts(4))
+    assert term(v4, "scenario w", "false_alert") is None and not has(v4, "on scenario w")
+    v = gate(_scenario_with_crossing_and_k_false_alerts(5), k=8)  # 5 of 5 false on scenario w
+    assert not v.ship and has_rate(v, "false-alert rate 1.000", "> 0.250 on scenario w")
+    assert term(v, "scenario w", "false_alert")["outcome"] == "fail"  # type: ignore[index]
+    assert not has(v, "on pooled")  # 5 of 65 pooled = 0.08: wide, but not a failure
 
 
 def test_per_scenario_false_crossing_rate_needs_five_no_crossing_origins() -> None:
@@ -465,9 +522,11 @@ def test_per_scenario_false_crossing_rate_needs_five_no_crossing_origins() -> No
         ]  # fmt: skip
         return gate(r)
 
-    assert run(4).ship  # 1 of 4 = 0.25 per scenario, but only 4 origins behind it
+    # 1 of 4 = 0.25 per scenario, but only 4 origins behind it: the term does not apply
+    assert term(run(4), "scenario u", "false_crossing") is None
     v = run(5)  # 1 of 5 = 0.2 > 0.1
-    assert not v.ship and has(v, "false-crossing rate 0.200 > 0.1 on scenario u")
+    assert not v.ship and has_rate(v, "false-crossing rate 0.200", "> 0.1 on scenario u")
+    assert term(v, "scenario u", "false_crossing")["outcome"] == "fail"  # type: ignore[index]
     assert not has(v, "on pooled")
 
 
@@ -533,3 +592,113 @@ def test_per_series_wins_and_coverage_are_reported_not_hidden() -> None:
     v = gate(r)
     assert v.per_series_wins == {"s": True, "t": False}
     assert v.details["coverage_by_scenario"] == {"s": 0.8, "t": 0.8}
+
+
+# ---- review 3 B1: three-way outcome, cluster bootstrap, relative false-alert cap ------------
+
+
+def _mixed_scenario(n_wolf: int, n_clean: int = 10) -> Results:
+    """Scenario "w": `n_clean` crossing series the candidate warns about in time (12 true alerts
+    each) and `n_wolf` never-crossing ones with 6 false alerts each. The false-alert rate is
+    6w / (6w + 12c), carried by few series when n_wolf is small."""
+    r: Results = {"cand": {}, "a": {}, "b": {}}
+    for i in range(n_clean):
+        n = f"w@c{i}"
+        r["cand"][n] = coherent(series=n)
+        r["a"][n] = r["b"][n] = base(5, series=n)
+    for i in range(n_wolf):
+        n = f"w@x{i}"
+        r["cand"][n] = never(n, 20, Estimate(10.0, 9.0, 11.0), 6, window=5.0)
+    return r
+
+
+def test_a_rate_whose_ci_straddles_its_cap_is_inconclusive_and_never_ships() -> None:
+    # 2 of 12 series are wolves: pooled 12 / (12 + 120) = 0.09 under the cap, but a resample with
+    # 4 wolves in 12 draws is at 0.25 and above. The CI reaches the cap: INCONCLUSIVE.
+    v = gate(_mixed_scenario(2, 10))
+    t = term(v, "pooled", "false_alert")
+    assert t is not None and t["point"] < 0.25 < t["hi"]  # type: ignore[operator]
+    assert t["outcome"] == "inconclusive" and not v.ship and not has(v, "false-alert rate")
+    assert v.status == "inconclusive" and v.inconclusive
+    assert all(
+        m.startswith("inconclusive:") and m.endswith("run more seeds") for m in v.inconclusive
+    )
+
+
+def test_a_rate_wholly_over_the_cap_fails_and_wholly_under_it_passes() -> None:
+    over = gate(_mixed_scenario(10, 0), k=1)  # every series is a wolf: 1.0 in every resample
+    assert term(over, "pooled", "false_alert")["outcome"] == "fail"  # type: ignore[index]
+    assert over.status == "fail" and has_rate(over, "false-alert rate 1.000", "on pooled")
+    under = gate(_mixed_scenario(0, 10))  # no wolf at all: 0 in every resample
+    assert term(under, "pooled", "false_alert")["outcome"] == "pass"  # type: ignore[index]
+    assert under.ship and under.status == "ship" and under.inconclusive == []
+
+
+def test_the_verdict_is_ship_only_when_nothing_failed_and_nothing_is_inconclusive() -> None:
+    v = gate(_mixed_scenario(2, 10))
+    assert v.ship is False and v.reasons == [] and v.status == "inconclusive"
+    assert Verdict(True, [], inconclusive=[]).status == "ship"
+    assert Verdict(False, ["x"], inconclusive=["y"]).status == "fail"  # a failure outranks
+    assert Verdict(False, ["refused"]).status == "fail"
+
+
+def test_the_bootstrap_is_deterministic_in_the_seed_and_the_ci_is_reported() -> None:
+    a, b = gate(_mixed_scenario(2, 10)), gate(_mixed_scenario(2, 10))
+    assert a.details["rate_terms"] == b.details["rate_terms"] and a == b
+    other = ship_gate("cand", ["a", "b"], _mixed_scenario(2, 10), REF, rng_seed=1)
+    ta, tb = term(a, "pooled", "false_alert"), term(other, "pooled", "false_alert")
+    assert ta is not None and tb is not None
+    assert ta["point"] == tb["point"]  # the point is data, only the resampling depends on the seed
+    assert ta["n_series"] == 12 and ta["kind"] == "max" and ta["bound"] == 0.25
+
+
+def test_the_false_alert_cap_is_relative_to_the_best_baseline() -> None:
+    from evals.forecast.gate import false_alert_cap
+
+    assert false_alert_cap([]) == 0.25 and false_alert_cap([None, None]) == 0.25
+    assert false_alert_cap([0.10, 0.40]) == 0.25  # the best baseline (0.10 + 0.05) is under it
+    assert false_alert_cap([0.20, 0.50]) == 0.25  # 0.25 exactly: still the absolute cap
+    assert false_alert_cap([0.40, 0.60]) == pytest.approx(0.45)  # both baselines worse: 0.40 + 0.05
+    assert false_alert_cap([None, 0.40]) == pytest.approx(0.45)
+
+
+def test_a_candidate_no_worse_than_baselines_that_also_cry_wolf_is_not_refused_for_it() -> None:
+    # Scenario "flat" never crosses, so every alert is false. All three forecasters alert on 10
+    # origins of each of 8 series (rate 1.0 for each): 1.0 <= max(0.25, 1.0 + 0.05). When the
+    # baselines are silent there (None), the absolute 0.25 binds and the same candidate fails.
+    def run(baselines_cry: bool) -> Verdict:
+        r: Results = {"cand": {}, "a": {}, "b": {}}
+        for i in range(8):
+            n = f"flat@{i}"
+            r["cand"][n] = never(n, 40, Estimate(10.0, 9.0, 11.0), 10, window=5.0)
+            ans = Estimate(10.0) if baselines_cry else Unclear("x")
+            r["a"][n] = r["b"][n] = never(n, 40, ans, 10, window=5.0)
+        return gate(r)
+
+    assert term(run(True), "scenario flat", "false_alert")["bound"] == pytest.approx(1.05)  # type: ignore[index]
+    assert not has(run(True), "false-alert rate 1.000")
+    quiet = run(False)
+    assert term(quiet, "scenario flat", "false_alert")["bound"] == 0.25  # type: ignore[index]
+    assert has_rate(quiet, "false-alert rate 1.000", "> 0.250 on scenario flat")
+
+
+def test_a_scenario_coverage_floor_is_judged_on_the_ci_too() -> None:
+    def scenario(n_good: int, n_bad: int) -> Results:
+        r: Results = {"cand": {}, "a": {}, "b": {}}
+        for i in range(n_good + n_bad):
+            n = f"t@{i}"
+            r["cand"][n] = coherent(20, hits=20 if i < n_good else 0, series=n)
+            r["a"][n] = r["b"][n] = base(5, 20, n)
+        return r
+
+    sure_fail = gate(scenario(0, 12))  # coverage 0 on every series
+    assert has(sure_fail, "coverage 0.000 < 0.5 on scenario t")
+    assert term(sure_fail, "scenario t", "coverage")["outcome"] == "fail"  # type: ignore[index]
+    # 6 of 12 series fully covered, 6 not: point 0.5 = exactly the floor, CI straddles it
+    v = gate(scenario(6, 6))
+    t = term(v, "scenario t", "coverage")
+    assert t is not None and t["point"] == 0.5 and t["outcome"] == "inconclusive"  # type: ignore[index]
+    assert any("coverage 0.500" in m and "floor on scenario t" in m for m in v.inconclusive)
+    assert not has(v, "on scenario t")  # not a failure: the data cannot say
+    ok = gate(scenario(12, 0))
+    assert term(ok, "scenario t", "coverage")["outcome"] == "pass"  # type: ignore[index]
