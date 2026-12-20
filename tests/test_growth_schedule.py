@@ -496,7 +496,7 @@ def test_recent_growth_line_appears_at_the_offset_the_tasks_really_have(tmp_path
 
     line = recent_growth_line(Config(), store, check_time, "C:\\")
 
-    assert line is not None and "+18.0 GiB" in line
+    assert line == "C: grew 20.0 GiB in 3 days, mostly proj"
     # The old 09:30 boundary made the newest sample ~3.5 h old: no line, ever.
     assert recent_growth_line(Config(), store, newest + 3.5 * 3600, "C:\\") is None
 
