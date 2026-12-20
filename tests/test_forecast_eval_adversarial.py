@@ -129,7 +129,8 @@ class FakeAbstain(Named):
 
 class WolfUnderCap(Named):
     """Honest k1.55 plus 4 cries of "full in 3 days" per history key on origins where the disk
-    is >= 72% used and Theil-Sen is Unclear: 4 < MIN_RATE_N per series (review 2 M2)."""
+    is >= 72% used and Theil-Sen is Unclear: 4 cries stayed under the old 5-alert guard (review 2
+    M2); with the series-count support (review 4 M2) the scenario term needs 10 series."""
 
     def __init__(self) -> None:
         self.cries: dict[str, int] = {}
