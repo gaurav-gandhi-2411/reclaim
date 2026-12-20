@@ -88,11 +88,11 @@ def test_min_history_means_continuous_history_for_both_baselines() -> None:
     days = [0.5 * i for i in range(11)] + [7.5 + 0.5 * i for i in range(6)]
     holey = at("h", days, [500.0 + 5 * d for d in days])
     assert holey.span_days() == 10.0 and hist(holey).continuous_days() == 2.5
-    # A 12 h gap is still continuous (boundary): exactly 8 d of 12-hourly samples.
+    # A 12 h gap is still continuous: exactly 8 d of 12-hourly samples.
     full = ramp("c", 500, 5, 8)
     assert hist(full).continuous_days() == 8.0
-    # ...but one second over 12 h breaks it.
-    shifted = [0.5 * i + (1 / DAY_S if i >= 5 else 0.0) for i in range(17)]  # one 12 h + 1 s gap
+    # ...and so is a 12.5 h one (the threshold, review 3 L1); one second over it breaks it.
+    shifted = [0.5 * i + ((0.5 / 24 + 1 / DAY_S) if i >= 5 else 0.0) for i in range(17)]
     broke = at("b", shifted, [500.0 + 5 * d for d in shifted])
     assert hist(broke).continuous_days() == pytest.approx(5.5)
     for f in (LinearTrend7d(), LastWeekDelta()):
@@ -238,3 +238,46 @@ def test_a_truth_exactly_at_the_horizon_is_an_observed_crossing_not_censored() -
     assert backtest(s, LinearTrend7d())[1].truth_days == 89.0
     s2 = daily("edge2", [500.0] * 98 + [900.0])  # day 98: 91 d away from the first origin
     assert backtest(s2, LinearTrend7d())[0].truth_days is None
+
+
+def test_a_two_sample_drop_under_jitter_does_not_break_continuity() -> None:
+    # Review 3 L1. 4 h cadence; two consecutive samples dropped (indices 21, 22) with the worst
+    # jitter on either side: the surviving neighbours are 12 h 20 min apart, which a 12 h limit
+    # called a hole (and made every baseline abstain for the next 7+ days).
+    step = 4 / 24
+    days = [step * i for i in range(80) if i not in (21, 22)]
+    jit = {20: -10 / 1440, 23: +10 / 1440}  # +-10 min, the generator's bound
+    days = [d + jit.get(round(d / step), 0.0) for d in days]
+    s = at("drop2", days, [500.0 + 3 * d for d in days])
+    gap_h = max(b - a for a, b in zip(s.t, s.t[1:], strict=False)) / 3600
+    assert 12.3 < gap_h < 12.4  # the 12 h gap, stretched by the jitter
+    assert hist(s).continuous_days() == pytest.approx(s.span_days())
+    assert isinstance(LinearTrend7d().forecast(hist(s)), Estimate)
+    # four dropped samples in a row (a 20 h hole) is a real hole
+    holey_days = [d for d in days if round(d / step) not in (20, 21, 22, 23)]
+    holey = at("drop3", holey_days, [500.0 + 3 * d for d in holey_days])
+    assert hist(holey).continuous_days() < holey.span_days()
+
+
+def test_the_history_ends_at_the_origin_even_when_a_sample_exists_4_h_later() -> None:
+    # Review 3 V12: a mutant that handed the forecaster `series.upto(origin + 4 h)` survived
+    # because every fixture had its next sample a day away. 4-hourly samples, origins on the grid.
+    days = [i / 6 for i in range(6 * 40 + 1)]
+    s = at("fine", days, [500.0 + 5 * d for d in days])
+    seen: list[tuple[float, float, int]] = []
+
+    class Spy:
+        name = "spy"
+
+        def forecast(self, history: History) -> Unclear:
+            seen.append((history.as_of, max(history.t), len(history)))
+            return Unclear("spy")
+
+    res = backtest(s, Spy())
+    assert seen and len(seen) == len(res)
+    for (as_of, newest, n), r in zip(seen, res, strict=True):
+        assert as_of == r.origin_t  # the history's as_of IS the origin...
+        assert newest <= r.origin_t  # ...and no sample is later than it
+        assert n == sum(t <= r.origin_t for t in s.t)
+    # the sample 4 h after the first origin exists in the series: it just must not be visible
+    assert any(t == res[0].origin_t + 4 * 3600 for t in s.t)
