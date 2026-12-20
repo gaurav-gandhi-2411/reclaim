@@ -79,9 +79,9 @@ class LastWeekDelta:
     """Baseline (b): (used_now - used_7d_ago) per day, where used_7d_ago is the latest sample at
     or before now - 7 days, divided by the ACTUAL time between those two samples (not a fixed 7).
 
-    The continuity requirement (consecutive samples <= 12 h apart for >= 7 days) implies the
-    anchor sample is at most 7.5 d old and the window has no gap > 12 h, so the "anchor older
-    than 8 d / gap > 12 h => Unclear" rules are enforced by that one check."""
+    The continuity requirement (consecutive samples <= 12.5 h apart for >= 7 days) implies the
+    anchor sample is at most 7.55 d old and the window has no gap > 12.5 h, so the "anchor older
+    than 8 d / gap > 12.5 h => Unclear" rules are enforced by that one check."""
 
     name = "baseline_delta_7d"
 

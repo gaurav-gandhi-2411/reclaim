@@ -1,4 +1,198 @@
-# Reclaim 1.4.0 release-candidate checklist (build 15)
+# Reclaim 1.4.0 release-candidate checklist (build 16)
+
+Status: **prepared, nothing published.** No tag, no GitHub release, no announcement. Build 16 is built
+from `main` `4cceeda`, after the weekly release PR #260 (merged by GG). It carries the delete-path fix
+(#259), the brief-hold fix (#261) and the button fix (#262). It does NOT carry the vault no-orphan fix
+(#268), which landed with weekly release PR #269 (merged by GG as `1aa2e51`). GG decided on 20 Dec
+that 1.4.0 ships from build 17 (`1aa2e51`, carrying #268), which repeats rows 1-12. Build 15's record
+follows below for comparison.
+
+## Summary (build 16, main `4cceeda`)
+
+Recorded 19 Dec 2026 (IST). Every number comes from a command run on this build, named next to it.
+No rollback happened.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Built from the release SHA on `main` | PASS (`4cceeda7f0f6738fd88461fe75d63711da8cf6fc`) |
+| 2 | Build completes; source-commit sidecar | PASS (second attempt; first failed at uv sync, PE-resource error) |
+| 3 | `--version` prints 1.4.0 | PASS |
+| 4 | Bundled models are real files, sizes match | PASS |
+| 5 | SHA-256 sidecar format and hash | PASS |
+| 6 | Packaged safe-mode smoke | PASS (14/14) |
+| 7 | Packaged serve smoke | PASS (13/13) |
+| 8 | Frozen smoke suite on the installed build | PASS (12 PASS / 3 BLOCKED / 0 FAIL) |
+| 9 | In-place upgrade from build 15 preserves state | PASS |
+| 9a | Growth alert off by default, collection on | PASS |
+| 9b | The 4-hourly disk-space task completes | PASS (on demand and unattended) |
+| 10 | Full-profile scan on the installed build | PASS (739.33 s) |
+| 11 | Candidates warm-up on the installed build | PASS (852 s, peak RSS 984 MB) |
+| 12 | Two-hour soak of the installed exe | PASS (0.02 MB/h) |
+| 13 | Clean machine or VM install, first run, uninstall | NOT RUN (owner) |
+| 14 | README and CHANGELOG numbers re-measured | Deferred to the draft release |
+
+## 1-2. Source and build -- PASS
+
+- First attempt, job `build16-4cceeda`: failed at `uv sync` with the transient PE-resource error.
+  The retry fix #266 has merged since but is NOT in this build.
+- Second attempt, job `build16-4cceeda-r2` (`D:\reclaim-build\jobs\build16-4cceeda-r2\status.json`):
+  `state: done`, `rc: 0`, ended 19:05:19.
+- VERIFIED: clone `...\20261219\b16`, `git rev-parse HEAD` = `4cceeda7f0f6738fd88461fe75d63711da8cf6fc`,
+  `git status --short` empty. Sidecar `reclaim-setup.exe.buildsha` = the same SHA.
+- VERIFIED: `du -sb packaging/build/entry_point.dist` = 836,660,167 bytes (797.9 MiB); installer
+  `ls -l` = 307,657,883 bytes (293.4 MiB).
+
+| Build | Dist bytes | Installer bytes |
+|---|---:|---:|
+| 15 | 836,057,369 | 307,520,955 |
+| **16** | **836,660,167** | **307,657,883** |
+
+## 3. `--version` -- PASS
+
+`reclaim.exe --version` on the INSTALLED build via `Start-Process -RedirectStandardOutput`: exit 0,
+`D:\reclaim-build\tmp\ver16.txt` = `reclaim 1.4.0`; file ProductVersion `1.4.0.0`.
+
+## 4. Bundled models -- PASS
+
+`find packaging/build/entry_point.dist -iname "*.onnx" -printf "%s %p"`: `clip_vision_fp16.onnx`
+175,784,030; `minilm_int8.onnx` 23,643,136. Equal to build 15's.
+
+## 5. SHA-256 sidecar -- PASS
+
+`sha256sum` of the installer = `a510ac8f8159fa8ba5f3633bcb176dc38e064921a9f1d62e397481beeeb41ef6` = sidecar
+content. Sidecar 84 bytes (`wc -c`), `od -c` ends `r e c l a i m - s e t u p . e x e \n` (two spaces,
+bare filename, LF). The kept copy `D:\reclaim-build\installers\4cceeda\reclaim-setup.exe` (+ `.sha256`,
+`.buildsha`) has the same hash (`sha256sum` run on the copy before installing).
+
+## 6-7. Packaged smokes -- PASS
+
+Run with Windows PowerShell 5.1 on the dist in the build clone.
+- `test_packaged_safe_mode.ps1`: exit 0, **14 PASS / 0 FAIL** (`D:\reclaim-build\tmp\smoke16_safe.log`,
+  `grep -c PASS` 14, `grep -c FAIL` 0).
+- `test_packaged_serve.ps1`: exit 0, **13 PASS / 0 FAIL** (`D:\reclaim-build\tmp\smoke16_serve.log`);
+  tracks run: near_identical_image, semantic_image, near_dup_document_and_version_chain,
+  screenshot_burst; "server output has no ModuleNotFoundError/ImportError" PASS.
+
+## 8. Frozen smoke suite on the installed build -- PASS
+
+`pwsh.exe -File packaging\smoke\run_frozen_smoke_suite.ps1 -OutDir %TEMP%\reclaim-frozen16`, suite from
+`4cceeda`, run after the install: **12 PASS / 3 BLOCKED / 0 FAIL** (`D:\reclaim-build\tmp\frozen16.log`,
+results at `%TEMP%\reclaim-frozen16\results.json`). 5a disk check LastTaskResult 0 (2.2 h ago), 5b growth
+snapshot LastTaskResult 0 (2.7 h ago), 5 on-demand run advanced Last Run Time. Check 7 (scan, vault
+apply, undo) PASS on the scratch seed. BLOCKED, as in build 15: 3b (human-seen toast), 1d (hardlink
+seed), 1e (8.3 username).
+
+## 9. In-place upgrade from build 15 -- PASS
+
+- Pre-install snapshots: `D:\reclaim-build\tmp\snap_before16\snapshot.txt` and `presnap16_extra.txt`.
+  No Reclaim process running (`tasklist | grep -i reclaim` empty).
+- Build 15's installer was kept at `D:\reclaim-build\installers\e0e02a6\` (still present: used for rollback
+  if needed; it was not needed).
+- `reclaim-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=D:\reclaim-build\install16.log`, exit 0,
+  19:08:38-19:09:23, log line 2075 "Installation process succeeded." No UAC or UI prompt.
+- `install_snapshot.ps1` before vs after (`diff` of `snapshot.txt`): the ONLY difference is the
+  `reclaim.exe` SHA-256 `A1370FF3...015C` -> `1F589AF0...806B`. `cmp` of `config.toml.copy`: identical
+  (SHA-256 `1A3081AE...E063`, 11,008 bytes). `index_dir` = `D:\reclaim-index`, exclusions
+  (fr-en-transformer, shipdoc-extract, intent-router), the 3 Reclaim tasks (Ready), the AUMID
+  `Reclaim.DiskCleanup` and the `reclaim-notify` handler all unchanged.
+- Tasks after: Disk Space Check next 21:00, limit PT2M (as before the install, same as build 15);
+  Growth Snapshot next 20:30, PT15M; Weekly Auto-Clean next 20 Dec 10:00, PT45M; last result 0 each.
+- Install footprint (all files under `...\Programs\Reclaim`):
+
+| State | Bytes |
+|---|---:|
+| build 15, before | 863,762,133 (`data\` n/a) |
+| **build 16, after** | **864,445,529** (`data\` 22,665,557) |
+
+Build 15 right after its install: 863,591,568 (`data\` 22,494,715).
+- Index `D:\reclaim-index`: `reclaim_index.sqlite3` 2,113,560,576 bytes before the install (dir total
+  2,113,593,463).
+
+## 9a. Growth alert default -- PASS
+
+Installed `reclaim.exe serve --port 8437` (stopped by PID 23748 / 25776 afterwards):
+`/api/settings/growth-alert` = `{"enabled":false,"collection_enabled":true}`;
+`/api/settings/notifications` = `{"enabled":true,"disk_threshold_percent":80.0}`.
+
+## 9b. The 4-hourly disk-space task -- PASS
+
+- Suite check 5 triggered the disk task at 19:10:04. Then explicitly via `Start-ScheduledTask`:
+  disk check 19:10:40, ran 4.3 s, **LastTaskResult 0x0**; growth snapshot 19:10:44, ran 4.4 s,
+  **0x0**. Honest note: the growth task returned `not_due` (a snapshot was taken 16:33 IST; its recorded
+  result is `not_due`), so this on-demand run did not exercise a full walk. Build 15's run took 177.7 s
+  because it was due. The PT15M limit is therefore not re-exercised here (BELIEVED fine: unchanged from
+  build 15).
+- Unattended runs while the soak ran: growth snapshot 20:30:01 **0x0**, disk check 21:00:01 **0x0**
+  (`Get-ScheduledTaskInfo`; `reclaim.log` `check_no_notify` at 15:30:02Z, 76.19 % used).
+- Banner: `GET /api/health/scheduled-tasks` after the on-demand runs: `any_stale: false`, disk
+  `last_success_utc` 13:40:40Z, growth `last_success_utc` 13:40:44Z (fresh, `stale: false` for both).
+
+## 10. Full-profile scan -- PASS
+
+Job `scan16` (`reclaim.exe scan C:\Users\gaura --workers 4`), `END state=done rc=0` 19:24:12:
+"1858412 entries under C:\Users\gaura (328965 dirs visited, 321395 written, 1537017 unchanged, 880169
+pruned, 205 skipped/unreadable, 460 guarded-path stat, 1857952 fast-path stat) in **739.33s**"
+(`D:\reclaim-build\jobs\scan16\output.log`).
+
+| Build | Scan time | Entries | Written | Pruned | Unreadable |
+|---|---:|---:|---:|---:|---:|
+| 13 | 628.03 s | 2,303,858 | 194,524 | 20,720 | 146 |
+| 15 | 822.12 s | 2,439,806 | 567,321 | 375,200 | 269 |
+| **16** | **739.33 s** | **1,858,412** | **321,395** | **880,169** | **205** |
+
+Not like for like: entries are 24 % fewer than build 15 and pruned 2.3x more (BELIEVED: the profile
+changed between runs, e.g. the uv and worktree cleanup sessions; not investigated). One run each.
+
+## 11. Candidates warm-up -- PASS
+
+Job `warm16` (`D:\reclaim-build\tools\warm_installed16.py`, a copy of `warm_installed15.py` with the
+log names changed), `END state=done rc=0`, log `D:\reclaim-build\warm_installed16.log`: "WARM-UP ready
+in **852s** peak_rss=**984MB**"; `/api/summary` 0.20 s, 0.25 s, 0.24 s. Server stopped by its own
+handle (rc=1 is Windows `terminate`).
+
+| Build | Warm-up | Peak RSS | Index entries | /api/summary |
+|---|---:|---:|---:|---|
+| 13 | 699 s | 958 MB | 2,303,858 | 0.10 s |
+| 15 | 806 s | 1,124 MB | 2,439,806 | 0.05 s |
+| **16** | **852 s** | **984 MB** | **1,858,412** | **0.20-0.25 s** |
+
++5.7 % time and -12.5 % peak RSS against build 15, on 24 % fewer entries. Time per entry is higher
+(0.46 ms vs 0.33 ms), so the warm-up did not get faster as the index shrank. One run each; BELIEVED
+noise-to-modest-regression, flagged for the owner, not user-breaking. The first-summary latency is
+0.20-0.25 s versus 0.05 s (build 15), also one run, no cause investigated.
+
+## 12. Two-hour soak -- PASS
+
+Job `soak16-2h` (kind soak, `--start-ram-gb 3`, `soak_serve.py --exe <installed> --duration-minutes 120
+--out-dir D:\reclaim-build\soak16`), 19:44-21:45, `END state=done rc=0`; report
+`D:\reclaim-build\soak16\soak_report.md`: **Verdict: PASS**; 12 cycles, 132 samples (108 post-warm-up
+idle); server never exited.
+
+| Metric | Build 16 | Build 15 | Build 13 | Fails at |
+|---|---:|---:|---:|---:|
+| private bytes slope | 0.02 MB/h (CI -0.13..0.18) | 0.32 MB/h (0.20..0.44) | -0.02 | > 5 |
+| longest rising cycle-floor run | 2 | n/a | 2 | >= 5 |
+| handle slope | -0.9 /h | -0.9 /h | -0.9 | > 25 |
+| thread slope | -0.0 /h | -0.0 /h | -0.0 | > 5 |
+
+Cycle floors 75.9-77.1 MB. Non-200 counts over 12 cycles (build 15 in brackets): summary 12 (12),
+treemap 11 (10), candidates 6 (10), one-click 6 (7); `POST /api/scan` 12 ok.
+
+## 13. Clean machine -- NOT RUN (owner)
+
+## 14. README and CHANGELOG numbers -- deferred to the draft release
+
+## Rollback
+
+None. No regression broke the user. Build 15's installer remains at
+`D:\reclaim-build\installers\e0e02a6\`.
+
+## Disk
+
+C: free ~227 GB at start (`df -h`), 225.93 GB at end (`Get-PSDrive`); D: ~1.4 TB at start, 1,343.29 GB at
+end. Soak output `D:\reclaim-build\soak16` kept; build-clone `...\20261219\b16` left in place.
+
+# Build 15 record (18 Dec 2026)
 
 Status: **prepared, nothing published.** No tag, no GitHub release, no announcement. Build 15 is the
 first build from `main` after the weekly release PR #256 (merged by GG, `e0e02a6`). It carries the
