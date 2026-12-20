@@ -498,8 +498,12 @@ def test_winkler_is_compared_on_the_origins_both_candidate_and_reference_baselin
     r["cand"]["x"] = wide
     r["a"]["x"] = [OriginResult("x", d * DAY_S, Unclear("x"), 60.0 - d, 30.0) for d in range(60)]
     r["b"]["x"] = r["a"]["x"]
-    v = gate(r, ReferenceInterval("a", 2.0, 8.0, 99, (1,)))
+    # a's reference interval is [p - 3, p + 3] around p = truth + 5: Winkler 6 + 10 x 2 = 26. The
+    # candidate's mean over s alone is ~6.7, over s and x ~40: only the common support passes.
+    v = gate(r, ReferenceInterval("a", -3.0, 3.0, 99, (1,)))
     assert v.details["winkler_n_common"] == N  # the 80 origins of s only
+    assert v.details["winkler_reference"] == pytest.approx(26.0)
+    assert v.details["winkler_candidate"] < 10.0
     assert not has(v, "Winkler"), v.reasons
 
 
