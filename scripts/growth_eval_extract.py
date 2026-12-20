@@ -15,13 +15,15 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from hard_exclusion import is_excluded  # scripts/ is sys.path[0] when run as a script
+
 GIB = 2**30
 # Timestamps are the machine's local wall clock (IST) with no offset: every source was written by
 # this one machine, and the jobs' "+05:30" suffix is stripped to match the others.
 TS_FMT = "%Y-%m-%dT%H:%M:%S"
 # The feature collapses excluded projects into one aggregate and never names them; the fixtures do
-# the same, with the same name patterns (`*name*`) the configured exclusions use.
-EXCLUDED_NAMES = ("fr-en-transformer", "shipdoc-extract", "intent-router")
+# the same, with the hardened string-only matcher of hard_exclusion.is_excluded (component
+# prefixes such as `fr-en-wt-*` worktrees, plus full names inside copies and backups).
 EXCLUDED_KEY = "Excluded projects"
 FIXTURE_MAX_BYTES = 300_000
 # The detector thins samples below 30 min apart anyway; dense logs are thinned here so the fixtures
@@ -107,7 +109,7 @@ def read_attrib(path: Path, date: str, totals: dict[str, int]) -> tuple[list[Row
 def collapse_excluded(census: list[tuple[str, int]]) -> list[tuple[str, int]]:
     """Drops every row whose path names an excluded project and adds their top-most rows' sum as
     one `Excluded projects` row (ancestors that merely contain them keep their own totals)."""
-    hits = [p for p, _ in census if any(n in p.lower() for n in EXCLUDED_NAMES)]
+    hits = [p for p, _ in census if is_excluded(p)]
     low = [p.lower() for p in hits]
     top = {p for p in hits if not any(p.lower().startswith(q + "\\") for q in low)}
     kept = [(p, b) for p, b in census if p not in set(hits)]
