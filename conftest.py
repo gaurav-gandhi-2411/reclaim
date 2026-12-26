@@ -24,6 +24,13 @@ os.environ[exclusion_guard.HERMETIC_ENV_VAR] = "1"
 
 
 @pytest.fixture(autouse=True)
+def _no_digest_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whether the toast has a button depends on this user's registry, that is on whether the app
+    is installed on the machine that runs the tests. Tests that want the button say so."""
+    monkeypatch.setattr("reclaim.notifications.digest_link_registered", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _hermetic_profile(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> Path:

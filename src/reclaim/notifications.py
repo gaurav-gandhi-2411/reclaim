@@ -520,7 +520,7 @@ def send_autoclean_toast(
             skipped_in_use=skipped_in_use,
             entries_failed=entries_failed,
         )
-        from windows_toasts import InteractableWindowsToaster, Toast, ToastButton
+        from windows_toasts import InteractableWindowsToaster, Toast
 
         _refuse_real_toast_under_pytest()
         ensure_toast_aumid()
@@ -533,6 +533,8 @@ def send_autoclean_toast(
             lines.append(growth_line)
         toast = Toast(lines)
         if digest_link_registered():
+            from windows_toasts import ToastButton
+
             toast.AddAction(ToastButton("See your week", launch=DIGEST_LAUNCH_URI))
         return _show_toast_checked(toaster, toast)
     except Exception:
