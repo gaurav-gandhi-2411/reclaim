@@ -11,6 +11,7 @@ from __future__ import annotations
 # Every reader returns None on a missing, corrupt or foreign file and never raises, so the tray
 # shows "unknown" instead of dying. growth.py is not imported either: it pulls in the scanner.
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -24,6 +25,7 @@ from reclaim.app_paths import data_root
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.tray_state import (
     DEFAULT_WARN_PERCENT,
+    LAST_CLEAN_UNREADABLE,
     DiskUsage,
     GrowthSummary,
     LastClean,
@@ -42,6 +44,8 @@ GROWTH_WINDOW_S = 7 * 86400.0
 GROWTH_MIN_SPAN_S = 86400.0
 GROWTH_MAX_NEWEST_AGE_S = 12 * 3600.0
 _FUTURE_SKEW_S = 600.0
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +84,8 @@ def read_growth(store_path: Path, volume: str, now: float) -> GrowthSummary | No
                 "SELECT s.taken_at, z.bytes, z.observed_at FROM sizes z "
                 "JOIN keys k ON k.id = z.key_id JOIN snapshots s ON s.id = z.snapshot_id "
                 "WHERE k.kind = 'volume' AND lower(rtrim(k.path, '\\/:')) = ? AND z.partial = 0 "
-                "AND s.taken_at >= ? ORDER BY s.taken_at",
-                (volume.lower().rstrip("\\/:"), now - GROWTH_WINDOW_S),
+                "AND s.taken_at >= ? AND s.taken_at <= ? ORDER BY s.taken_at",
+                (volume.lower().rstrip("\\/:"), now - GROWTH_WINDOW_S, now + _FUTURE_SKEW_S),
             ).fetchall()
         finally:
             conn.close()
@@ -93,38 +97,41 @@ def read_growth(store_path: Path, volume: str, now: float) -> GrowthSummary | No
         if isinstance(size, int)
         and isinstance(taken, int | float)
         and isinstance(observed, int | float | None)
+        # one snapshot taken while the clock was wrong must not hide the others
+        and (observed is None or observed <= now + _FUTURE_SKEW_S)
     ]
     if len(points) < 2:
         return None
     (t0, b0), (t1, b1) = points[0], points[-1]
     if t1 - t0 < GROWTH_MIN_SPAN_S or now - t1 > GROWTH_MAX_NEWEST_AGE_S:
         return None
-    if t1 > now + _FUTURE_SKEW_S:
-        return None
     return GrowthSummary(b1 - b0, (t1 - t0) / 86400.0)
 
 
 def read_last_clean(path: Path) -> LastClean | None:
-    """None when the weekly task has never written its state (or it is unreadable)."""
+    """None when the weekly task has never written its state; `LAST_CLEAN_UNREADABLE` when the
+    file is there but cannot be trusted (that is not "no clean ever ran")."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError, RecursionError):
-        return None
+        return LAST_CLEAN_UNREADABLE
     if not isinstance(data, dict):
-        return None
+        return LAST_CLEAN_UNREADABLE
     raw = data.get("last_full_run_utc")
     last: datetime | None = None
     if isinstance(raw, str):
         try:
             parsed = datetime.fromisoformat(raw)
         except ValueError:
-            return None
+            return LAST_CLEAN_UNREADABLE
         if parsed.tzinfo is None:
-            return None
+            return LAST_CLEAN_UNREADABLE
         try:
             last = parsed.astimezone(UTC)
         except OverflowError:  # year 1 or 9999 with an offset
-            return None
+            return LAST_CLEAN_UNREADABLE
     pending = data.get("pending_tools", [])
     count = len(pending) if isinstance(pending, list) else 0
     return LastClean(last, count)
@@ -138,7 +145,7 @@ def read_config_flags(path: Path) -> ConfigFlags:
     try:
         with path.open("rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError, RecursionError):
+    except (OSError, ValueError, RecursionError):  # ValueError: bad TOML or not UTF-8
         return ConfigFlags(None, DEFAULT_WARN_PERCENT)
     auto = data.get("autoclean")
     enabled = auto.get("enabled", False) if isinstance(auto, dict) else False
@@ -149,6 +156,14 @@ def read_config_flags(path: Path) -> ConfigFlags:
     return ConfigFlags(enabled if isinstance(enabled, bool) else None, float(warn))
 
 
+def _or[T, F](read: Callable[[], T], fallback: F) -> T | F:
+    try:
+        return read()
+    except Exception:  # deliberately broad: see `gather_inputs`
+        logger.warning("tray.source_failed", exc_info=True)
+        return fallback
+
+
 def gather_inputs(
     *,
     root: Path | None = None,
@@ -156,15 +171,22 @@ def gather_inputs(
     now: datetime | None = None,
     usage_fn: Callable[[str], tuple[int, int, int]] = shutil.disk_usage,
 ) -> TrayInputs:
-    """One refresh: every source read independently, so one bad file costs only its own line."""
+    """One refresh: every source read independently, so one bad file costs only its own line,
+    also when it is bad in a way its reader did not expect."""
     base = root if root is not None else data_root()
     vol = volume if volume is not None else system_volume()
-    moment = now if now is not None else datetime.now(UTC)
-    flags = read_config_flags(base / CONFIG_NAME)
+    # local time: the menu says "today" and "yesterday" by the user's calendar
+    moment = now if now is not None else datetime.now(UTC).astimezone()
+    unknown_flags = ConfigFlags(None, DEFAULT_WARN_PERCENT)
+    flags = _or(lambda: read_config_flags(base / CONFIG_NAME), unknown_flags)
     return TrayInputs(
-        disk=read_disk(vol, usage_fn),
-        growth=read_growth(base / "data" / GROWTH_STORE_NAME, vol, moment.timestamp()),
-        last_clean=read_last_clean(base / "data" / AUTOCLEAN_STATE_NAME),
+        disk=_or(lambda: read_disk(vol, usage_fn), None),
+        growth=_or(
+            lambda: read_growth(base / "data" / GROWTH_STORE_NAME, vol, moment.timestamp()), None
+        ),
+        last_clean=_or(
+            lambda: read_last_clean(base / "data" / AUTOCLEAN_STATE_NAME), LAST_CLEAN_UNREADABLE
+        ),
         auto_clean_enabled=flags.auto_clean_enabled,
         now=moment,
         warn_percent=flags.warn_percent,

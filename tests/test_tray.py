@@ -21,6 +21,7 @@ class FakeUi:
     def __init__(self) -> None:
         self.shown: list[TrayView] = []
         self.quit_called = False
+        self.messages: list[str] = []
 
     def show(self, view: TrayView) -> None:
         self.shown.append(view)
@@ -30,6 +31,9 @@ class FakeUi:
 
     def quit(self) -> None:
         self.quit_called = True
+
+    def message(self, title: str, text: str) -> None:
+        self.messages.append(f"{title}: {text}")
 
 
 class FakeActions:
@@ -117,10 +121,13 @@ def test_quit_and_unknown_commands() -> None:
 
 
 def test_an_action_failure_is_contained() -> None:
-    ctl, _, actions = controller(fail=True)
+    ctl, ui, actions = controller(fail=True)
     ctl.on_command("dashboard")
     ctl.on_command("pause")
     assert actions.calls == ["open_dashboard", "pause_auto_clean"]  # tried, failed, tray alive
+    # and said: a silent failure to pause would leave the weekly clean running unnoticed
+    assert len(ui.messages) == 2
+    assert ui.messages[1].startswith("TestProduct: Auto-clean could not be paused and is still on")
 
 
 def test_default_pause_switches_the_autoclean_flag_off_in_the_given_root(tmp_path: Path) -> None:
@@ -133,7 +140,7 @@ def test_default_pause_switches_the_autoclean_flag_off_in_the_given_root(tmp_pat
 def test_open_dashboard_reuses_a_running_server(monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[str] = []
     monkeypatch.setattr(DefaultActions, "dashboard_is_up", staticmethod(lambda *a, **k: True))
-    monkeypatch.setattr(tray.webbrowser, "open", opened.append)
+    monkeypatch.setattr(tray, "_open_browser", opened.append)
     monkeypatch.setattr(tray, "_start_dashboard", lambda *_a: pytest.fail("spawned"))
     DefaultActions(Path()).open_dashboard()
     assert opened == [f"http://{tray.DASHBOARD_HOST}:{tray.DASHBOARD_PORT}"]
@@ -144,16 +151,41 @@ def test_open_dashboard_starts_the_launcher_when_no_server_is_up(
 ) -> None:
     spawned: list[list[str]] = []
     monkeypatch.setattr(DefaultActions, "dashboard_is_up", staticmethod(lambda *a, **k: False))
-    monkeypatch.setattr(tray.webbrowser, "open", lambda *_a: pytest.fail("no server to open"))
-    monkeypatch.setattr(tray, "_start_dashboard", lambda argv, _cwd: spawned.append(argv))
-    DefaultActions(Path()).open_dashboard()
+    monkeypatch.setattr(tray, "_open_browser", lambda *_a: pytest.fail("no server to open"))
+
+    class Started:
+        code: int | None = None
+
+        def poll(self) -> int | None:
+            return self.code
+
+    def start(argv: list[str], _cwd: str | None) -> Started:
+        spawned.append(argv)
+        return process
+
+    process = Started()
+    monkeypatch.setattr(tray, "_start_dashboard", start)
+    actions = DefaultActions(Path())
+    actions.open_dashboard()
     assert spawned and spawned[0][-1] == "dashboard"
+    actions.open_dashboard()  # still starting: the second click must not start another one
+    assert len(spawned) == 1
+    process.code = 1  # it died: a new click starts it again
+    actions.open_dashboard()
+    assert len(spawned) == 2
+    monkeypatch.setattr(tray, "DASHBOARD_START_S", 0.0)  # hung for too long: also again
+    process.code = None
+    actions.open_dashboard()
+    assert len(spawned) == 3
 
 
 def test_a_test_can_never_start_a_real_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tray.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
     with pytest.raises(RealProfileAccessError, match="dashboard"):
         tray._start_dashboard(["x"], None)
+    monkeypatch.setattr(tray.webbrowser, "open", lambda *_a: pytest.fail("opened"))
+    with pytest.raises(RealProfileAccessError, match="browser"):
+        tray._open_browser("http://127.0.0.1:1")
 
 
 def test_the_tray_never_loads_the_scanner_or_any_deletion_module() -> None:

@@ -2,21 +2,23 @@ from __future__ import annotations
 
 # ADR-0052: the thin Win32 UI layer of the tray, plain ctypes like relocate.py (no pystray, no
 # pywin32, no Pillow: none is a runtime dependency of this app, and a ctypes tray adds no wheel to
-# bundle and no import weight). One hidden MESSAGE-ONLY window owns the notification-area icon, a
-# 5-minute WM_TIMER and the popup menu. The process sleeps in GetMessageW between events: no
-# thread, no polling loop, no file watcher.
+# bundle and no import weight). One hidden top-level window owns the notification-area icon, a
+# 5-minute WM_TIMER and the popup menu. Top-level, not message-only: Explorer announces a new
+# taskbar with a broadcast, and a message-only window never receives broadcasts. The process
+# sleeps in GetMessageW between events: no thread, no polling loop, no file watcher.
 #
 # Everything in here is a mechanical translation of the pure `TrayView` (icon state, tooltip,
 # menu items) to Win32 calls. No decision lives here. Window-class and mutex names are
-# product-neutral on purpose (the product is being renamed). Tests never import this module;
-# they inject a fake `TrayUi`.
+# product-neutral on purpose (the product is being renamed). `run` refuses under pytest: tests
+# drive the window procedure with stand-ins for the Win32 calls, or inject a fake `TrayUi`.
 import ctypes
 import logging
 from ctypes import wintypes
 from typing import TYPE_CHECKING
 
+from reclaim.safety_env import refuse_real_side_effect_under_pytest
 from reclaim.tray_icons import ICON_SIZE, render_icon_bgra
-from reclaim.tray_state import ITEM_DASHBOARD, IconState, MenuItem, TrayView
+from reclaim.tray_state import IconState, MenuItem, TrayView
 
 if TYPE_CHECKING:
     from reclaim.tray import TrayController
@@ -36,20 +38,23 @@ _WM_CLOSE = 0x0010
 _WM_TIMER = 0x0113
 _WM_NULL = 0x0000
 _WM_LBUTTONUP = 0x0202
-_WM_LBUTTONDBLCLK = 0x0203
 _WM_RBUTTONUP = 0x0205
 _WM_CONTEXTMENU = 0x007B
 _WM_APP = 0x8000
 _WM_TRAY = _WM_APP + 1  # the notification icon's callback message
 
 _NIM_ADD, _NIM_MODIFY, _NIM_DELETE = 0, 1, 2
-_NIF_MESSAGE, _NIF_ICON, _NIF_TIP = 0x1, 0x2, 0x4
+_NIF_MESSAGE, _NIF_ICON, _NIF_TIP, _NIF_INFO = 0x1, 0x2, 0x4, 0x10
+_NIIF_WARNING = 0x2
 _MF_STRING, _MF_GRAYED = 0x0, 0x1
 _TPM_RIGHTBUTTON, _TPM_BOTTOMALIGN, _TPM_RETURNCMD = 0x2, 0x20, 0x100
 _SM_CXSMICON = 49
 _ERROR_ALREADY_EXISTS = 183
-_HWND_MESSAGE = wintypes.HWND(-3)  # parent of a message-only window
+_WS_EX_TOOLWINDOW = 0x80  # never in the taskbar or Alt+Tab, were it ever shown
 _TIMER_ID = 1
+_RETRY_TIMER_ID = 2
+# At sign-in this process can start before the taskbar exists; the icon is then refused.
+_ADD_RETRY_MS = 10_000
 _FIRST_COMMAND_ID = 1
 
 
@@ -198,6 +203,7 @@ class Win32TrayUi:
         self._wndproc = _WNDPROC(self._window_proc)  # held: a GC'd callback crashes the process
         self._taskbar_created = _user32.RegisterWindowMessageW("TaskbarCreated")
         self._mutex: int | None = None
+        self._added = False
 
     # -- single instance -------------------------------------------------------------------
     def acquire_single_instance(self) -> bool:
@@ -228,7 +234,7 @@ class Win32TrayUi:
             self._icons[state] = handle
         return int(handle or 0)
 
-    def _notify(self, message: int) -> bool:
+    def _notify(self, message: int, info: tuple[str, str] | None = None) -> bool:
         data = _NotifyIconData()
         data.cbSize = ctypes.sizeof(_NotifyIconData)
         data.hWnd = self._hwnd
@@ -237,20 +243,41 @@ class Win32TrayUi:
         data.uCallbackMessage = _WM_TRAY
         data.hIcon = self._icon_handle(self._current)
         data.szTip = self._tip[:127]
+        if info is not None:
+            data.uFlags |= _NIF_INFO
+            data.szInfoTitle, data.szInfo = info[0][:63], info[1][:255]
+            data.dwInfoFlags = _NIIF_WARNING
         return bool(_shell32.Shell_NotifyIconW(message, ctypes.byref(data)))
+
+    def _place_icon(self) -> None:
+        """Puts the icon in place or updates it. When Windows refuses (no taskbar yet, or it was
+        replaced without the announcement), try again soon instead of never."""
+        if self._hwnd is None:
+            return
+        if self._added and self._notify(_NIM_MODIFY):
+            return
+        self._added = self._notify(_NIM_ADD)
+        if self._added:
+            _user32.KillTimer(self._hwnd, _RETRY_TIMER_ID)
+        else:
+            _user32.SetTimer(self._hwnd, _RETRY_TIMER_ID, _ADD_RETRY_MS, None)
 
     # -- TrayUi ------------------------------------------------------------------------------
     def show(self, view: TrayView) -> None:
         self._current = view.icon
         self._tip = view.tooltip
+        self._place_icon()
+
+    def message(self, title: str, text: str) -> None:
         if self._hwnd is not None:
-            self._notify(_NIM_MODIFY)
+            self._notify(_NIM_MODIFY, (title, text))
 
     def quit(self) -> None:
         if self._hwnd is not None:
             _user32.PostMessageW(self._hwnd, _WM_CLOSE, 0, 0)
 
     def run(self, controller: TrayController) -> None:
+        refuse_real_side_effect_under_pytest("put a real icon in the notification area")
         self._controller = controller
         instance = _kernel32.GetModuleHandleW(None)
         wndclass = _WndClass()
@@ -260,12 +287,12 @@ class Win32TrayUi:
         if not _user32.RegisterClassW(ctypes.byref(wndclass)):
             raise ctypes.WinError(ctypes.get_last_error())
         hwnd = _user32.CreateWindowExW(
-            0, WINDOW_CLASS, "", 0, 0, 0, 0, 0, _HWND_MESSAGE, None, instance, None
+            _WS_EX_TOOLWINDOW, WINDOW_CLASS, "", 0, 0, 0, 0, 0, None, None, instance, None
         )
         if not hwnd:
             raise ctypes.WinError(ctypes.get_last_error())
         self._hwnd = hwnd
-        self._notify(_NIM_ADD)
+        self._place_icon()
         _user32.SetTimer(hwnd, _TIMER_ID, self._interval_ms, None)
         controller.refresh()
         msg = wintypes.MSG()
@@ -280,20 +307,25 @@ class Win32TrayUi:
     def _window_proc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         try:
             if msg == _WM_TIMER and self._controller is not None:
-                self._controller.refresh()
+                if wparam != _RETRY_TIMER_ID:
+                    self._controller.refresh()
+                self._place_icon()  # `refresh` only touches the icon when the state changed
                 return 0
             if msg == _WM_TRAY:
                 self._on_tray_event(int(lparam) & 0xFFFF)
                 return 0
             if msg == self._taskbar_created:
-                self._notify(_NIM_ADD)  # Explorer restarted: its notification area is empty again
+                self._added = False  # Explorer restarted: its notification area is empty again
+                self._place_icon()
                 return 0
             if msg == _WM_CLOSE:
                 _user32.DestroyWindow(hwnd)
                 return 0
             if msg == _WM_DESTROY:
                 _user32.KillTimer(hwnd, _TIMER_ID)
+                _user32.KillTimer(hwnd, _RETRY_TIMER_ID)
                 self._notify(_NIM_DELETE)
+                self._added = False
                 self._hwnd = None
                 _user32.PostQuitMessage(0)
                 return 0
@@ -305,10 +337,10 @@ class Win32TrayUi:
         controller = self._controller
         if controller is None:
             return
+        # One click opens the menu. No double-click action: its first click already opened the menu,
+        # and the second then either closed it or started a second dashboard.
         if event in (_WM_LBUTTONUP, _WM_RBUTTONUP, _WM_CONTEXTMENU):
             self._popup(controller)
-        elif event == _WM_LBUTTONDBLCLK:
-            controller.on_command(ITEM_DASHBOARD)
 
     def _popup(self, controller: TrayController) -> None:
         items = controller.menu_for_popup()
