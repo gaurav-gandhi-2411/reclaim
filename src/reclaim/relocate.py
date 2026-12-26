@@ -697,6 +697,7 @@ def _replace_file(tmp: str, path: str) -> None:
     """Put a finished temp file in place of `path`, waiting out a brief hold like `_rename`: a
     scanner opens a file the moment it is written. Either the whole new file is there afterwards
     or the old one still is, so trying again is safe. A hold that persists is raised unchanged."""
+    assert_not_real_profile_under_pytest(path, operation="replace a file")
     for wait in _RENAME_HOLD_WAITS_S:
         try:
             os.replace(tmp, path)  # noqa: PTH105 -- str paths, see module note
