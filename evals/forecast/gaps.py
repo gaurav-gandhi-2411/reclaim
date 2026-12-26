@@ -17,7 +17,7 @@ HOUR = 3600.0
 WAKE_H = (7.0, 10.0)  # nights off: switched on at a time in here, drawn per day...
 ON_H = (12.0, 16.0)  # ...for this long
 CATCH_UP_DELAY_H = (1 / 60, 1 / 6)  # the catch-up snapshot runs 1-10 minutes after wake or sign-in
-MIN_INTERVAL_H = 3.5  # like the app, a snapshot is taken only when the last one is this old
+MIN_INTERVAL_H = 3.5  # a snapshot is taken only when the last one is this old (the app: 3.0)
 
 
 @dataclass(frozen=True)

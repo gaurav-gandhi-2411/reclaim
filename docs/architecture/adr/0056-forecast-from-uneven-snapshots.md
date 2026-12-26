@@ -37,25 +37,36 @@ rule; those are the baselines below.
 | Laptop (all three) | 9.3 / 13.9 and 15.4 | 0.76 | 40% | fail |
 
 - The candidate has the smallest error on every pattern, on the same dates as the baselines.
-- **It does not pass the gate.** The limit for missed alerts is 20%. The baselines miss more (34% to 50%),
+- **It does not pass the gate.** The limit for missed alerts is 20%. The baselines miss more (35% to 50%),
   but the limit is absolute. After a 5-day hole it also predicts a crossing that never comes too often on
   the disk whose use jumps once (22 of 32 dates).
 - These seeds have now been looked at. A new version needs new seeds.
 
-The same seeds without the catch-up snapshot (`reports/forecast/gaps-2026-12-27-no-catch-up.md`), the
-candidate only:
+The same seeds with no snapshot at all after switching on
+(`reports/forecast/gaps-2026-12-27-no-catch-up.md`), the candidate only:
 
 | Pattern | Missed alerts without / with | False alerts without / with | Error, days |
 |---|---|---|---|
 | Nights off | 55% / 27% | 31% / 9% | 8.4 / 8.5 |
 | Laptop | 60% / 40% | 31% / 9% | 9.2 / 9.5 |
 
-The catch-up snapshot does not make the answers more exact; it makes them available: right after the PC
-is back the newest snapshot is too old, and without a new one there is no answer.
+A snapshot after switching on does not make the answers more exact; it makes them available: right after
+the PC is back the newest snapshot is too old, and without a new one there is no answer.
+
+**This table does not measure the new sign-in trigger (corrected after review).** The task already made
+up for a missed run after 8 to 10 minutes. The reviewer simulated that delay on 60 other disks: missed
+alerts were 28% with it and 26% with the new 2 to 5 minutes (nights off), and 47% with both (laptop). So
+the old task already gave nearly all of the gain. What the trigger adds is a snapshot in sessions
+shorter than about 10 minutes, and the simulated sessions last 12 to 16 hours, so that is not measured.
 
 ## Consequences
 
-- With a PC that is used daily, a first forecast is possible about a week after installing.
+- With a PC that is on for several hours a day, a first forecast is possible about a week after
+  installing.
+- **Known fault: with one snapshot a day there is never a forecast.** The window stops at 14 observed
+  days, which is then 15 snapshots, and 20 are needed. About one snapshot per 18 hours is enough. The
+  next version has to fix this, on new seeds.
+- A snapshot that fails stays due, so it is tried again after each sign-in or unlock.
 - A rate that changed during a hole is seen late: that is where most missed alerts come from
   (BELIEVED, from the patterns that fail; not broken down per alert).
 - The simulated laptop is a model: habits are regular, and use moves into the hours the PC is on. One real
