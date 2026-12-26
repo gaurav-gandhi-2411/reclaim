@@ -396,6 +396,23 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     2. Measure the vault fix on build 17.
     3. Draft the 1.4.0 release (unpublished).
     4. The product roadmap (`docs/specs/product-roadmap.md`).
+- 26 Dec checkpoint 33 (GG's 26 Dec brief: finish in-flight work, product items 2c/2d/2e/2a, forecast on real data).
+  - **MERGE LOG since #269:** #271 F5 toast (`6e7700d`), #275 kept-listing test (`e93f9e1`), #272 roadmap (`27c7da7`), #273 licensing analysis (`ad4cd0b`), #270 checkpoint 32 (`d597c78`), #280 scale-eval summary (`f604298`), #282 weekly release with #274 (`963a3fb`), #283 Apache-2.0 (`25f24a2`), #284 O1 (`ce6cf52`), #285 weekly release with the forecast harness (`f1dde30`, GG). Nothing merged after #285.
+  - **Waiting for GG: weekly release PR #290** (`release/2027-01-10`), merge commit please. It carries #286 (O2, delete path), #287 (recover without hashing), #288 (job runner), #289 (cause-named alerts, ADR-0050), #292 (open-core boundary and license scaffold, off, ADR-0051), #293 (tray logic, ADR-0052), #294 (weekly digest, ADR-0053), #291 (relocate tests), the release-review fixes (`fix/release-review-findings`) and these docs. The banner check on 26 Dec is clear: both 4-hourly tasks ran today with result 0.
+  - **Closed as superseded** (content byte-identical on main, branches kept): #274, #276, #277, #278, #279, #281.
+  - **Six unattended days:** the PC was off 21 Dec 16:47 to 26 Dec 16:31. One auto-clean ran (26 Dec 16:34, run `7e2a0bd4126a`): 4,797,390,629 bytes removed, 0 failures, 23,494 files in its manifest, none under an excluded project. pip, npm and uv caches are cleared by their own tools, so their files are not listed one by one.
+  - **Finding, not fixed: that clean took 2,437 s of the task's 2,700 s limit** (337 s on 15 Dec). A dry run took 230.8 s, 219.2 s of it in the TEMP step, which walks every entry twice (`_aged_children`: exclusion check, then `_scan_tree`). The task runs at low priority straight after sign-in; that this explains the rest is BELIEVED. Likely fix: stop `_scan_tree` at the first file younger than the age floor. Delete path, so it goes in a release PR.
+  - **Relocate under load:** 1 of 3,522 product renames was held, for 66 ms against a 1.55 s retry window, so the window stays. A persistent hold rolls back whole. The test's bare rename now uses the same settle rule. ADR-0048 addendum.
+  - **Build 17:** rows 1-12 and the vault cost are in `docs/RELEASE-1.4.0-BUILD17.md`; row 13 steps in `docs/RELEASE-1.4.0-ROW13.md`. The 1.4.0 draft stays unpublished.
+  - **C: drop of 20 Dec, attributed:** the "17.8 GB" was a GB/GiB unit mix. The real series is 274.02, 265.26, 264.84 GB; 8.72 of 9.2 GB is accounted for (builds and test scratch). The short dips of 40 GiB and more line up with Ollama `llama-server.exe` running out of memory (its crash dumps match in time; that the pagefile grew is BELIEVED).
+  - **Forecast on real data:** nothing can be scored yet. The longest continuous stretch is 2.13 days; the baselines need 7, Theil-Sen 14. Every forecaster abstained at 47 of 47 origins. `reports/forecast/real-2026-12-26.md`. No threshold changed. The growth-alert evaluation still ends 15 Jan 2027, with a 5-day hole.
+  - **Naming round 3 is done.** The shortlist is on GG's private list and NOT in this public repo, because an unregistered candidate name here could be squatted.
+  - **Next:**
+    1. GG merges #290; then redeploy `detached_job.py` and confirm its hash.
+    2. The slow TEMP walk.
+    3. Tray packaging (installer entry, start with Windows), after the name is chosen.
+    4. The digest button in the toast (needs an installer protocol change).
+    5. End the growth-alert evaluation on 15 Jan 2027 and score the forecasters again.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
