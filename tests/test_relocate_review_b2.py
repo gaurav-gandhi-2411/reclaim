@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH101, PTH102, PTH104, PTH106, PTH116, PTH118, PTH123, PTH208
+# ruff: noqa: F811, PTH101, PTH102, PTH106, PTH116, PTH118, PTH123, PTH208
 # Hostile-review probes for reclaim.relocate (verifier B2). Each test asserts a safety claim;
 # a failure on the current code demonstrates the finding.
 import ctypes
@@ -20,6 +20,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -271,7 +272,7 @@ def test_a_folder_case_rename_during_the_copy_does_not_fail_the_move(env: Env) -
 
     def during(name: str) -> None:
         if name == "after_verify":
-            os.rename(_x(env.source / "sub"), _x(env.source / "SUB"))
+            _rename_settled(_x(env.source / "sub"), _x(env.source / "SUB"))
 
     outcome = env.move(checkpoint=during)
     assert outcome.journal.stage == Stage.DONE
@@ -571,7 +572,7 @@ def test_a_foreign_folder_at_the_old_copys_name_is_never_used(env: Env) -> None:
     """Mutation S14: the old copy was swapped for another folder of the same name."""
     _make_tree(env.source)
     env.move()
-    os.rename(_x(_moved(env)), _x(env.c / "kept-aside"))
+    _rename_settled(_x(_moved(env)), _x(env.c / "kept-aside"))
     _write(_moved(env) / "impostor.txt", b"x")
     with pytest.raises(RelocateError, match="not the folder this move kept"):
         delete_old_copy(env.journal_path(), policy=env.policy, confirmed=True)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH102, PTH104, PTH106, PTH107, PTH116, PTH123
+# ruff: noqa: F811, PTH102, PTH106, PTH107, PTH116, PTH123
 # Hostile-review probes for reclaim.relocate (verifier B1). Each test asserts the safety claim;
 # a failure on the current code demonstrates the finding.
 # F811: the `env` fixture is imported from test_relocate and then named as a test argument.
@@ -17,6 +17,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -310,7 +311,7 @@ def test_a_case_only_rename_before_the_freeze_moves_cleanly(env: Env) -> None:
 
     def hook(name: str) -> None:
         if name == "after_verify":
-            os.rename(_x(env.source / "sub" / "b.txt"), _x(env.source / "sub" / "B.txt"))
+            _rename_settled(_x(env.source / "sub" / "b.txt"), _x(env.source / "sub" / "B.txt"))
 
     expected_after = None
     try:
