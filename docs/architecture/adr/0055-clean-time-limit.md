@@ -37,8 +37,8 @@ What was measured on this machine:
    item's duration, and the toast and the weekly digest say that the run stopped at the time limit.
 4. **What is left is finished at the next sign-in, once.** If that run reaches the limit too, the rest
    waits for the next weekly run: a slow machine must not clean for 38 minutes after every sign-in.
-   The folders that were being emptied get their dates back, because our own deletes make them
-   look changed today and the age rule would keep them for another week.
+   The one folder that was being emptied is not part of that: our own deletes make it look
+   changed today, so the age rule keeps the rest of it for at least another week.
 5. **The TEMP step reads less.** It looks at the first 16 folders of an entry, nearest first, and leaves
    the entry when a repository, virtualenv or `node_modules` is there. Exclusions are matched first, on
    names, before a folder is listed. The full check stops at the first file that is too young, because
@@ -55,11 +55,14 @@ Runs started from the dashboard, dry runs and `auto-clean --apply` without `--sc
 
 ## What the independent review found (2026-12-27)
 
-The first version of this change had six faults that its own tests did not show. All are fixed, and
-each fix has a test that fails without it:
+The first version of this change had six faults that its own tests did not show. Five are fixed and
+the first is now documented behaviour; each has a test:
 
-- A folder cut by the limit looked new to the retry, which reported "nothing to clean". The tests
-  pretended it was 2033, so a folder touched just now still looked old.
+- A folder cut by the limit looks new to the retry, so the retry leaves it. The first fix put the
+  old dates back. **A second review showed that this could delete a user's file**: a file copied in
+  during the run keeps its own old date, and the folder's date was the only sign of it. The dates
+  are no longer put back; the rest of that one folder waits. The first tests could not show any of
+  this, because they pretended it was 2033.
 - uv was given 300 s for a prune that needs about 560 s, could be ended in the middle, and was then
   reported as waiting for a lock.
 - A tool's timeout did not end the wait while the tool's child kept the output open (`npm.cmd` has

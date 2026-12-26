@@ -690,9 +690,10 @@ def _delete_tree_contents(
     `env.min_age_seconds`" (aged TEMP / crash dumps), so each file is re-checked against that
     rule right before its unlink -- a file touched since the plan is skipped, not deleted.
 
-    Deleting from a folder makes the folder itself look changed today. When the time limit ends
-    the walk, the folders get their own dates back; otherwise the age rule would keep the rest for
-    another week, and the run that should finish it would report "nothing to clean"."""
+    Deleting from a folder makes the folder itself look changed today, so what the time limit
+    leaves of it is kept for another week by the age rule. The old dates are deliberately NOT put
+    back: a file copied in meanwhile keeps its own old date, the folder's new date is the only
+    sign of it, and the next run would delete it (review of 2026-12-27)."""
     require_loaded("empty a cache")
     assert_not_real_profile_under_pytest(top, operation="delete the contents of")
     # Every I/O below goes through the `\\?\` form (ADR-0047): a plain path would miss a name with
@@ -713,23 +714,10 @@ def _delete_tree_contents(
     dirs_to_try: list[str] = []
     unlistable: set[str] = set()  # already counted as cannot_list_directory: counted once
     stack = [ext_top]
-    dates: dict[str, tuple[int, int]] = {}
-
-    def check_time() -> None:
-        try:
-            env.check_time()
-        except _TimeLimitReachedError:
-            for folder, ns in dates.items():
-                with contextlib.suppress(OSError):
-                    os.utime(folder, ns=ns)
-            raise
-
     while stack:
-        check_time()
+        env.check_time()
         current = stack.pop()
         dirs_to_try.append(current)
-        if env.deadline is not None and (own := _lstat_or_none(current)) is not None:
-            dates[current] = (own.st_atime_ns, own.st_mtime_ns)
         try:
             with os.scandir(current) as it:
                 entries = list(it)
@@ -741,7 +729,7 @@ def _delete_tree_contents(
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
             continue
         for entry in entries:
-            check_time()  # between two files, never inside a delete
+            env.check_time()  # between two files, never inside a delete
             try:
                 est = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
@@ -1083,7 +1071,10 @@ def _run_native_tool(
         after, measured = before, False
     result.bytes_removed = max(0, before - after)
     combined = f"{outcome.stdout}\n{outcome.stderr}".lower()
-    lock_expired = outcome.timed_out or ("timeout" in combined and "lock" in combined)
+    # `\block`: "failed to remove block file: connection timeout" is not about a lock.
+    lock_expired = outcome.timed_out or (
+        "timeout" in combined and re.search(r"\block", combined) is not None
+    )
     if outcome.timed_out and env.deadline is not None and spec.own_lock:
         # uv gives up on its lock by itself (UV_LOCK_TIMEOUT), so this was the prune.
         result.status = "stopped_time_limit"
@@ -1124,7 +1115,9 @@ def _run_native_tool(
         result.status = "failed"
         result.detail = _bounded_output_detail(outcome, f"exit {outcome.returncode}")
     else:
-        result.status = "cleaned" if result.bytes_removed > 0 else "nothing_to_clean"
+        # Not measured is not "nothing": the tool ran to its end.
+        cleaned = result.bytes_removed > 0 or not measured
+        result.status = "cleaned" if cleaned else "nothing_to_clean"
         result.detail = f"`{spec.executable} {' '.join(spec.argv_tail)}` exit 0"
     if not measured:
         result.detail += "; how much it freed was not measured, the time was up"

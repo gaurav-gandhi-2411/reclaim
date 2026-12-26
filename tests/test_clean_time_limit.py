@@ -466,11 +466,11 @@ def test_an_excluded_entry_is_not_listed_at_all(
 
 
 @pytest.mark.parametrize("category", ["temp", "pytest"])
-def test_the_rest_of_a_folder_cut_by_the_limit_is_still_old_enough_for_the_next_run(
+def test_an_old_file_copied_in_during_a_cut_run_is_never_deleted_by_the_next_one(
     tmp_path: Path, category: str
 ) -> None:
-    # The dates here are the machine's own: with a pretended "now" far ahead, a folder that our own
-    # deletes had just touched still looked old, and the test could not fail.
+    # A copy keeps its source's date: the folder's new date is the only sign of it. The dates here
+    # are the machine's own: with a pretended "now" far ahead, any folder touched today looks old.
     now = time.time()
     root = tmp_path / ("Temp" if category == "temp" else "pytest-of-someone")
     top = root / ("old" if category == "temp" else "pytest-3")
@@ -482,10 +482,16 @@ def test_the_rest_of_a_folder_cut_by_the_limit_is_still_old_enough_for_the_next_
             os.utime(path, (now - 40 * DAY,) * 2)
     clock = Clock()
     real = rg._delete_one_file
+    precious: list[Path] = []
 
-    def slow(*args: object, **kw: object) -> object:
+    def slow(path: str, *args: object, **kw: object) -> object:
         clock.t += 1.0
-        return real(*args, **kw)  # type: ignore[arg-type]
+        done = real(path, *args, **kw)  # type: ignore[arg-type]
+        if not precious:  # the user copies an old document into the folder being emptied
+            precious.append(Path(rg.to_display(path)).parent / "precious.txt")
+            precious[0].write_bytes(b"mine")
+            os.utime(precious[0], (now - 40 * DAY,) * 2)
+        return done
 
     where: dict[str, object] = (
         {"temp_roots": (root,)}
@@ -498,13 +504,13 @@ def test_the_rest_of_a_folder_cut_by_the_limit_is_still_old_enough_for_the_next_
         first, _e, _f = _run(_env(tmp_path, clock, 3.5, **over), tmp_path)
     key = "temp0" if category == "temp" else "pytest0"
     assert key in first.unfinished_keys
-    assert len(_files(root)) == 5
     if category == "pytest":
         detail = next(i.detail for i in first.items if i.key == key)
         assert "in use by a process" not in detail and "only partly removed" in detail
-    second, _e, _f = _run(_env(tmp_path, Clock(), None, **over), tmp_path)
-    assert {i.key: i.status for i in second.items}[key] == "cleaned"
-    assert not top.exists()
+    left = _files(root)
+    assert precious[0] in left and len(left) == 6
+    _run(_env(tmp_path, Clock(), None, **over), tmp_path)
+    assert _files(root) == left
 
 
 def _uv_env(home: Path, clock: Clock, budget: float | None, run: object) -> rg.RegenerableEnv:
@@ -551,6 +557,7 @@ def test_measuring_a_cache_after_its_tool_gives_up_two_minutes_past_the_limit(
 
     report, _e, _f = _run(_uv_env(home, clock, 2280.0, run), tmp_path)
     uv = next(i for i in report.items if i.key == "uv")
+    assert uv.status == "cleaned"  # it ran to its end; "nothing to clean" would be wrong
     assert uv.bytes_removed == 0 and "was not measured" in uv.detail
     assert clock.t < 2280.0 + rg._MEASURE_OVERRUN_SECONDS + 5
 
@@ -621,3 +628,18 @@ def test_the_age_limit_is_the_same_after_reading_less(
     assert env.min_age_seconds == 7 * DAY
     rg._aged_children(root, env, "aged_temp", "temp0", "x", apply=True)
     assert (root / "a").exists() is not gone
+
+
+@pytest.mark.parametrize(
+    ("stderr", "status"),
+    [
+        ("error: failed to remove block file: connection timeout", "failed"),
+        ("error: Timeout (1s) when waiting for lock on cache", "skipped_in_use"),
+    ],
+)
+def test_only_a_lock_timeout_counts_as_in_use(
+    home: Path, tmp_path: Path, stderr: str, status: str
+) -> None:
+    env = _uv_env(home, Clock(), None, lambda *_a: rg.CommandResult(2, "", stderr))
+    report, _e, _f = _run(env, tmp_path)
+    assert {i.key: i.status for i in report.items}["uv"] == status
