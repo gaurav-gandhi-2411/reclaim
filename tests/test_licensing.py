@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -115,6 +116,45 @@ def test_wrong_product_is_rejected() -> None:
 )
 def test_malformed_key_text_is_rejected_without_raising(text: str) -> None:
     assert isinstance(_verify(text), Invalid)
+
+
+@pytest.mark.parametrize("text", [None, b"a.b", 7, ["a.b"]])
+def test_a_key_that_is_not_text_is_rejected_without_raising(text: Any) -> None:
+    assert isinstance(_verify(text), Invalid)
+
+
+def test_characters_outside_the_alphabet_are_not_ignored() -> None:
+    body, sig = _key().split(".")
+    assert _verify(f"{body[:5]}!{body[5:]}.{sig}") == Invalid(
+        "The license key is not valid base64."
+    )
+
+
+def test_a_deeply_nested_signed_payload_is_rejected_without_raising() -> None:
+    assert isinstance(_verify(_sign(b"[" * 200_000)), Invalid)
+
+
+def test_a_key_from_the_future_is_rejected_but_a_time_zone_is_not() -> None:
+    assert isinstance(_verify(_key(issued="2027-01-16")), License)  # already tomorrow elsewhere
+    assert "future" in _verify(_key(issued="2027-01-17")).reason  # type: ignore[union-attr]
+    assert isinstance(_verify(_key(issued="2027-01-10", expires="2027-01-09")), Invalid)
+
+
+def test_without_the_crypto_library_no_key_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.ed25519", None)
+    assert _verify(_key()) == Invalid("License verification is unavailable on this install.")
+
+
+def test_the_payload_is_not_parsed_before_its_signature_checked_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parsed: list[bytes] = []
+    monkeypatch.setattr(licensing, "_parse_payload", parsed.append)
+    body, sig = _key().split(".")
+    raw = bytearray(licensing._b64url_decode(sig))
+    raw[0] ^= 0xFF
+    assert isinstance(_verify(f"{body}.{licensing._b64url_encode(bytes(raw))}"), Invalid)
+    assert parsed == []
 
 
 def test_validly_signed_but_malformed_json_is_rejected() -> None:

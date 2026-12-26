@@ -1,6 +1,6 @@
 # Open-core boundary
 
-Status: proposal for owner review, 21 Dec 2026. Decision record: ADR-0051
+Status: confirmed by the owner, 26 Dec 2026 (proposed 21 Dec 2026). Decision record: ADR-0051
 (`docs/architecture/adr/0051-open-core-boundary-and-offline-licensing.md`). Roadmap: item 2e
 (`docs/specs/product-roadmap.md` §4), decision D5. The core license (Apache-2.0) is settled by
 ADR-0049 and is not revisited here.
@@ -43,8 +43,8 @@ Inventory source (read from the code on `main`, not from memory): CLI subcommand
 | Dashboard, first-run, license and notices pages | `serve`, `dashboard`; `/`, `/first-run*`, `/LICENSE`, `/NOTICES` | Core | |
 | Relocate a folder to another drive (junction) | `relocate *`; `/api/relocate/*` | Pro | |
 | Growth attribution, report and forecast | `growth snapshot/report`; `/api/growth`, `/settings/growth-alert` | Pro | Fit issue 1 |
-| Cause-named growth alerts | roadmap 2c (not yet on `main`) | Pro | |
-| Weekly digest | roadmap 2d (not yet on `main`) | Pro | |
+| Cause-named growth alerts | 80% and growth alerts (ADR-0050) | Pro | |
+| Weekly digest | `/api/digest`, the toast after the weekly clean (ADR-0053) | Pro | |
 | AI-assistant (MCP) control | `mcp-serve`; MCP tools `scan`, `scan_status`, `list_candidates`, `preview_apply`, `plan_free_space`, `get_disk_status`, `explain_disk_usage`, `list_relocation_options`, `plan_relocation`, `request_relocation`, `relocation_status`, `delete`, `delete_status`, `delete_requests`; `/api/assistant/setup` | Pro | Fit issue 2 |
 | MCP approval gate (human click before any assistant deletion) | `/api/mcp/approvals*`, `/api/mcp-channel/approvals*` | Core | Safety: always Core |
 | Agent-leftovers cleanup | `agent-artifacts` (dry-run listing) | Pro | |
@@ -99,6 +99,9 @@ This PR adds neither the plugin loader nor any gating call. It adds only the lic
   licensee, issued date, expiry (or none), and a feature list. The signature is Ed25519 over the
   payload bytes, checked locally against a public key embedded in the code.
 - No network call, no activation, no telemetry, no license server (ADR-0051).
+- A key can be limited in time; one that expires on a date still works on that date. A key issued
+  more than a day in the future is refused. Setting the PC's clock back does extend an expired
+  key: an offline check cannot prevent that, and it is accepted.
 - An unknown feature, an unknown edition, a wrong product, an expired key or a bad signature makes
   the key invalid, and the invalid result carries a reason a person can read.
 - The embedded public key is a **placeholder** whose private half was discarded. The real signing
@@ -111,9 +114,11 @@ This PR adds neither the plugin loader nor any gating call. It adds only the lic
 
 - **Everything stays unlocked in the beta, and stays unlocked for existing installs of any beta
   build until a paid edition ships.** Nobody loses a feature by updating during the beta.
-- When gating starts, it applies to builds released after that point. Proposed grandfathering,
-  for the owner to confirm: people who used a Pro feature during the beta get a time-limited
-  Pro key (for example 12 months) rather than a cliff.
+- When gating starts, it applies to builds released after that point.
+- **Beta testers get Pro free for one year** (owner decision, 26 Dec 2026). Each gets a key that
+  expires 12 months after it is issued, so the year starts when paid editions ship and not
+  while everything is unlocked anyway. The owner issues it with
+  `python scripts/issue_license.py issue --private-key <file outside the repo> --licensee <id>`.
 - Whatever happens to a license, the safety features, manifests, vault and every past restore keep
   working (principle 4). A lapsed Pro key switches off Pro features only.
 
