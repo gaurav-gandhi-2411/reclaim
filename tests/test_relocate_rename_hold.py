@@ -16,8 +16,18 @@ import time
 from pathlib import Path
 
 import pytest
+from test_relocate import (  # type: ignore[import-not-found]
+    Env,
+    _exists,
+    _is_link,
+    _make_tree,
+    _manifest,
+    _rename_settled,
+    _write,
+)
 
 from reclaim import relocate
+from reclaim.scanner import long_path
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows rename semantics")
 
@@ -263,3 +273,104 @@ def test_a_junction_open_failing_for_another_reason_is_not_retried(
     assert fake.calls == 1
     assert sleeps == []
     assert not (tmp_path / "link").exists()
+
+
+def _hold_file(path: Path) -> int:
+    """Open one file with share mode 0: until it is closed, Windows refuses to rename any folder
+    above it. A real handle, not an injected error."""
+    handle = relocate._kernel32.CreateFileW(long_path(path), 0x80000000, 0, None, 3, 0, None)
+    assert handle not in (None, ctypes.c_void_p(-1).value)
+    return int(handle)
+
+
+def _release(handles: list[int]) -> None:
+    while handles:
+        relocate._kernel32.CloseHandle(handles.pop())
+
+
+@pytest.fixture
+def held_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
+    e = Env(tmp_path)
+    d_key = relocate._key(e.d)
+    monkeypatch.setattr(
+        relocate, "_volume_serial", lambda p: 2 if relocate._key(p).startswith(d_key) else 1
+    )
+    monkeypatch.setattr(relocate, "_RENAME_HOLD_WAITS_S", (0.05, 0.1))
+    _make_tree(e.source)
+    return e
+
+
+def test_a_hold_that_outlasts_the_window_rolls_the_move_back_whole(held_env: Env) -> None:
+    """The copy is verified, then a program opens a file and keeps it open past every retry:
+    the move is rolled back completely, says so, and the same move works once it lets go."""
+    e, handles = held_env, []
+    before = _manifest(e.source)
+
+    def hold(name: str) -> None:
+        if name == "after_verify":
+            handles.append(_hold_file(e.source / "sub" / "b.txt"))
+
+    try:
+        with pytest.raises(relocate.RelocateError, match=r"rolled back.*in(to)? use"):
+            e.move(checkpoint=hold)
+        assert handles, "the hold was never taken: the test proved nothing"
+        assert relocate.Journal.load(e.journal_path()).stage == relocate.Stage.ROLLED_BACK
+        assert not _is_link(e.source) and not _exists(e.target)
+        assert not _exists(str(e.source) + relocate.MOVED_SUFFIX)
+        assert not _exists(str(e.source) + relocate.PROBE_SUFFIX)
+    finally:
+        _release(handles)
+    assert _manifest(e.source) == before
+    e.move()
+    assert _is_link(e.source) and _manifest(e.target) == before
+
+
+def test_a_hold_at_the_last_rename_of_a_rollback_keeps_the_folder_reachable(
+    held_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The junction is already gone when the restored folder cannot be renamed into place: the
+    junction comes back, nothing changes on either side, and a second rollback finishes."""
+    e, handles = held_env, []
+    e.move()
+    _write(e.source / "new.txt", b"written after the move")
+    before, old = _manifest(e.target), _manifest(str(e.source) + relocate.MOVED_SUFFIX)
+    real = relocate._repair_from_old_copy
+
+    def repair(journal: relocate.Journal, restore: str) -> list[str]:
+        out = real(journal, restore)
+        handles.append(_hold_file(Path(restore) / "sub" / "b.txt"))
+        return out
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(relocate, "_repair_from_old_copy", repair)
+            with pytest.raises(relocate.RelocateError, match="nothing is lost"):
+                relocate.rollback(e.journal_path())
+        assert handles, "the hold was never taken: the test proved nothing"
+        assert _is_link(e.source) and _manifest(e.target) == before
+        assert _manifest(str(e.source) + relocate.MOVED_SUFFIX) == old
+    finally:
+        _release(handles)
+    relocate.rollback(e.journal_path())
+    assert not _is_link(e.source) and _manifest(e.source) == before
+
+
+def test_the_tests_own_rename_waits_for_a_hold_and_still_raises_a_real_error(
+    tmp_path: Path,
+) -> None:
+    folder, held = _folder_with_file(tmp_path)
+    fh = held.open("rb")
+    timer = threading.Timer(0.3, fh.close)
+    timer.start()
+    try:
+        _rename_settled(str(folder), str(tmp_path / "moved"))
+    finally:
+        timer.join()
+        fh.close()
+    assert (tmp_path / "moved" / "sub" / "held.bin").is_file()
+    start = time.monotonic()
+    with pytest.raises(FileNotFoundError):
+        _rename_settled(str(folder), str(tmp_path / "again"))
+    assert time.monotonic() - start < 5
+    with (tmp_path / "moved" / "sub" / "held.bin").open("rb"), pytest.raises(PermissionError):
+        _rename_settled(str(tmp_path / "moved"), str(tmp_path / "x"), timeout_s=0.2)

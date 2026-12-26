@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH104
+# ruff: noqa: F811
 # Tests for the three mutants that survived the mutation round on the B7/B8 fixes (mutate_rl7:
 # Y6, Y9, Y17). Every root is under `tmp_path` (the `env` fixture); nothing here touches a real
 # profile.
-import os
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -52,7 +52,7 @@ def test_a_kill_during_the_final_sync_leaves_the_restore_unverified(
         with pytest.raises(SimulatedCrash):
             rollback(env.journal_path())
     assert not Journal.load(env.journal_path()).restore_verified
-    os.rename(_x(env.target), _x(env.d / "unplugged"))
+    _rename_settled(_x(env.target), _x(env.d / "unplugged"))
     try:
         out = rollback(env.journal_path())
     except RelocateError:
@@ -74,7 +74,7 @@ def test_recover_rolls_back_when_the_old_copy_is_gone(env: Env) -> None:
         env.move(checkpoint=hook)
     assert Journal.load(env.journal_path()).stage == Stage.SWAPPING
     _write(env.source / "written-after-restart.log", b"kept")
-    os.rename(_x(_moved(env)), _x(env.d / "old-copy-moved-away"))
+    _rename_settled(_x(_moved(env)), _x(env.d / "old-copy-moved-away"))
     out = recover(env.journal_path(), policy=env.policy)
     assert out.journal.stage == Stage.ROLLED_BACK, out.message
     assert not _is_link(env.source)

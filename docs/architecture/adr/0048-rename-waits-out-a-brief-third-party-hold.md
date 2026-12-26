@@ -89,3 +89,37 @@ Retrying the waiting `_rename` 5 times left the folder renamed for ~8.6 s on a p
   from inside the product.
 - Retrying every `OSError`: would retry injected faults the b9/b12 sweeps use to prove a single
   error is reported, and genuine permission errors.
+
+## Addendum 2026-12-26: the window measured under load, and left as it is
+
+A full verify under load failed one relocate test (`test_b7_..._target_drive_goes_away[False]`):
+the test's own bare `os.rename` was refused with winerror 5. The product's window was then measured
+on D: with freshly written trees (2,000 small files, 20 PE-looking files, 1/5/20 MB files) through
+move, rollback and delete cycles, plus a 180 s loop that renames a folder straight after writing it.
+Product renames are those that go through `_rename`.
+
+| Condition | Cycles (failed) | Product renames | Held at least once | Longest hold | Refused after the window |
+|---|---|---|---|---|---|
+| idle | 8 (0) | 1,699 | 0 | - | 0 |
+| 16 CPU burners (100% CPU) | 5 (0) | 1,130 | 1 | 66 ms | 0 |
+| 16 CPU burners + disk writer | 4 (0) | 693 | 0 | - | 0 |
+
+1 of 3,522 renames met a hold, and it was gone after 66 ms, against a window of 1.55 s. The window
+is **not** widened: nothing measured comes near it, and every real in-use refusal would pay for it.
+These runs did not reproduce the bare-rename failure itself (0 of 3,403 bare renames were refused),
+so its cause stays an inference from the same winerror 5.
+
+A hold that outlasts the window was forced with a real share-mode-0 handle at five points:
+
+| Held at | Result | Data |
+|---|---|---|
+| the move's first probe | refused before anything is copied | source unchanged |
+| the freeze, after the copy is verified | rolled back whole, and says so | source unchanged, no leftovers |
+| a rollback's probe of the target | refused, the junction still works | target and old copy unchanged |
+| a rollback's last rename | the junction is put back, "nothing is lost" | target and old copy unchanged |
+| delete-old | stops at the held file and names it | live copy unchanged |
+
+The same command finished in all five once the handle was closed. The second and fourth are now
+tests (`tests/test_relocate_rename_hold.py`). The relocate tests' own renames go through one helper
+that waits for a hold (`_rename_settled`), so a scanner cannot fail them; it is separate from
+`relocate._rename`, which stays under test.

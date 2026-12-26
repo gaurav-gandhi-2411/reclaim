@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH101, PTH104, PTH106, PTH107, PTH123
+# ruff: noqa: F811, PTH101, PTH106, PTH107, PTH123
 # Hostile-review probes for reclaim.relocate (verifier B6, head 4eb7b06). Each test asserts a
 # safety claim; a failure on the current code demonstrates the finding.
 import os
@@ -16,6 +16,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -152,7 +153,7 @@ def test_a_half_deleted_old_copy_is_never_put_back_as_the_copy_from_before_the_m
             delete_old_copy(env.journal_path(), policy=env.policy, confirmed=True)
     assert _stage(env) == Stage.DELETING_OLD
     if how == "target_unreachable":
-        os.rename(_x(env.target), _x(env.d / "unplugged"))  # stands in for D: being offline
+        _rename_settled(_x(env.target), _x(env.d / "unplugged"))  # stands in for D: being offline
     try:
         out = rollback(env.journal_path(), use_old_copy=how == "use_old_copy")
     except RelocateError:
@@ -359,7 +360,7 @@ def test_a_kill_anywhere_in_the_new_rollback_loses_nothing(
             _write(_moved(e) / "sub" / "deeper" / "c [1].txt", b"OLD-SIDE edit, only here")
         _write(e.source / "sub" / "b.txt", b"TARGET-SIDE edit through the junction")
         _write(e.source / "new.txt", b"TARGET-SIDE addition")
-        os.rename(_x(e.source / "hidden.txt"), _x(e.source / "Hidden.txt"))
+        _rename_settled(_x(e.source / "hidden.txt"), _x(e.source / "Hidden.txt"))
         late = {"done": False}
         real_rebuild = relocate._rebuild_restore
 

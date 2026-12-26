@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, T201, PTH104, PTH106, PTH110, PTH112, PTH208, RUF001
+# ruff: noqa: F811, T201, PTH106, PTH110, PTH112, PTH208, RUF001
 # Hostile-review probes (verifier B10, export of 55a81ab) for ADR-0044 addendum 9's four fixes:
 # the on-disk spelling check, the "junction removed" log inside the guard, the created_at tie
 # broken by id, and the rerun of an interrupted use_old_copy rollback. "_holds" tests assert a
@@ -23,6 +23,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -202,7 +203,7 @@ def test_b10_holds_already_moved_and_dangling_sources_plan_without_error(env: En
     found = _plan(env.source, env.d / "again", env.policy)
     print("B10-MOVED", found.reasons)
     assert not found.ok and any("already a link" in r for r in found.reasons)
-    os.rename(_x(env.target), _x(Path(str(env.target) + "-away")))
+    _rename_settled(_x(env.target), _x(Path(str(env.target) + "-away")))
     print("B10-MOVED long_name dangling:", relocate._final_name(str(env.source)))
     dangling = _plan(env.source, env.d / "again", env.policy)
     print("B10-DANGLING", dangling.reasons)
@@ -336,7 +337,7 @@ def test_b10_rerun_of_an_interrupted_put_back_of_the_verified_restore_keeps_its_
     j = Journal.load(env.journal_path())
     assert j.restore_verified, "setup: the restore copy should be verified"
     away = Path(str(env.target) + "-away")
-    os.rename(_x(env.target), _x(away))  # the target's drive is unplugged
+    _rename_settled(_x(env.target), _x(away))  # the target's drive is unplugged
     real = Journal.log
 
     def die_at_the_end(self: Journal, stage: str, *args: object, **kwargs: object) -> None:
@@ -363,7 +364,7 @@ def test_b10_holds_rerun_branch_after_a_manual_undo_keeps_the_moved_folder(env: 
     env.move()
     _write(env.source / "after-move.txt", b"written through the junction")
     os.rmdir(_x(env.source))
-    os.rename(_x(Path(str(env.source) + relocate.MOVED_SUFFIX)), _x(env.source))
+    _rename_settled(_x(Path(str(env.source) + relocate.MOVED_SUFFIX)), _x(env.source))
     out = rollback(env.journal_path())
     print("B10-MANUAL", out.message)
     assert (env.target / "after-move.txt").read_bytes() == b"written through the junction"

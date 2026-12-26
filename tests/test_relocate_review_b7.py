@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH101, PTH104, PTH107, PTH118, S103
+# ruff: noqa: F811, PTH101, PTH107, PTH118, S103
 # Hostile-review probes for reclaim.relocate (verifier B7, head 9474aa8). Each test asserts a
 # safety claim; a failure on the current code demonstrates the finding. The "_holds" tests
 # are interaction checks that are expected to pass (evidence for what held up).
@@ -16,6 +16,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -66,7 +67,7 @@ def test_b7_a_partial_restore_is_never_put_back_as_the_folder(
         if relocate._key(dst).startswith(relocate._key(_restore(env))):
             n["i"] += 1
             if n["i"] == 3:
-                os.rename(_x(env.target), _x(unplugged))  # the drive goes away mid-copy
+                _rename_settled(_x(env.target), _x(unplugged))  # the drive goes away mid-copy
                 raise FileNotFoundError(3, "The system cannot find the path specified", src)
         real(src, dst)
 
@@ -557,7 +558,7 @@ def test_b7_sweep_a_kill_in_the_copy_back_then_the_target_drive_goes_away(
         if not crashed:
             break
         if _exists(e.target):
-            os.rename(_x(e.target), _x(e.d / "unplugged"))
+            _rename_settled(_x(e.target), _x(e.d / "unplugged"))
         try:
             out = rollback(e.journal_path())
             if out.journal.stage == Stage.ROLLED_BACK and not _is_link(e.source):
@@ -599,7 +600,7 @@ def test_b7_h1_a_verified_restore_is_put_back_and_named_for_what_it_is(
         with pytest.raises(SimulatedCrash):
             rollback(env.journal_path())
     assert Journal.load(env.journal_path()).restore_verified
-    os.rename(_x(env.target), _x(env.d / "unplugged"))
+    _rename_settled(_x(env.target), _x(env.d / "unplugged"))
     out = rollback(env.journal_path())
     assert out.journal.stage == Stage.ROLLED_BACK
     assert _manifest(env.source) == full
@@ -622,7 +623,7 @@ def test_b7_h1_a_partial_restore_is_refused_with_the_way_forward_and_keeps_every
         if relocate._key(dst).startswith(relocate._key(_restore(env))):
             n["i"] += 1
             if n["i"] == 3:
-                os.rename(_x(env.target), _x(unplugged))
+                _rename_settled(_x(env.target), _x(unplugged))
                 raise FileNotFoundError(3, "The system cannot find the path specified", src)
         real(src, dst)
 
@@ -637,7 +638,7 @@ def test_b7_h1_a_partial_restore_is_refused_with_the_way_forward_and_keeps_every
     assert str(env.target) in str(info.value) and "reconnect" in str(info.value)
     assert _is_link(env.source)  # still the junction: the path is never left empty
     assert _manifest(_restore(env)) == partial  # nothing was touched
-    os.rename(_x(unplugged), _x(env.target))  # the drive comes back: the next rollback finishes
+    _rename_settled(_x(unplugged), _x(env.target))  # the drive is back: a rollback finishes
     out = rollback(env.journal_path())
     assert out.journal.stage == Stage.ROLLED_BACK
     assert not _is_link(env.source)
