@@ -77,3 +77,6 @@ Desktop.ini
 pytest-results.xml
 pytest-perf-results.xml
 pytest-scale-results.xml
+
+# Private keys never belong here (scripts/issue_license.py)
+*.pem

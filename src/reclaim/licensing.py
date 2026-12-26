@@ -20,7 +20,7 @@ import base64
 import binascii
 import json
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -34,6 +34,11 @@ BETA_ALL_UNLOCKED = True
 # PLACEHOLDER public key: its private half was generated and discarded, so no key signed for
 # release can verify against it. Replace with the real release public key before gating anything.
 PUBLIC_KEY_HEX = "cbcd197f36d18b0494e60511747bb238621537b104bb80831dc192d5d4af08ab"
+
+# A key is issued on the owner's date and checked against UTC, so it may read as issued
+# tomorrow. Further ahead means this PC's clock is wrong, and then the expiry cannot be
+# trusted either.
+_ISSUED_SKEW = timedelta(days=1)
 
 
 class Feature(StrEnum):
@@ -74,11 +79,18 @@ class Invalid:
 
 
 def _b64url_decode(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    """Strict: `urlsafe_b64decode` silently skips characters outside the alphabet."""
+    padded = text + "=" * (-len(text) % 4)
+    return base64.b64decode(padded, altchars=b"-_", validate=True)
 
 
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def encode_key(payload: bytes, signature: bytes) -> str:
+    """The key text for a signed payload (used by the owner's issuing tool)."""
+    return f"{_b64url_encode(payload)}.{_b64url_encode(signature)}"
 
 
 def _signature_ok(payload: bytes, signature: bytes, public_key_hex: str) -> bool | None:
@@ -117,7 +129,7 @@ def _parse_payload(raw: bytes) -> License | Invalid:
             expires=None if expires_raw is None else date.fromisoformat(expires_raw),
             features=frozenset(Feature(f) for f in features_raw),
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, RecursionError):
         return Invalid("The license payload is malformed.")
     except ValueError:
         # Unknown edition/feature value or a bad date: an unknown feature is rejected rather than
@@ -128,7 +140,10 @@ def _parse_payload(raw: bytes) -> License | Invalid:
 def verify_license(
     text: str, *, now: date | None = None, public_key_hex: str = PUBLIC_KEY_HEX
 ) -> License | Invalid:
-    """Check a license key offline. Never raises; never touches the network."""
+    """Check a license key offline. Never raises, whatever `text` is; never touches the
+    network. The payload is parsed only after its signature checked out."""
+    if not isinstance(text, str):
+        return Invalid("The license key is not in the expected format.")
     parts = text.strip().split(".")
     if len(parts) != 2 or not all(parts):
         return Invalid("The license key is not in the expected format.")
@@ -145,6 +160,10 @@ def verify_license(
     if isinstance(parsed, Invalid):
         return parsed
     today = now or datetime.now(UTC).date()
+    if parsed.expires is not None and parsed.expires < parsed.issued:
+        return Invalid("The license dates are malformed.")
+    if parsed.issued > today + _ISSUED_SKEW:
+        return Invalid("This license starts in the future. Is this PC's date right?")
     if parsed.expires is not None and parsed.expires < today:
         return Invalid("This license has expired.")
     return parsed

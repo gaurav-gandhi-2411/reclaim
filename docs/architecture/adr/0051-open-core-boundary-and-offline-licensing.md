@@ -1,6 +1,6 @@
 # ADR-0051: Open-core boundary and offline licensing
 
-Status: proposed (roadmap item 2e; owner review pending). Scope: `docs/open-core.md`,
+Status: accepted (roadmap item 2e; the owner confirmed it on 26 Dec 2026, see the addendum). Scope: `docs/open-core.md`,
 `src/reclaim/licensing.py`, `tests/test_licensing.py`.
 
 ## Context
@@ -69,3 +69,16 @@ Status: proposed (roadmap item 2e; owner review pending). Scope: `docs/open-core
   for now; revisit if Team/IT demand centrally managed seats.
 - **Hand-rolled or RSA signatures, or a new dependency (`pynacl`).** Hand-rolled crypto is out of
   the question. A new direct dependency was not needed because `cryptography` is already locked.
+
+## Addendum (26 Dec 2026, owner decisions and review)
+
+- **The Core/Pro split is confirmed as proposed** in `docs/open-core.md`.
+- **Beta testers get Pro free for one year.** `scripts/issue_license.py issue` makes such a key by
+  default (Pro, 12 months). It is an owner-only tool, is not part of the product, refuses a private key
+  stored inside the repository, and checks each key with the product's own verifier.
+- **The verifier is stricter.** It rejects input that is not text, characters outside the base64
+  alphabet, a deeply nested payload, an expiry before the issue date, and a key issued more than a day in
+  the future. Before, the first and third raised an error and the second was ignored.
+- **Known limit:** setting the PC's clock back revives an expired key. An offline check cannot prevent it.
+- Still open for the owner: making `cryptography` a direct dependency, and creating the real signing
+  key, both before anything is gated.
