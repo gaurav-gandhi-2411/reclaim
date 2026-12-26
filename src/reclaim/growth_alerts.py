@@ -8,9 +8,10 @@ from pathlib import Path
 
 import structlog
 
-from reclaim import growth
+from reclaim import cause_text, growth
 from reclaim.config import Config, exclusion_patterns
 from reclaim.index import ScanIndex
+from reclaim.safety import first_matching_pattern, slug_excluded
 from reclaim.safety_env import refuse_real_side_effect_under_pytest
 
 logger = structlog.get_logger(__name__)
@@ -82,7 +83,6 @@ def scheduled_snapshot(
 # ---------------------------------------------------------------- toast text (spec §1.5)
 
 RECENT_WINDOW_H = 72  # "the top contributors over the last 3 days"
-_MIN_LINE_BYTES = growth.GIB  # a contributor under 1 GiB does not explain a full disk
 _ALERT_STATE_NAME = "growth_alert_state.json"  # the anomaly toast's own debounce, not the 80%'s
 GROWTH_TOAST_TITLE = "Your disk is growing fast"
 
@@ -94,6 +94,81 @@ def system_volume() -> str:
 
 def _same(a: str, b: str) -> bool:
     return growth.norm(a) == growth.norm(b)
+
+
+def names_excluded(root: growth.Root, patterns: list[str]) -> bool:
+    """True when a key's display text (label, project, session) itself matches an exclusion
+    pattern, as written or as a Claude project slug (`_` and `/` become `-`: an excluded
+    `secret_proj` or `*/work/proj/*` appears as `secret-proj` / `C--work-proj`). The path was
+    already tested by `hide_excluded`; this is the second line of defence for a key whose path
+    does not carry the name its label does (ADR-0050). Fails closed: a text that cannot be
+    checked counts as excluded, so the key is not named."""
+    try:
+        for text in (root.label, root.project, root.session):
+            if not text:
+                continue
+            if first_matching_pattern(text, patterns, is_dir=True) is not None:
+                return True
+            # a label is "<project>\<session>": each part is a slug of its own
+            parts = text.replace("/", "\\").split("\\")
+            if any(slug_excluded(part, patterns) for part in parts if part):
+                return True
+    except Exception:
+        logger.warning("growth.name_check_failed", exc_info=True)
+        return True
+    return False
+
+
+def _excluded_growth(config: Config, store_path: Path, window_s: float, now: float) -> int:
+    """Growth of the single "Excluded projects" aggregate over the window (0 when unknown).
+    This number is the only thing an alert may say about excluded projects. The aggregate is one
+    series for the whole machine, not per volume: it is reported only when the store tracks
+    exactly one volume (then it can only be that volume's); with several it is omitted rather
+    than attributed to a volume it may not belong to."""
+    g = config.growth
+    try:
+        with growth.GrowthStore(store_path, read_only=True) as store:
+            series = store.load_series()
+    except sqlite3.Error:
+        return 0
+    if sum(1 for ks in series.values() if ks.root.kind == "volume") != 1:
+        return 0
+    for ks in series.values():
+        if ks.root.kind == "excluded":
+            res = growth.window_growth(
+                ks.points, now, window_s, g.max_start_slack_h * 3600.0, g.max_end_age_h * 3600.0
+            )
+            return max(res[0], 0) if res else 0
+    return 0
+
+
+def _cause_sentence(
+    config: Config,
+    store_path: Path,
+    series: dict[str, growth.KeySeries],
+    volume: str,
+    window_h: int,
+    now: float,
+    total: int | None,
+    *,
+    need_cause: bool = False,
+) -> str | None:
+    """The cause-named sentence for the net growth `total` of `volume` over `window_h` hours
+    (ADR-0050), from the already exclusion-filtered `series`. `total=None` (the volume has no
+    fresh figure) falls back to the sum of the growing folders. With `need_cause`, None when no
+    folder reaches 1 GiB (the 80% line then stays silent, as before)."""
+    g = config.growth
+    rows = growth.growth_report(
+        series, window_h * 3600.0, now, g.max_start_slack_h * 3600.0, g.max_end_age_h * 3600.0
+    ).rows
+    positive = sum(r.growth for r in growth.non_nested(rows) if r.growth > 0)
+    net = positive if total is None else total
+    cause = cause_text.classify(net, growth.contributors(rows, cause_text.MAX_NAMED), positive)
+    if need_cause and cause.kind == "none":
+        return None
+    excluded = _excluded_growth(config, store_path, window_h * 3600.0, now)
+    name = volume.rstrip("\\/") or volume
+    return cause_text.describe(name, net, window_h / 24, cause, excluded)
 
 
 def _load_visible_series(
@@ -112,8 +187,11 @@ def _load_visible_series(
         return None  # an empty or foreign file is no data (and is left untouched)
     root = growth.norm(volume.rstrip("\\/") + "\\")
     out: dict[str, growth.KeySeries] = {}
-    for path, ks in growth.hide_excluded(series, exclusion_patterns(config)).items():
-        if ks.root.kind == "excluded":
+    patterns = exclusion_patterns(config)
+    for path, ks in growth.hide_excluded(series, patterns).items():
+        if ks.root.kind == "excluded" or (
+            ks.root.kind not in ("volume", "volume_total") and names_excluded(ks.root, patterns)
+        ):
             continue
         if ks.root.kind in ("volume", "volume_total"):
             if _same(path.removesuffix(growth.TOTAL_SUFFIX), volume):
@@ -133,9 +211,19 @@ def _anomaly_config(config: Config) -> growth.AnomalyConfig:
     )
 
 
-def recent_growth_line(config: Config, store_path: Path, now: float, volume: str) -> str | None:
-    """`Last 3 days: +18.0 GiB from <label>, ...` for the 80% toast, or None when the store has
-    no fresh enough window (the alert freshness limits, not the view's) or nothing grew >= 1 GiB.
+def recent_growth_line(
+    config: Config,
+    store_path: Path,
+    now: float,
+    volume: str,
+    *,
+    window_h: int = RECENT_WINDOW_H,
+) -> str | None:
+    """`C: grew 18.0 GiB in 3 days, mostly <folder> (agent scratch for <project>)` for the 80%
+    toast and, over 7 days, the weekly digest
+    (the cause rule is `cause_text.classify`, ADR-0050), or None when the store has no
+    fresh enough window (the alert freshness limits, not the view's) or no folder grew >= 1 GiB
+    (a net-zero volume with a growing folder still gets its line, as on main).
     Never raises."""
     if not config.growth.enabled:
         return None
@@ -146,23 +234,31 @@ def recent_growth_line(config: Config, store_path: Path, now: float, volume: str
         g = config.growth
         report = growth.growth_report(
             series,
-            RECENT_WINDOW_H * 3600.0,
+            window_h * 3600.0,
             now,
             g.max_start_slack_h * 3600.0,
             g.max_end_age_h * 3600.0,
         )
-        top = [c for c in growth.contributors(report.rows, 3) if c.growth >= _MIN_LINE_BYTES]
-        if not top:
-            return None
+        delta = next(
+            (v for v in report.volumes if v.status == "ok" and _same(v.volume, volume)), None
+        )
+        return _cause_sentence(
+            config,
+            store_path,
+            series,
+            volume,
+            window_h,
+            now,
+            None if delta is None else delta.delta,
+            need_cause=True,
+        )
     except Exception:
         logger.warning("growth.recent_line_failed", exc_info=True)
         return None
-    parts = ", ".join(f"+{growth.fmt_gib(c.growth)} from {c.label}" for c in top)
-    return f"Last 3 days: {parts}"
 
 
 def growth_anomaly_text(config: Config, store_path: Path, now: float, volume: str) -> str | None:
-    """The volume-level anomaly sentence (`C: grew 20.0 GiB in 3 days — 18.0 GiB from X`), or
+    """The volume-level anomaly sentence (`C: grew 20.0 GiB in 3 days, mostly X (...)`), or
     None. Never raises."""
     if not config.growth.enabled:
         return None
@@ -181,7 +277,12 @@ def growth_anomaly_text(config: Config, store_path: Path, now: float, volume: st
         volume_level = [a for a in found if a.scope == "volume"]
         if not volume_level:
             return None
-        return max(volume_level, key=lambda a: a.growth).explanation
+        worst = max(volume_level, key=lambda a: a.growth)
+        # `explanation` is the detector's own text (kept for the eval and the dashboard); the
+        # alert words the cause by the ADR-0050 rule instead.
+        return _cause_sentence(
+            config, store_path, series, volume, worst.window_h, now, worst.growth
+        )
     except Exception:
         logger.warning("growth.anomaly_check_failed", exc_info=True)
         return None

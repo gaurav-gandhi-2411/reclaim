@@ -47,7 +47,7 @@ from reclaim.app_paths import data_root
 from reclaim.models import Candidate, FileRecord, Tier
 from reclaim.models import Verdict as SafetyVerdict
 from reclaim.procscan import ProcessScan, current_pid, normalize_path, scan_processes
-from reclaim.safety import first_matching_pattern
+from reclaim.safety import first_matching_pattern, project_slug, slug_excluded
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
 if TYPE_CHECKING:
@@ -286,9 +286,8 @@ def same_volume(path: Path, vault_dir: Path) -> bool:
 
 
 def _slug(path: Path | str) -> str:
-    """Claude Code's project slug for a path; every non-alphanumeric becomes `-` (how `_` and `.`
-    are mapped is not documented, so BOTH sides are normalised this way before comparing)."""
-    return re.sub(r"[^A-Za-z0-9]", "-", str(path)).casefold()
+    """Claude Code's project slug for a path (`safety.project_slug`)."""
+    return project_slug(path)
 
 
 def _git(env: AgentEnv, cwd: Path, *args: str) -> GitResult:
@@ -1150,14 +1149,8 @@ def repo_guard(safety: SafetyValidator) -> Callable[[Path], bool]:
 
 
 def _slug_excluded(env: AgentEnv, name: str) -> bool:
-    """The exclusion globs against a Claude project slug (every non-alphanumeric is `-` there, so
-    an excluded `my_proj` appears as `my-proj`); the patterns get the same rewrite."""
-    patterns = [
-        re.sub(r"[^a-z0-9*?\[\]]", "-", pattern.lower())
-        for pattern in env.exclusion_patterns
-        if not pattern.startswith("re:")
-    ]
-    return first_matching_pattern(_slug(name), patterns) is not None
+    """The exclusion globs against a Claude project slug; see `safety.slug_excluded`."""
+    return slug_excluded(name, env.exclusion_patterns)
 
 
 def _excluded(kind: str, path: Path, project: str, repo: Path | None = None) -> ArtifactVerdict:

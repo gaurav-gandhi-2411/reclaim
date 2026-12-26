@@ -1684,6 +1684,20 @@ def _run_auto_clean(args: argparse.Namespace) -> int:
         return 1
 
 
+def _digest_growth_line(config: Config) -> str | None:
+    """The week's growth sentence for the weekly toast (ADR-0053); None when there is nothing to
+    say. `recent_growth_line` never raises and only reads the stored snapshots."""
+    from reclaim import digest, growth_alerts
+
+    return growth_alerts.recent_growth_line(
+        config,
+        data_root() / "data" / "growth.sqlite3",
+        time.time(),
+        growth_alerts.system_volume(),
+        window_h=digest.WINDOW_H,
+    )
+
+
 def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     # Deferred imports, same reasoning as `_run_check_disk_space`: only this subcommand needs the
     # API service module (shared with the dashboard's one-click clean so the two report the exact
@@ -1838,6 +1852,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.percent_used_after,
             response.files_skipped_in_use,
             response.entries_failed,
+            _digest_growth_line(config) if args.scheduled else None,
         )
     return 0
 
