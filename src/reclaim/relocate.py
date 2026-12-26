@@ -265,7 +265,7 @@ class Journal:
             json.dump(data, fh, indent=1)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, self.path)  # noqa: PTH105 -- str paths, see module note
+        _replace_file(tmp, self.path)
 
     @classmethod
     def load(cls, path: Path | str) -> Journal:
@@ -691,6 +691,22 @@ def _rename(src: str, dst: str) -> None:
         else:
             return
     _rename_once(src, dst)
+
+
+def _replace_file(tmp: str, path: str) -> None:
+    """Put a finished temp file in place of `path`, waiting out a brief hold like `_rename`: a
+    scanner opens a file the moment it is written. Either the whole new file is there afterwards
+    or the old one still is, so trying again is safe. A hold that persists is raised unchanged."""
+    for wait in _RENAME_HOLD_WAITS_S:
+        try:
+            os.replace(tmp, path)  # noqa: PTH105 -- str paths, see module note
+        except OSError as exc:
+            if not _is_hold(exc):
+                raise
+            time.sleep(wait)
+        else:
+            return
+    os.replace(tmp, path)  # noqa: PTH105
 
 
 def _is_hold(exc: OSError) -> bool:
@@ -1622,7 +1638,7 @@ def _write_manifest(journal: Journal, digests: Mapping[str, str]) -> str:
         json.dump(record, fh)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)  # noqa: PTH105
+    _replace_file(tmp, path)
     return path
 
 

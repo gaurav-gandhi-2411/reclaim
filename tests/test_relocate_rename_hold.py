@@ -374,3 +374,45 @@ def test_the_tests_own_rename_waits_for_a_hold_and_still_raises_a_real_error(
     assert time.monotonic() - start < 5
     with (tmp_path / "moved" / "sub" / "held.bin").open("rb"), pytest.raises(PermissionError):
         _rename_settled(str(tmp_path / "moved"), str(tmp_path / "x"), timeout_s=0.2)
+
+
+def test_saving_the_journal_waits_out_a_brief_hold(tmp_path: Path) -> None:
+    """A busy machine failed five moves here: a scanner held the journal for a moment and the save
+    gave up at once, which rolled the whole move back."""
+    path = tmp_path / "relocate-abc.json"
+    path.write_text("old")
+    tmp = tmp_path / "relocate-abc.json.tmp"
+    tmp.write_text("new")
+    fh = path.open("rb")  # Python opens without delete sharing, as the scanner did
+    timer = threading.Timer(0.3, fh.close)
+    timer.start()
+    try:
+        relocate._replace_file(str(tmp), str(path))
+    finally:
+        timer.join()
+        fh.close()
+    assert path.read_text() == "new" and not tmp.exists()
+
+
+def test_a_journal_that_stays_held_is_reported_and_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(relocate, "_RENAME_HOLD_WAITS_S", (0.01, 0.02))
+    path = tmp_path / "relocate-abc.json"
+    path.write_text("old")
+    tmp = tmp_path / "relocate-abc.json.tmp"
+    tmp.write_text("new")
+    with path.open("rb"), pytest.raises(OSError) as info:
+        relocate._replace_file(str(tmp), str(path))
+    assert info.value.winerror in (5, 32)
+    assert path.read_text() == "old"
+
+
+def test_a_missing_temp_file_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(relocate.time, "sleep", waits.append)
+    with pytest.raises(FileNotFoundError):
+        relocate._replace_file(str(tmp_path / "none.tmp"), str(tmp_path / "x.json"))
+    assert waits == []
