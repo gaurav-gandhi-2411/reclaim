@@ -332,3 +332,7 @@ or scheduled purge was counted as purged and freed without checking the vault co
   the paths that ran unattended, counting success without proof.
 - Treat a still-present vault source as success because the vault copy exists: the item would be
   quarantined in the manifest while the user's file is still in place and the space not freed.
+
+## Owner decision (26 Dec 2026)
+
+Point 15 is accepted as it is: the dashboard lists kept copies without comparing them.
