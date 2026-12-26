@@ -134,6 +134,10 @@ TOAST_GROUP = "ReclaimJob"
 # Windows constants (ctypes; no psutil in the venv).
 _CREATE_NO_WINDOW = 0x08000000
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_SUSPENDED = 0x00000004
+_TH32CS_SNAPTHREAD = 0x00000004
+_THREAD_SUSPEND_RESUME = 0x0002
+_INVALID_HANDLE = ctypes.c_void_p(-1).value
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -399,6 +403,57 @@ def _job_for(process_handle: int) -> int | None:
         k32.CloseHandle(ctypes.c_void_p(job))
         return None
     return int(job)
+
+
+class _ThreadEntry(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.c_ulong),
+        ("cntUsage", ctypes.c_ulong),
+        ("th32ThreadID", ctypes.c_ulong),
+        ("th32OwnerProcessID", ctypes.c_ulong),
+        ("tpBasePri", ctypes.c_long),
+        ("tpDeltaPri", ctypes.c_long),
+        ("dwFlags", ctypes.c_ulong),
+    ]
+
+
+def resume_threads(pid: int, k32: Any = None) -> bool:
+    """Resume every thread of a process created CREATE_SUSPENDED (Popen closes the thread handle,
+    so they are found through a Toolhelp thread snapshot). True when at least one thread is
+    proven to have gone from suspended to running (ResumeThread returns the previous suspend
+    count: 1) and none failed or is still suspended (above 1). False means the child may still
+    be suspended: the caller kills it. CPU time is no substitute: it is counted per clock tick,
+    so a venv's python.exe launcher can run, start its child and wait at 0 forever.
+    `k32` is the kernel32 to call (the real one by default; tests pass a counting stand-in)."""
+    k32 = k32 or ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    k32.OpenThread.restype = ctypes.c_void_p
+    k32.ResumeThread.restype = ctypes.c_ulong
+    snap = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+    if snap in (None, _INVALID_HANDLE):
+        return False
+    resumed, failed = 0, False
+    try:
+        entry = _ThreadEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = k32.Thread32First(ctypes.c_void_p(snap), ctypes.byref(entry))
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                th = k32.OpenThread(_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                if not th:
+                    failed = True
+                else:
+                    previous = k32.ResumeThread(ctypes.c_void_p(th))
+                    if previous == 1:
+                        resumed += 1
+                    elif previous != 0:  # 0xFFFFFFFF: refused; above 1: still suspended
+                        failed = True
+                    k32.CloseHandle(ctypes.c_void_p(th))
+            entry.dwSize = ctypes.sizeof(entry)
+            more = k32.Thread32Next(ctypes.c_void_p(snap), ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(snap))
+    return resumed > 0 and not failed
 
 
 # ---- spec validation (launch and run both check; a hand-edited spec cannot lower a floor) ------
@@ -977,16 +1032,21 @@ class Runner:
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 # A hidden console of its own, in its own process group: no Ctrl-C/close event
-                # from any other console can reach the job.
-                creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
+                # from any other console can reach the job. Suspended, so the Job Object holds
+                # the child before it runs: it cannot exit or spawn anything uncontained first.
+                creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP | _CREATE_SUSPENDED,
             )
             job, rc, reason, cancelled = None, -1, "", None
             try:
                 job = _job_for(int(child._handle))  # type: ignore[attr-defined]
                 self.log(f"started child pid={child.pid} job_object={'yes' if job else 'NO'}")
                 self.save(child_pid=child.pid, job_object=bool(job))
-                if job is None:  # without it a dying runner would leave the job running unwatched
+                if job is None:  # a dying runner would leave the running job unwatched
+                    # The child is still suspended and has run nothing, so no grandchild exists;
+                    # the abort path below (kill() + confirmed wait) ends it, no kill here.
                     reason = "could not put the job in a Job Object"
+                elif not resume_threads(child.pid):
+                    reason = "could not resume the suspended child"
                 else:
                     rc, reason, cancelled = self._watch(child, floors)
             except BaseException as e:
