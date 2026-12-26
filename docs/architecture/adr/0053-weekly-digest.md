@@ -45,3 +45,10 @@ Local only. Excluded projects must never be named.
 
 - Store a digest file after each clean: rejected, a second copy of the same facts that can go stale.
 - A separate tab: rejected for now, the panel sits beside "What changed", which it summarises.
+
+## Addendum (26 Dec 2026, second review)
+
+- The growth sentence says when it was measured, and that it predates the last clean when it does. In the
+  toast it starts with "Before this clean:".
+- The forecast line says the feature is still being tested. "Not enough history" was not the reason.
+- One damaged row in the snapshot store no longer breaks the page.

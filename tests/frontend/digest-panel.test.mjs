@@ -56,7 +56,7 @@ test("a week is rendered as text, with one review link", async () => {
   assert.equal(document.querySelectorAll("img").length, 0);
   assert.match(el("digest-cleaned").textContent, /<img src=x/);
   assert.match(el("digest-skipped").textContent, /Skipped: the browser was open/);
-  assert.equal(el("digest-growth").textContent, BODY.growth);
+  assert.equal(el("digest-growth").textContent, `${BODY.growth}.`);
   assert.equal(el("digest-review").querySelectorAll("a").length, 1);
   assert.equal(el("digest-forecast").textContent, BODY.forecast);
 });
@@ -85,4 +85,19 @@ test("a failed request shows an error with a working Retry", async () => {
   await new Promise((r) => setTimeout(r, 0));
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(el("digest-content").hidden, false);
+});
+
+
+test("the growth sentence says when it was measured, and that it predates the clean", async () => {
+  const at = (growth_as_of) => ({ ...BODY, growth_as_of });
+  globalThis.fetch = async () => reply(at("2026-12-25T20:00:00+00:00"));
+  await loadDigestPanel();
+  assert.match(el("digest-growth").textContent, /mostly sess \(measured .+, before the last clean\)\.$/);
+  globalThis.fetch = async () => reply(at("2026-12-26T04:00:00+00:00"));
+  await loadDigestPanel();
+  assert.match(el("digest-growth").textContent, /\(measured [^)]+\)\.$/);
+  assert.doesNotMatch(el("digest-growth").textContent, /before the last clean/);
+  globalThis.fetch = async () => reply(at("not a date"));
+  await loadDigestPanel();
+  assert.equal(el("digest-growth").textContent, `${BODY.growth}.`);
 });

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import bisect
+import dataclasses
+import hashlib
+import math
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -20,7 +24,7 @@ from reclaim.dirlist import ListingUnsupported, list_directory
 from reclaim.exclusion_guard import require_exclusions
 from reclaim.index import ScanIndex
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
-from reclaim.safety import first_matching_pattern
+from reclaim.safety import first_matching_pattern, slug_excluded
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.scanner import long_path
 
@@ -37,6 +41,16 @@ _DIR_ATTRIBUTE = 0x10
 _SYSTEM_FILES = ("pagefile.sys", "hiberfil.sys", "swapfile.sys")
 # One aggregate line for everything the user excluded (spec §1.3): never walked, never named.
 EXCLUDED_KEY = "<excluded projects>"
+
+
+def excluded_key(patterns: Sequence[str]) -> str:
+    """The aggregate's key for one exclusion list. Adding or removing an exclusion moves folders in
+    or out of the aggregate, which is not growth, so each list has a series of its own and no
+    figure is ever taken across a change of the list."""
+    text = "\n".join(sorted(set(patterns)))
+    return f"{EXCLUDED_KEY}#{hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()[:12]}"
+
+
 _TOTAL_SUFFIX = "|total"
 TOTAL_SUFFIX = _TOTAL_SUFFIX  # the volume-total key is path + this suffix
 _OPAQUE_KEYS_MAX = 40  # biggest index opaque roots kept per snapshot: bounds the store's row count
@@ -252,6 +266,9 @@ class Walker:
         self._list = list_fn
         self.budget = budget
         self._exclusions = tuple(exclusions)
+        # Folders whose children are named after a project's path (Claude Code slugs): lower-case
+        # with a trailing separator. An excluded project's child there does not carry its path.
+        self.slug_parents: tuple[str, ...] = ()
         self._is_reparse = reparse_fn or is_reparse_point
         self._resolve = resolve_fn or os.path.realpath
         self.marked: set[str] = set()  # norm paths of roots: their totals are memoised
@@ -259,8 +276,17 @@ class Walker:
         self.excluded: dict[str, str] = {}  # norm path -> real path, internal only (never stored)
 
     def is_excluded(self, path: str) -> bool:
-        return bool(self._exclusions) and (
-            first_matching_pattern(path, self._exclusions, is_dir=True) is not None
+        if not self._exclusions:
+            return False
+        if first_matching_pattern(path, self._exclusions, is_dir=True) is not None:
+            return True
+        lowered = path.lower()
+        return any(
+            lowered.startswith(parent)
+            and slug_excluded(
+                re.split(r"[\\/]", path[len(parent) :], maxsplit=1)[0], self._exclusions
+            )
+            for parent in self.slug_parents
         )
 
     def note_if_excluded(self, path: str) -> bool:
@@ -423,6 +449,13 @@ def collect_snapshot(
             Measurement(Root(str(volume) + _TOTAL_SUFFIX, "volume_total", str(volume)), total)
         )
     walker = Walker(list_fn or make_default_lister(), budget, env.exclusions)
+    walker.slug_parents = tuple(
+        os.path.normpath(p).lower() + os.sep
+        for p in (
+            os.path.join(env.temp, "claude"),  # noqa: PTH118 -- str paths
+            os.path.join(env.profile, ".claude", "projects"),  # noqa: PTH118 -- str paths
+        )
+    )
     walked, sysfiles = _plan_roots(env, walker)
     walker.marked.update(norm(r.path) for r in walked)
     snap.sizes.extend(sysfiles)
@@ -449,12 +482,13 @@ def collect_snapshot(
             logger.warning("growth.index_unreadable", exc_info=True)
             index_ok = False
     if env.exclusions:
-        snap.sizes.append(_excluded_measurement(walker, index if index_ok else None))
+        key = excluded_key(env.exclusions)
+        snap.sizes.append(_excluded_measurement(walker, index if index_ok else None, key))
     return snap
 
 
-def _excluded_measurement(walker: Walker, index: ScanIndex | None) -> Measurement:
-    root = Root(EXCLUDED_KEY, "excluded", "Excluded projects")
+def _excluded_measurement(walker: Walker, index: ScanIndex | None, key: str) -> Measurement:
+    root = Root(key, "excluded", "Excluded projects")
     if index is None:
         return Measurement(root, 0, partial=True)  # unknown, not zero
     # An excluded path nested in another (an opaque root inside an excluded project) is part of
@@ -465,28 +499,98 @@ def _excluded_measurement(walker: Walker, index: ScanIndex | None) -> Measuremen
             outer.append(key)
     try:
         total = sum(index.subtree_size_bytes(Path(walker.excluded[k])) for k in outer)
+        scanned = index.last_completed_scan_at()  # the sizes are as old as the index, say so
     except sqlite3.Error:
         logger.warning("growth.index_unreadable", exc_info=True)
         return Measurement(root, 0, partial=True)
-    return Measurement(root, total, partial=False, observed_at=None)
+    return Measurement(root, total, partial=False, observed_at=scanned)
+
+
+_CLAUDE_SLUG = re.compile(r"^[A-Za-z]--")
+
+
+def names_excluded(root: Root, patterns: Sequence[str]) -> bool:
+    """True when a key's display text (label, project, session) or a folder on its path that is
+    itself a project slug matches an exclusion, as written or as a Claude project slug (`_` and
+    `/` become `-`: an excluded `secret_proj` or `*/work/proj/*` appears as `secret-proj` /
+    `C--work-proj`). Fails closed: a text that cannot be checked counts as excluded, so the key is
+    not named."""
+    try:
+        for text in (root.label, root.project, root.session):
+            if not text:
+                continue
+            if first_matching_pattern(text, patterns, is_dir=True) is not None:
+                return True
+            # a label is "<project>\<session>": each part is a slug of its own
+            parts = text.replace("/", "\\").split("\\")
+            if any(slug_excluded(part, patterns) for part in parts if part):
+                return True
+        folders = root.path.replace("/", "\\").split("\\")
+        return any(slug_excluded(f, patterns) for f in folders if _CLAUDE_SLUG.match(f))
+    except Exception:
+        logger.warning("growth.name_check_failed", exc_info=True)
+        return True
 
 
 def hide_excluded(series: Mapping[str, KeySeries], patterns: Sequence[str]) -> dict[str, KeySeries]:
-    """`series` without any key whose path is excluded: the read-side twin of the snapshot-time
+    """`series` without any key whose path or name is excluded: the read-side twin of the snapshot
     rule, applied by every consumer (API, CLI report, anomalies, toasts) so a key stored before an
     exclusion existed is never named. Volume and aggregate keys are kept (they are not paths of
     a project). The key is DROPPED, not folded into the "Excluded projects" series: that series
     comes from the index at each snapshot, and adding a key's history to it would invent a step
     in the aggregate at the moment the exclusion was added. The aggregate catches up at the next
-    snapshot, which measures the now-excluded folder through the index."""
+    snapshot, which measures the now-excluded folder through the index. An aggregate recorded
+    under another exclusion list is dropped too: comparing the two is not growth."""
     if not patterns:
         return dict(series)
-    return {
-        path: ks
-        for path, ks in series.items()
-        if ks.root.kind in ("volume", "volume_total", "excluded")
-        or first_matching_pattern(path, patterns, is_dir=True) is None
-    }
+    aggregate = excluded_key(patterns)
+
+    def visible(path: str, root: Root) -> bool:
+        if root.kind == "excluded":
+            return path == aggregate
+        if root.kind in ("volume", "volume_total"):
+            return True
+        if first_matching_pattern(path, patterns, is_dir=True) is not None:
+            return False
+        return not names_excluded(root, patterns)
+
+    return {path: ks for path, ks in series.items() if visible(path, ks.root)}
+
+
+def with_new_folders(
+    series: Mapping[str, KeySeries], trusted_times: Sequence[float]
+) -> dict[str, KeySeries]:
+    """`series` where a folder that did not exist at an earlier COMPLETE snapshot starts from
+    zero, so that a folder created inside the window counts as growth instead of being silently
+    left out (no start sample, no figure). `trusted_times` are the complete snapshots taken with
+    the current exclusion list (`GrowthStore.complete_snapshot_times`). Only folders whose parent
+    was already being listed then: a newly configured project root is not new data."""
+    times = sorted(trusted_times)
+    parents: dict[tuple[str, str], float] = {}  # (kind, parent) -> when it was first listed
+    for ks in series.values():
+        if ks.points and ks.root.kind in ("toplevel", "scratch"):
+            key = _listing_of(ks.root)
+            parents[key] = min(parents.get(key, math.inf), ks.points[0][0])
+    out: dict[str, KeySeries] = {}
+    for path, ks in series.items():
+        out[path] = ks
+        if not ks.points or ks.root.kind not in ("toplevel", "scratch"):
+            continue
+        listed = parents[_listing_of(ks.root)]
+        absent = [(t, 0) for t in times if listed <= t < ks.points[0][0]]
+        if not absent:
+            continue
+        root = ks.root
+        if root.kind == "toplevel":  # a scratch session is always new: saying so adds nothing
+            root = dataclasses.replace(root, label=f"{root.label} (new folder)")
+        out[path] = KeySeries(root, [*absent, *ks.points])
+    return out
+
+
+def _listing_of(root: Root) -> tuple[str, str]:
+    """What listed this key: all scratch sessions come from one folder, a top-level folder from
+    its parent."""
+    return (root.kind, "" if root.kind == "scratch" else norm(os.path.dirname(root.path)))  # noqa: PTH120
 
 
 # ---------------------------------------------------------------- store
@@ -589,13 +693,25 @@ class GrowthStore:
         )
         return {str(p) for (p,) in rows}
 
+    def complete_snapshot_times(self, patterns: Sequence[str]) -> list[float]:
+        """Times of the snapshots that finished within their budget and were taken with this
+        exclusion list: a folder missing from one of them did not exist (or was unreadable)."""
+        rows = self._conn.execute(
+            "SELECT s.taken_at FROM snapshots s JOIN sizes z ON z.snapshot_id = s.id "
+            "JOIN keys k ON k.id = z.key_id WHERE s.complete = 1 AND k.path = ? "
+            "ORDER BY s.taken_at",
+            (excluded_key(patterns),),
+        )
+        return [float(t) for (t,) in rows if isinstance(t, int | float) and math.isfinite(t)]
+
     def last_snapshot_time(self) -> float | None:
         row = self._conn.execute("SELECT MAX(taken_at) FROM snapshots").fetchone()
         return None if row[0] is None else float(row[0])
 
     def load_series(self) -> dict[str, KeySeries]:
         """All keys' complete samples. A sample's time is its `observed_at` when it has one;
-        repeats of the same observation (index rows between index scans) collapse to one."""
+        repeats of the same observation (index rows between index scans) collapse to one. A row
+        with a damaged cell is skipped: it must cost its own sample, not every reader's answer."""
         out: dict[str, KeySeries] = {}
         rows = self._conn.execute(
             "SELECT k.path, k.kind, k.label, k.project, k.session, s.taken_at, z.bytes, "
@@ -604,8 +720,17 @@ class GrowthStore:
             "ORDER BY k.id, s.taken_at"
         )
         for path, kind, label, project, session, taken, size, observed in rows:
+            t = observed if observed is not None else taken
+            texts = (path, kind, label, project, session)
+            if (
+                not all(isinstance(x, str) for x in texts)
+                or not isinstance(size, int)
+                or not isinstance(t, int | float)
+                or not math.isfinite(t)
+            ):
+                continue
             ks = out.setdefault(path, KeySeries(Root(path, kind, label, project, session)))
-            t = float(observed if observed is not None else taken)
+            t = float(t)
             if not ks.points or ks.points[-1][0] != t:
                 ks.points.append((t, int(size)))
         return out

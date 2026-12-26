@@ -12,6 +12,10 @@ from pathlib import Path
 WINDOW_S = 7 * 86400.0
 WINDOW_H = 168
 _PATH_SUFFIX = re.compile(r"\s*\([^()]*[\\/].*\)\s*$", re.DOTALL)
+# The items whose label ends in the folder they clean, whatever that folder looks like.
+_FOLDER_ITEM = re.compile(
+    r"^(Old (?:temp files|crash dumps|pytest temp folders))\s*\(.*\)\s*$", re.DOTALL
+)
 _FUTURE_SKEW_S = 600.0  # a row stamped further ahead than this is a clock error, not this week
 
 # Statuses worth telling the user about, in the words the digest shows. The others (a tool that
@@ -60,7 +64,8 @@ def _label(row: Mapping[str, object], key: str) -> str:
     """The item's label without the folder some labels carry ("Old temp files (D:\\x\\tmp)"):
     that folder can be an excluded one, and the digest never shows a path. Characters that
     cannot be sent as UTF-8 become "?"."""
-    text = _PATH_SUFFIX.sub("", str(row.get("label") or key))
+    text = _FOLDER_ITEM.sub(r"\1", str(row.get("label") or key))
+    text = _PATH_SUFFIX.sub("", text)
     return text.encode("utf-8", "replace").decode("utf-8")
 
 

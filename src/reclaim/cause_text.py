@@ -14,6 +14,14 @@ MAJORITY_SHARE = 0.5  # "mostly X": X explains MORE than half of the share base
 NAMED_SHARE = 0.5  # a short list of names is honest only if together they explain >= half
 MIN_ITEM_BYTES = growth.GIB  # a contributor under 1 GiB does not explain an alert
 MAX_NAMED = 3
+# Folder sizes and the drive's own figure are measured minutes apart, so a small difference
+# between their sums is not a finding.
+OFFSET_MARGIN_SHARE = 0.05
+
+
+def _offset_margin(net: float) -> float:
+    return max(float(MIN_ITEM_BYTES), OFFSET_MARGIN_SHARE * net)
+
 
 CauseKind = Literal["majority", "named", "spread", "none"]
 
@@ -23,11 +31,13 @@ class Cause:
     """`kind`: "majority" (one item > half of the base), "named" (1-3 items that together explain
     >= half), "spread" (growth is there but no few folders explain it), "none" (no folder-level
     attribution at all). `items` are the folders to name, largest first. `offset`: the folders
-    that grew gained more than the volume did, because others shrank."""
+    that grew gained clearly more than the volume did; `shrank`: a recorded folder that shrank
+    accounts for it (without one, the text does not claim it)."""
 
     kind: CauseKind
     items: tuple[growth.GrowthRow, ...] = ()
     offset: bool = False
+    shrank: bool = False
 
 
 def classify(
@@ -37,6 +47,7 @@ def classify(
     *,
     excluded: int = 0,
     unplaced: int = 0,
+    shrunk: int = 0,
 ) -> Cause:
     """The honest cause of the volume's NET growth `total` from the drilled, non-overlapping
     `contributors`. `positive` is the sum of every growing folder (default: the contributors').
@@ -49,23 +60,28 @@ def classify(
 
     `excluded` is what excluded projects on this volume grew: it counts as growth, so a folder is
     never "mostly" the cause when they grew more. `unplaced` is excluded growth that may be on
-    another volume: it can only turn "mostly X" into X with its size."""
+    another volume: it can only turn "mostly X" into X with its size. `shrunk` is what the folders
+    that shrank gave back. "Spread" needs the recorded folders to explain at least half of the
+    growth together; below that the cause is not known and is not described."""
     big = sorted((c for c in contributors if c.growth >= MIN_ITEM_BYTES), key=lambda c: -c.growth)
     pos = positive if positive is not None else sum(c.growth for c in contributors if c.growth > 0)
     net = total if total > 0 else 0  # NaN and negatives are not a base
     base = max(net, pos + excluded)
-    offset = pos + excluded > net
+    offset = pos + excluded > net + _offset_margin(net)
+    shrank = offset and shrunk >= MIN_ITEM_BYTES
     if not big:  # many small folders can still explain it together
         thin = pos >= MIN_ITEM_BYTES and pos >= NAMED_SHARE * base
-        return Cause("spread", (), offset) if thin else Cause("none")
+        return Cause("spread", (), offset, shrank) if thin else Cause("none")
     top = tuple(big[:MAX_NAMED])
     if big[0].growth > MAJORITY_SHARE * base:
         if offset or big[0].growth <= MAJORITY_SHARE * (base + unplaced):
-            return Cause("named", top, offset)
+            return Cause("named", top, offset, shrank)
         return Cause("majority", top[:1])
     if sum(c.growth for c in top) + excluded >= NAMED_SHARE * base:
-        return Cause("named", top, offset)  # includes a single item at exactly half
-    return Cause("spread", (), offset)
+        return Cause("named", top, offset, shrank)  # includes a single item at exactly half
+    if pos + excluded >= NAMED_SHARE * base:
+        return Cause("spread", (), offset, shrank)
+    return Cause("none")
 
 
 def item_name(row: growth.GrowthRow) -> str:
@@ -94,7 +110,8 @@ def describe(volume: str, total: int, days: float, cause: Cause, excluded_growth
     elif total > 0:
         head = f"{volume} grew {growth.fmt_gib(total)} net in {when}"
     else:
-        head = f"{volume} changed {total / growth.GIB:+.1f} GiB net in {when}"
+        # `+ 0.0` turns a rounded -0.0 into +0.0
+        head = f"{volume} changed {round(total / growth.GIB, 1) + 0.0:+.1f} GiB net in {when}"
     if cause.kind == "majority":
         text = f"{head}, mostly {item_name(cause.items[0])}"
     elif cause.kind == "named":
@@ -107,7 +124,9 @@ def describe(volume: str, total: int, days: float, cause: Cause, excluded_growth
         return f"{head}, mostly in excluded projects (+{excluded_gib}, not itemised)"
     else:
         text = f"{head}, cause not attributed (the recorded folders do not explain it)"
-    if cause.offset:
+    if cause.offset and not cause.shrank:
+        text += ", which is more than the drive itself grew"
+    elif cause.offset:
         text += (
             ", partly offset by other folders shrinking"
             if total > 0

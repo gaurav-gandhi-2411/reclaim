@@ -8,7 +8,7 @@ import structlog
 
 from reclaim import cause_text, growth
 from reclaim.branding import PRODUCT_NAME
-from reclaim.config import Config
+from reclaim.config import Config, exclusion_patterns
 from reclaim.growth import GrowthRow, Measurement, Root, Snapshot
 from reclaim.growth_alerts import (
     growth_anomaly_text,
@@ -73,7 +73,8 @@ def write_store(
                     ),
                 ]
             if excluded_up is not None:
-                agg = Root(growth.EXCLUDED_KEY, "excluded", "Excluded projects")
+                key = growth.excluded_key(exclusion_patterns(cfg()))
+                agg = Root(key, "excluded", "Excluded projects")
                 sizes.append(Measurement(agg, int((1 + up * excluded_up) * GIB)))
             store.write(Snapshot(NOW - age_h * HOUR, 120.0, True, sizes))
 
@@ -104,13 +105,16 @@ def test_majority_needs_strictly_more_than_half_of_the_volume_growth() -> None:
 
 def test_share_is_of_the_volume_growth_not_of_what_could_be_attributed() -> None:
     # A is 100% of the attributed growth but 20% of what the volume grew: not "mostly A".
+    # Nor "spread across many folders": the other 40 GiB have no known cause.
     only_a = cause_text.classify(50 * GIB, [row("a", 10)])
-    assert only_a.kind == "spread"
+    assert only_a.kind == "none"
 
 
 def test_named_needs_to_explain_half_otherwise_spread_and_tiny_items_are_ignored() -> None:
     rows = [row(c, 4) for c in "abc"]
-    assert cause_text.classify(40 * GIB, rows).kind == "spread"  # 12 of 40
+    assert cause_text.classify(40 * GIB, rows).kind == "none"  # 12 of 40: not known
+    many = cause_text.classify(40 * GIB, rows, positive=24 * GIB)
+    assert many.kind == "spread"  # the three biggest are 12, all folders together 24
     assert cause_text.classify(24 * GIB, rows).kind == "named"  # 12 of 24
     assert cause_text.classify(20 * GIB, [row("a", 0.9)]).kind == "none"  # under 1 GiB
     assert cause_text.classify(20 * GIB, []).kind == "none"
@@ -124,8 +128,8 @@ def test_a_single_item_at_exactly_half_is_named_with_its_size_not_called_spread(
 
 def test_growth_that_others_cancelled_is_reported_net_with_the_sizes_never_mostly() -> None:
     # alpha +30, bravo -20, volume +6: "mostly alpha" of 6 GiB would be false.
-    cause = cause_text.classify(6 * GIB, [row("alpha", 30)], positive=30 * GIB)
-    assert (cause.kind, cause.offset) == ("named", True)
+    cause = cause_text.classify(6 * GIB, [row("alpha", 30)], positive=30 * GIB, shrunk=20 * GIB)
+    assert (cause.kind, cause.offset, cause.shrank) == ("named", True, True)
     assert cause_text.describe("C:", 6 * GIB, 3, cause) == (
         "C: grew 6.0 GiB net in 3 days: alpha +30.0 GiB, partly offset by other folders shrinking"
     )
@@ -137,9 +141,9 @@ def test_zero_negative_nan_and_missing_volume_deltas_never_crash_or_claim_mostly
         cause = cause_text.classify(total, a, positive=5 * GIB)  # type: ignore[arg-type]
         assert cause.kind == "named" and cause.offset  # base = positive only
     assert cause_text.classify(0, []).kind == "none"
-    assert cause_text.describe("C:", -3 * GIB, 3, cause_text.classify(-3 * GIB, a)) == (
-        "C: changed -3.0 GiB net in 3 days: a +5.0 GiB, offset by other folders shrinking"
-    )
+    assert cause_text.describe(
+        "C:", -3 * GIB, 3, cause_text.classify(-3 * GIB, a, shrunk=8 * GIB)
+    ) == ("C: changed -3.0 GiB net in 3 days: a +5.0 GiB, offset by other folders shrinking")
     assert cause_text.describe("C:", 0, 3, cause_text.classify(0, a)).startswith(
         "C: changed +0.0 GiB net in 3 days: a +5.0 GiB"
     )
@@ -267,7 +271,7 @@ def test_excluded_project_is_never_named_and_appears_only_as_one_aggregate_line(
     anomaly = growth_anomaly_text(cfg(), store, NOW, VOL)
     assert anomaly == (
         "C: grew 20.0 GiB net in 3 days: alpha +8.0 GiB, bravo +7.0 GiB, charlie +5.0 GiB, "
-        "partly offset by other folders shrinking. "
+        "which is more than the drive itself grew. "  # nothing recorded shrank, so not claimed
         "Excluded projects: +30.0 GiB (not itemised)"
     )
     assert anomaly.count("Excluded") == 1  # one aggregate line, no per-project breakdown
@@ -283,9 +287,9 @@ def test_excluded_scratch_project_is_never_named_even_as_the_project_of_a_sessio
     write_store(store, 20, {hidden: 18, top("alpha"): 2})
     for text in _all_texts(store, cfg(), tmp_path):
         assert "secretproj" not in text.lower()
-    # Dropped, so the visible 2 GiB cannot make a false "mostly": spread is the honest answer.
+    # Dropped, so the visible 2 GiB cannot make a false "mostly", nor a false "many folders".
     assert growth_anomaly_text(cfg(), store, NOW, VOL) == (
-        "C: grew 20.0 GiB in 3 days, spread across many folders"
+        "C: grew 20.0 GiB in 3 days, cause not attributed (the recorded folders do not explain it)"
     )
 
 
@@ -345,12 +349,10 @@ def test_claude_slug_forms_of_an_excluded_project_are_never_named(
 def test_a_name_that_cannot_be_checked_is_not_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from reclaim import growth_alerts
-
     def broken(*_a: object, **_k: object) -> bool:
         raise RuntimeError("cannot check")
 
-    monkeypatch.setattr(growth_alerts, "slug_excluded", broken)
+    monkeypatch.setattr(growth, "slug_excluded", broken)
     store = tmp_path / "g.sqlite3"
     write_store(store, 20, {top("alpha"): 18})
     text = growth_anomaly_text(cfg(), store, NOW, VOL)
@@ -488,3 +490,135 @@ def test_the_view_limit_keeps_the_line_between_two_snapshots(tmp_path: Path) -> 
     assert recent_growth_line(cfg(), db, later, VOL) is None  # the alert's 1 h limit
     line = recent_growth_line(cfg(), db, later, VOL, max_end_age_h=6.0)
     assert line == "C: grew 10.0 GiB in 3 days, mostly alpha"
+
+
+# ---------------------------------------------------------------- review of 2026-12-26
+
+
+def test_a_small_difference_between_the_sums_is_not_called_shrinking() -> None:
+    # 20.6 GiB of folders against a 20.0 GiB drive: measured minutes apart, nothing shrank.
+    near = cause_text.classify(20 * GIB, [row("a", 15)], positive=int(20.6 * GIB))
+    assert (near.kind, near.offset) == ("majority", False)
+    beyond = cause_text.classify(20 * GIB, [row("a", 15)], positive=int(21.1 * GIB))
+    assert (beyond.kind, beyond.offset, beyond.shrank) == ("named", True, False)
+    assert "shrinking" not in cause_text.describe("C:", 20 * GIB, 3, beyond)
+    # 5% of a big figure is more than 1 GiB
+    assert not cause_text.classify(100 * GIB, [row("a", 90)], positive=104 * GIB).offset
+
+
+def test_a_tiny_negative_change_is_not_printed_as_minus_zero() -> None:
+    cause = cause_text.classify(-1, [row("a", 5)], shrunk=5 * GIB)
+    assert cause_text.describe("C:", -1, 3, cause).startswith("C: changed +0.0 GiB net")
+
+
+@windows_only
+def test_adding_an_exclusion_is_not_reported_as_growth_of_excluded_projects(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "g.sqlite3"
+    write_store(store, 20, {top("alpha"): 18}, excluded_up=30)
+    assert "Excluded projects" in (growth_anomaly_text(cfg(), store, NOW, VOL) or "")
+    longer = cfg(exclusions={"project_names": ["secretproj", "another"]})
+    text = growth_anomaly_text(longer, store, NOW, VOL)
+    assert text == "C: grew 20.0 GiB in 3 days, mostly alpha"
+
+
+@windows_only
+def test_a_folder_created_in_the_window_is_named_as_new(tmp_path: Path) -> None:
+    store = tmp_path / "g.sqlite3"
+    write_store(store, 20, {top("alpha"): 0}, excluded_up=0)
+    with growth.GrowthStore(store) as db:
+        conn = db._conn
+        conn.execute(
+            "INSERT INTO keys(path, kind, label) VALUES (?, 'toplevel', 'fresh')", (WORK + "fresh",)
+        )
+        key = conn.execute("SELECT id FROM keys WHERE label = 'fresh'").fetchone()[0]
+        for (snap,) in conn.execute(
+            "SELECT id FROM snapshots WHERE taken_at >= ?", (NOW - 40 * HOUR,)
+        ).fetchall():
+            conn.execute("INSERT INTO sizes VALUES (?,?,?,0,NULL)", (snap, key, 18 * GIB))
+        conn.commit()
+    expected = "C: grew 20.0 GiB in 3 days, mostly fresh (new folder)"
+    assert growth_anomaly_text(cfg(), store, NOW, VOL) == expected
+    # an unfinished snapshot, or one under another exclusion list, proves nothing about absence
+    with growth.GrowthStore(store) as db:
+        db._conn.execute("UPDATE snapshots SET complete = 0")
+        db._conn.commit()
+    assert "fresh" not in (growth_anomaly_text(cfg(), store, NOW, VOL) or "")
+
+
+@windows_only
+def test_no_line_when_the_drive_itself_has_no_figure(tmp_path: Path) -> None:
+    store = tmp_path / "g.sqlite3"
+    write_store(store, 20, {top("alpha"): 18})
+    with growth.GrowthStore(store) as db:
+        db._conn.execute("UPDATE keys SET path = 'E:\\' WHERE kind = 'volume'")
+        db._conn.commit()
+    assert recent_growth_line(cfg(), store, NOW, VOL) is None  # a sum of folders is not the drive
+
+
+@windows_only
+@pytest.mark.parametrize("last", [NOW + 10 * 86400, float("inf")])
+def test_a_debounce_time_in_the_future_does_not_silence_the_alert(
+    tmp_path: Path, last: float
+) -> None:
+    from reclaim import notifications
+
+    store = tmp_path / "g.sqlite3"
+    write_store(store, 20, {top("alpha"): 18})
+    notifications.record_notified(tmp_path / "growth_alert_state.json", now=last)
+    sent: list[str] = []
+    out = maybe_send_growth_toast(
+        cfg(),
+        store,
+        tmp_path / "s.json",
+        now=NOW,
+        volume=VOL,
+        send=lambda t: sent.append(t) or True,
+    )
+    assert out == "sent" and len(sent) == 1
+
+
+@windows_only
+def test_folders_of_another_volume_never_explain_this_one(tmp_path: Path) -> None:
+    store = tmp_path / "g.sqlite3"
+    keys = {top("lake", "D:\\lake"): 50, top("alpha"): 12}
+    write_store(store, 20, keys, second_volume=True)
+    text = growth_anomaly_text(cfg(), store, NOW, VOL)
+    assert text == "C: grew 20.0 GiB in 3 days, mostly alpha"
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        Root("C:\\x", "scratch", "ok", "ok", "secretproj-1"),
+        Root("C:\\x", "scratch", "ok", "secretproj", "ok"),
+        Root("C:\\x", "scratch", "ok\\hidden", "ok", "ok"),
+        Root("C:\\x", "scratch", "ok/hidden", "ok", "ok"),
+    ],
+    ids=["session", "project", "label-part", "label-part-slash"],
+)
+def test_every_displayed_text_and_each_part_of_a_label_is_checked(root: Root) -> None:
+    patterns = ["*secretproj*", "hidden"]  # `hidden` matches a whole part only
+    assert growth.names_excluded(root, patterns)
+    assert not growth.names_excluded(root, ["*something-else*"])
+
+
+@windows_only
+def test_excluded_growth_older_than_the_limit_is_not_reported(tmp_path: Path) -> None:
+    store = tmp_path / "g.sqlite3"
+    write_store(store, 20, {top("alpha"): 18}, excluded_up=30)
+    with growth.GrowthStore(store) as db:  # the index has not been scanned for five hours
+        db._conn.execute(
+            "UPDATE sizes SET observed_at = ? WHERE key_id = (SELECT id FROM keys "
+            "WHERE kind = 'excluded') AND snapshot_id = (SELECT MAX(id) FROM snapshots)",
+            (NOW - 5 * HOUR,),
+        )
+        db._conn.execute(
+            "DELETE FROM sizes WHERE key_id = (SELECT id FROM keys WHERE kind = 'excluded') "
+            "AND snapshot_id = (SELECT MAX(id) - 1 FROM snapshots)"
+        )
+        db._conn.commit()
+    assert "Excluded" not in (growth_anomaly_text(cfg(), store, NOW, VOL) or "")
+    week = recent_growth_line(cfg(), store, NOW, VOL, max_end_age_h=6.0)
+    assert "Excluded projects: +30.0 GiB" in (week or "")

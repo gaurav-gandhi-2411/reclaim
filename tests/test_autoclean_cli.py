@@ -226,7 +226,7 @@ def test_only_a_scheduled_run_adds_the_weeks_growth_to_the_toast(
     monkeypatch.setattr(growth_alerts, "recent_growth_line", line)
     flags = ["--scheduled"] if scheduled else []
     assert cli.main(["auto-clean", "--apply", "--notify", *flags, "--config", str(config_on)]) == 0
-    assert toast.growth_lines == (["C: grew"] if scheduled else [None])
+    assert toast.growth_lines == (["Before this clean: C: grew"] if scheduled else [None])
     assert windows == ([168] if scheduled else [])
 
 

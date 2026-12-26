@@ -1751,10 +1751,11 @@ def _run_auto_clean(args: argparse.Namespace) -> int:
 
 def _digest_growth_line(config: Config) -> str | None:
     """The week's growth sentence for the weekly toast (ADR-0053); None when there is nothing to
-    say. `recent_growth_line` never raises and only reads the stored snapshots."""
+    say. `recent_growth_line` never raises and only reads the stored snapshots, which are older
+    than the clean that just ran: the line says so, or it would contradict "Freed X"."""
     from reclaim import digest, growth_alerts
 
-    return growth_alerts.recent_growth_line(
+    line = growth_alerts.recent_growth_line(
         config,
         data_root() / "data" / "growth.sqlite3",
         time.time(),
@@ -1762,6 +1763,7 @@ def _digest_growth_line(config: Config) -> str | None:
         window_h=digest.WINDOW_H,
         max_end_age_h=config.growth.view_max_end_age_h,
     )
+    return None if line is None else f"Before this clean: {line}"
 
 
 def _run_auto_clean_inner(args: argparse.Namespace) -> int:

@@ -92,3 +92,25 @@ task names, paths and package names are not touched (rename migration 1c).
   tracked the aggregate cannot be placed, so it is still not shown, but it can stop "mostly".
 - **Many small folders read "spread across many folders"** when together they explain at least
   half. Before, no folder over 1 GiB always read as no folder history, which was false.
+
+## Addendum (26 Dec 2026, second review)
+
+- **Names are checked in one place, `growth.hide_excluded`**, for every reader. The dashboard, the API
+  and `growth report` only tested the path, so a scratch folder of an excluded `my_proj` was shown under
+  Claude's form of the name, `C--work-my-proj`. Such folders are no longer listed, measured or stored
+  either; their size only enters the "Excluded projects" total.
+- **"Offset by other folders shrinking" needs a recorded folder that shrank by 1 GiB**, and a gap of more
+  than 1 GiB and 5% between the sums. Sizes are measured minutes apart; a small gap is not a finding.
+  With a gap and nothing that shrank, the text says the folders grew by more than the drive did.
+- **"Spread across many folders" needs the recorded folders to explain half of the growth.** Below that
+  the cause is "not attributed". This replaces the rule that one folder at 20% read as "spread".
+- **A folder created inside the window counts from zero** and is marked "(new folder)", when an earlier
+  complete snapshot listed its parent and did not have it. The alert's own trigger is unchanged: only
+  the sentence uses this, so the evaluation that ends on 15 Jan 2027 is not affected.
+- **Changing the exclusion list starts a new "Excluded projects" series.** Before, adding an exclusion
+  read as growth of excluded projects. For a week after a change, no figure is shown. Its samples now
+  carry the time of the index scan they were read from.
+- **The Simple page shows the server's sentence.** It had its own rule for "mostly", which contradicted
+  the alert's.
+- Without a figure for the drive itself there is no line. It used to print the folders' sum as the
+  drive's growth.

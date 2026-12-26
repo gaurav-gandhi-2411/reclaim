@@ -61,6 +61,7 @@ const body = (over = {}) => ({
   rows: [row("Docker", 5 * GIB), row("npm cache", 1 * GIB)],
   excluded_aggregate: { label: "Excluded projects", bytes: 2 * GIB },
   anomalies: [],
+  cause_line: "C: grew 6.2 GiB in 7 days, mostly Docker",
   ...over,
 });
 
@@ -72,7 +73,7 @@ async function idleWith(response) {
   await settle();
 }
 
-test("growth: names the volume, the GB figure (1 decimal) and the top contributor", async () => {
+test("growth: shows the server's own sentence", async () => {
   const seen = [];
   globalThis.fetch = async (path) => {
     seen.push(path);
@@ -80,20 +81,19 @@ test("growth: names the volume, the GB figure (1 decimal) and the top contributo
   };
   renderSimpleIdle();
   await settle();
-  assert.equal(lineEl().textContent, "C: grew 6.2 GB this week, mostly Docker.");
+  assert.equal(lineEl().textContent, "C: grew 6.2 GiB in 7 days, mostly Docker.");
   assert.deepEqual(seen, ["/api/growth?window=7d"], "same endpoint as the panel, 7-day window");
   assert.equal(lineEl().hidden, false);
 });
 
-test("growth: when no single folder dominates the line says 'biggest', not 'mostly'", () => {
-  const text = simpleGrowthLineText(
-    body({ rows: [row("Docker", 2 * GIB), row("npm cache", 1 * GIB)] })
-  );
-  assert.equal(text, "C: grew 6.2 GB this week, biggest: Docker.");
+test("growth: without a sentence from the server the page names no cause of its own", () => {
+  // The rows alone would say "Docker": deciding what "mostly" means is the server's job.
+  assert.equal(simpleGrowthLineText(body({ cause_line: null })), "C: grew 6.2 GB this week.");
 });
 
-test("growth: with no itemised rows the figure is shown without a contributor", () => {
-  assert.equal(simpleGrowthLineText(body({ rows: [] })), "C: grew 6.2 GB this week.");
+test("growth: a sentence about another drive is not used", () => {
+  const data = body({ cause_line: "D: grew 9.0 GiB in 7 days, mostly lake" });
+  assert.equal(simpleGrowthLineText(data), "C: grew 6.2 GB this week.");
 });
 
 test("shrink: says it shrank, plainly, with a positive figure", async () => {
@@ -164,25 +164,8 @@ test("layout: the line comes after every button, so the main button cannot move"
   assert.equal(lineEl().tagName, "P");
 });
 
-test("excluded projects: only the aggregate label may appear, never a path or folder", async () => {
-  const excludedRow = row("<excluded projects>", 5 * GIB, {
-    path: "C:\\Users\\g\\secret-client-project",
-    kind: "excluded",
-  });
-  await idleWith(reply(body({ rows: [excludedRow, row("npm cache", 1 * GIB)] })));
-  const text = lineEl().textContent;
-  assert.equal(text, "C: grew 6.2 GB this week, mostly Excluded projects.");
-  assert.equal(text.includes("secret"), false);
-  assert.equal(text.includes("C:\\Users"), false);
-});
-
-test("the row's path is never used, only its label", () => {
-  const text = simpleGrowthLineText(body());
-  assert.equal(text.includes("secret"), false);
-});
-
 test("a server label is rendered as inert text", async () => {
-  await idleWith(reply(body({ rows: [row('<img src=x onerror="window.__fired=1">', 6 * GIB)] })));
+  await idleWith(reply(body({ cause_line: 'C: grew 6 GiB, mostly <img src=x onerror="window.__fired=1">' })));
   assert.equal(lineEl().querySelectorAll("img").length, 0);
   assert.equal(window.__fired, undefined);
 });
@@ -199,59 +182,4 @@ test("advanced: the full What-changed panel still renders, without the one-liner
     null,
     "the one-liner is not part of the panel"
   );
-});
-
-test("two volumes: a bigger row on D: is never named for C:", () => {
-  const data = body({
-    volumes: [volume(2 * GIB), volume(9 * GIB, { volume: "D:\\" })],
-    rows: [
-      row("DataLake", 9 * GIB, { path: "D:\\lake" }),
-      row("CD cache", 1.5 * GIB, { path: "CD:\\odd" }),
-      row("npm cache", 1.5 * GIB, { path: "C:\\Users\\g\\npm" }),
-    ],
-  });
-  assert.equal(simpleGrowthLineText(data), "C: grew 2.0 GB this week, mostly npm cache.");
-  const noC = body({
-    volumes: [volume(2 * GIB), volume(9 * GIB, { volume: "D:\\" })],
-    rows: [row("DataLake", 9 * GIB, { path: "D:\\lake" })],
-  });
-  assert.equal(simpleGrowthLineText(noC), "C: grew 2.0 GB this week.");
-});
-
-test("a forward-slash or lower-case row path still counts for its volume", () => {
-  const data = body({
-    volumes: [volume(2 * GIB), volume(9 * GIB, { volume: "D:\\" })],
-    rows: [
-      row("DataLake", 3 * GIB, { path: "D:\\lake" }), // bigger, but on another volume
-      row("Docker", 2 * GIB, { path: "c:/users/g/docker" }),
-    ],
-  });
-  assert.equal(simpleGrowthLineText(data), "C: grew 2.0 GB this week, mostly Docker.");
-});
-
-const nested = (rows) => body({ volumes: [volume(6.2 * GIB)], rows });
-
-test("nested rows: drills down from the biggest ancestor to the folder that explains it", () => {
-  const data = nested([
-    row("Users", 6 * GIB, { path: "C:\\Users" }),
-    row("AppData", 5.5 * GIB, { path: "C:\\Users\\g\\AppData" }),
-    row("Docker", 5 * GIB, { path: "C:\\Users\\g\\AppData\\Local\\Docker" }),
-  ]);
-  assert.equal(simpleGrowthLineText(data), "C: grew 6.2 GB this week, mostly Docker.");
-});
-
-test("nested rows: a child under 60% of its parent stops the drill-down at the parent", () => {
-  const data = nested([
-    row("Users", 6 * GIB, { path: "C:\\Users" }),
-    row("Docker", 3 * GIB, { path: "C:\\Users\\g\\Docker" }),
-  ]);
-  assert.equal(simpleGrowthLineText(data), "C: grew 6.2 GB this week, mostly Users.");
-});
-
-test("nested rows: C:\\Users2 is not inside C:\\Users", () => {
-  const data = nested([
-    row("Users", 6 * GIB, { path: "C:\\Users" }),
-    row("Users2", 5.5 * GIB, { path: "C:\\Users2" }),
-  ]);
-  assert.equal(simpleGrowthLineText(data), "C: grew 6.2 GB this week, mostly Users.");
 });

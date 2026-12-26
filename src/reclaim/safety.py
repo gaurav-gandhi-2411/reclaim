@@ -4,6 +4,7 @@ import fnmatch
 import functools
 import os
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -122,12 +123,28 @@ def _first_hit(patterns: Sequence[str], text: str, other: str | None = None) -> 
     return None
 
 
+def _first_hit_any_form(patterns: Sequence[str], text: str, other: str | None = None) -> str | None:
+    """`_first_hit`, and for text outside ASCII also with both sides in composed form: NTFS keeps
+    a name exactly as it was created, so an excluded "caf\u00e9" can be stored as "cafe" plus a
+    combining accent. Only ever adds a match."""
+    hit = _first_hit(patterns, text, other)
+    if hit is not None or text.isascii():
+        return hit
+    composed = unicodedata.normalize("NFC", text)
+    composed_other = None if other is None else unicodedata.normalize("NFC", other)
+    for pattern in patterns:
+        form = (unicodedata.normalize("NFC", pattern),)
+        if _first_hit(form, composed, composed_other) is not None:
+            return pattern
+    return None
+
+
 def _pattern_matches(path: Path, pattern: str) -> bool:
-    return _first_hit((pattern,), _strip_candidate(path)) is not None
+    return _first_hit_any_form((pattern,), _strip_candidate(path)) is not None
 
 
 def _any_pattern_matches(path: Path, patterns: Sequence[str]) -> bool:
-    return _first_hit(tuple(patterns), _strip_candidate(path)) is not None
+    return _first_hit_any_form(tuple(patterns), _strip_candidate(path)) is not None
 
 
 def first_matching_pattern(
@@ -139,8 +156,9 @@ def first_matching_pattern(
     Pure string matching, no I/O: shared by the generic pipeline, the executor's last-line check
     and the regenerable tier (ADR-0039)."""
     base = Path(path)
-    other = _strip_candidate(Path(str(base) + "/")) if is_dir else None
-    return _first_hit(tuple(patterns), _strip_candidate(base), other)
+    # Joined as text: `Path("x/")` drops the slash again, so `*/proj/*` never matched `proj`.
+    other = _strip_candidate(base) + "/" if is_dir else None
+    return _first_hit_any_form(tuple(patterns), _strip_candidate(base), other)
 
 
 def project_slug(path: Path | str) -> str:
@@ -152,19 +170,64 @@ def project_slug(path: Path | str) -> str:
 def slug_excluded(name: str, patterns: Sequence[str]) -> bool:
     """The exclusion globs against a Claude project slug: an excluded `my_proj` appears as
     `my-proj`, an excluded `*/work/proj/*` as `C--work-proj`. The patterns get the same rewrite
-    (`re:` patterns cannot be rewritten and are not applied here), and the slug is also tried with
-    a trailing `-` (the slug of a directory has no trailing separator, a `/proj/*` glob needs
-    one). Shared by the agent-artifact scratch rule and the growth alerts."""
-    rewritten = [
-        re.sub(r"[^a-z0-9*?\[\]]", "-", pattern.lower())
-        for pattern in patterns
-        if not pattern.startswith("re:")
-    ]
+    (`re:` patterns too, see `_slug_regex`), and the slug is also tried with a trailing `-` (the
+    slug of a directory has no trailing separator, a `/proj/*` glob needs one). Shared by the
+    agent-artifact scratch rule and the growth code."""
     slug = project_slug(name)
+    rewritten = _slug_patterns(tuple(patterns))
     return (
         first_matching_pattern(slug, rewritten) is not None
         or first_matching_pattern(slug + "-", rewritten) is not None
     )
+
+
+# Regex text that keeps its meaning in the slug rewrite: groups, counted repeats, escapes such as
+# `\d` or `\b`, character classes, and the operators. Any other punctuation is a literal that the
+# slug turned into `-`.
+_REGEX_TOKEN = re.compile(
+    r"\(\?(?:P<\w+>|P=\w+\)|<?[=!]|[A-Za-z-]*:|[A-Za-z-]+\)|>)"
+    r"|\{\d*,?\d*\}"
+    r"|\\[A-Za-z0-9]"
+    r"|\[\^?\]?(?:\\.|[^\]\\])*\]"
+    r"|\\."
+    r"|.",
+    re.DOTALL,
+)
+
+
+def _slug_regex(pattern: str) -> str:
+    """A `re:` pattern rewritten to match slugs (`re:secret_proj` -> `secret-proj`)."""
+    out: list[str] = []
+    for part in _REGEX_TOKEN.findall(pattern):
+        if len(part) > 1 and part[0] == "[":
+            # a positive class that lists punctuation (`[\\/]`, `[ _.]`) must accept the `-` too
+            lists_punctuation = re.search(r"\\[^A-Za-z0-9]|[^\w\\^-]|_", part[1:-1]) is not None
+            out.append(part[:-1] + r"\-]" if lists_punctuation and part[1] != "^" else part)
+        elif (len(part) == 2 and part[0] == "\\" and not part[1].isalnum()) or (
+            len(part) == 1 and not part.isalnum() and part not in ".^$*+?|()"
+        ):
+            out.append("-")
+        else:
+            out.append(part)
+    return "".join(out)
+
+
+@functools.lru_cache(maxsize=64)
+def _slug_patterns(patterns: tuple[str, ...]) -> tuple[str, ...]:
+    out: list[str] = []
+    for pattern in patterns:
+        # A folder name can be stored composed or decomposed ("e" plus an accent): the two give
+        # different slugs, so the pattern is tried as both.
+        for form in dict.fromkeys(unicodedata.normalize(f, pattern) for f in ("NFC", "NFD")):
+            if form.startswith("re:"):
+                try:
+                    out.append("re:" + re.compile(_slug_regex(form[3:])).pattern)
+                except re.error:
+                    out.append(form)  # as written: still catches a name without punctuation
+            else:
+                text = re.sub(r"[^a-z0-9*?\[\]!]", "-", form.lower())
+                out.append(re.sub(r"(?<!\[)!", "-", text))  # `!` only means "not" after `[`
+    return tuple(out)
 
 
 UNREADABLE_PREFIX = "<unreadable directory: "
@@ -303,7 +366,7 @@ def subtree_exclusion_match(
             with os.scandir(current_io) as it:
                 for entry in it:
                     for prefix in prefixes:
-                        hit = _first_hit(ordered, prefix + entry.name)
+                        hit = _first_hit_any_form(ordered, prefix + entry.name)
                         if hit is not None:
                             return hit
                     if not entry.is_dir(follow_symlinks=False):
@@ -331,7 +394,7 @@ def subtree_exclusion_match(
                             # `*/proj/*` needs the separator), and from here on its content under
                             # that real text AND the junction's own (a pattern may name either).
                             plain = _strip_candidate(Path(target_text))
-                            hit = _first_hit(ordered, plain, plain + "/")
+                            hit = _first_hit_any_form(ordered, plain, plain + "/")
                             if hit is not None:
                                 return hit
                             if target_text not in child_texts:

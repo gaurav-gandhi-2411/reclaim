@@ -214,6 +214,9 @@ def apply_snooze(
     return updated
 
 
+_FUTURE_SKEW_S = 600.0
+
+
 def is_snoozed(state: NotificationState, *, now: float) -> bool:
     """True while `now` is still before a previously-recorded `snoozed_until` -- pure, so it's
     trivially testable without touching the filesystem."""
@@ -225,7 +228,8 @@ def _should_renotify(state: NotificationState, *, now: float, renotify_after_hou
     fired) to fire again for a still-crossed threshold. This is the debounce spec item 2 asks
     for: a scheduled task running several times a day must not re-fire the same
     threshold-crossing alert on every single run while the disk stays full."""
-    if state.last_notified_at is None:
+    # a time in the future (a corrected clock, a damaged file) must not silence the alert for good
+    if state.last_notified_at is None or state.last_notified_at > now + _FUTURE_SKEW_S:
         return True
     return (now - state.last_notified_at) >= (renotify_after_hours * _SECONDS_PER_HOUR)
 

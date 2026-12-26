@@ -99,6 +99,7 @@ def test_window_report_contract(tmp_path: Path) -> None:
         "rows",
         "excluded_aggregate",
         "anomalies",
+        "cause_line",
     }
     assert body["status"] == "ok" and body["generated_at"].endswith("+00:00")
     (vol,) = body["volumes"]
@@ -225,8 +226,8 @@ def test_exclusion_added_after_snapshots_exist_hides_old_keys(tmp_path: Path) ->
     body = _client(tmp_path, store, _excluding("work")).get("/api/growth").json()
     assert {r["path"] for r in body["rows"]} == {SCRATCH}
     assert "work" not in str(body["anomalies"]).lower()
-    # the aggregate line is untouched: it is its own series, never itemised
-    assert body["excluded_aggregate"]["bytes"] == 3 * GIB
+    # the aggregate was recorded under another exclusion list: comparing the two is not growth
+    assert body["excluded_aggregate"]["bytes"] == 0
 
 
 @pytest.mark.parametrize(
@@ -287,3 +288,51 @@ def test_view_limit_is_configurable_and_a_stale_volume_still_reports_its_as_of(
     _write_series(second, age_h=2.5)
     body = _client(tmp_path, second, strict).get("/api/growth?window=1d").json()
     assert body["status"] == "insufficient data"
+
+
+def _slug_series(store: Path) -> None:
+    """A scratch folder of an excluded `secret_proj`: its path carries only Claude's slug form."""
+    slug = "C--work-secret-proj"
+    root = Root(
+        f"C:\\Users\\g\\AppData\\Local\\Temp\\claude\\{slug}\\s1",
+        "scratch",
+        f"{slug}\\s1",
+        slug,
+        "s1",
+    )
+    with GrowthStore(store) as db:
+        for age_h, up in ((26.0, 0), (0.02, 1)):
+            db.write(
+                Snapshot(
+                    time.time() - age_h * 3600,
+                    120.0,
+                    True,
+                    [
+                        Measurement(Root(VOL, "volume", VOL), (100 + 20 * up) * GIB),
+                        Measurement(Root(VOL + "|total", "volume_total", VOL), 500 * GIB),
+                        Measurement(root, (1 + 18 * up) * GIB),
+                    ],
+                )
+            )
+
+
+def test_an_excluded_project_is_not_named_through_its_scratch_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from reclaim import cli
+
+    store = tmp_path / "growth.sqlite3"
+    _slug_series(store)
+    shown = _client(tmp_path, store).get("/api/growth?window=1d").json()
+    assert "secret-proj" in str(shown["rows"]) and "secret-proj" in str(shown["anomalies"])
+    hidden = _client(tmp_path, store, _excluding("secret_proj")).get("/api/growth?window=1d").json()
+    assert hidden["rows"] == [] and hidden["anomalies"]
+    assert "secret" not in str(hidden).lower()
+
+    config = tmp_path / "config.toml"
+    config.write_text('[exclusions]\nproject_names = ["secret_proj"]\n', encoding="utf-8")
+    for extra in ([], ["--json"]):
+        args = ["growth", "--config", str(config), "--db", str(store)]
+        assert cli.main([*args, "report", "--window", "1d", *extra]) == 0
+        out = capsys.readouterr().out
+        assert "secret" not in out.lower() and out.strip()

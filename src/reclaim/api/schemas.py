@@ -991,6 +991,9 @@ class GrowthResponse(BaseModel):
     rows: list[GrowthRowOut]
     excluded_aggregate: GrowthExcludedOut
     anomalies: list[GrowthAnomalyOut]
+    # The system drive's growth in one sentence, worded by the same rule as the alerts (ADR-0050);
+    # None when no folder explains enough to name.
+    cause_line: str | None = None
 
 
 class DigestCleanedOut(BaseModel):
@@ -1032,6 +1035,7 @@ class DigestResponse(BaseModel):
     cleaned: list[DigestCleanedOut]
     skipped: list[DigestSkippedOut]
     growth: str | None  # None: too few snapshots, or no folder grew by 1 GiB or more
+    growth_as_of: str | None = None  # when the newest size snapshot behind `growth` was taken
     forecast: str
     review: list[DigestReviewOut]
 
