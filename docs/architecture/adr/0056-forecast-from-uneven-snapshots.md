@@ -42,6 +42,17 @@ rule; those are the baselines below.
   the disk whose use jumps once (22 of 32 dates).
 - These seeds have now been looked at. A new version needs new seeds.
 
+The same seeds without the catch-up snapshot (`reports/forecast/gaps-2026-12-27-no-catch-up.md`), the
+candidate only:
+
+| Pattern | Missed alerts without / with | False alerts without / with | Error, days |
+|---|---|---|---|
+| Nights off | 55% / 27% | 31% / 9% | 8.4 / 8.5 |
+| Laptop | 60% / 40% | 31% / 9% | 9.2 / 9.5 |
+
+The catch-up snapshot does not make the answers more exact; it makes them available: right after the PC
+is back the newest snapshot is too old, and without a new one there is no answer.
+
 ## Consequences
 
 - With a PC that is used daily, a first forecast is possible about a week after installing.
