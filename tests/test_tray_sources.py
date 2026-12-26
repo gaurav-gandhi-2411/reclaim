@@ -115,6 +115,7 @@ def test_read_last_clean_missing_corrupt_or_wrong_shaped(tmp_path: Path) -> None
         "[" * 5000,
         '{"last_full_run_utc": "garbage"}',
         '{"last_full_run_utc": "2026-12-14T10:00:00"}',
+        '{"last_full_run_utc": "0001-01-01T00:00:00+05:00"}',
     ):  # naive timestamp: untrusted
         path = tmp_path / "state.json"
         path.write_text(text, encoding="utf-8")
@@ -177,3 +178,16 @@ def test_gather_inputs_reads_every_source(tmp_path: Path) -> None:
     assert got.last_clean is not None
     assert got.last_clean.last_full_run_utc == NOW - timedelta(days=2)
     assert got.auto_clean_enabled is True
+
+
+def test_read_growth_skips_a_row_with_text_in_a_time_column(tmp_path: Path) -> None:
+    store = tmp_path / "growth.sqlite3"
+    now = NOW.timestamp()
+    write_store(store, [(now - 6 * DAY, 1 * GIB), (now - 3 * DAY, 2 * GIB), (now - 60, 4 * GIB)])
+    conn = sqlite3.connect(store)
+    conn.execute("UPDATE sizes SET observed_at = 'junk' WHERE bytes = ?", (2 * GIB,))
+    conn.commit()
+    conn.close()
+    summary = tray_sources.read_growth(store, "C:", now)
+    assert summary is not None
+    assert summary.delta_bytes == 3 * GIB

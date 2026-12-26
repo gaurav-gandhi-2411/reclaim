@@ -50,7 +50,12 @@ def build_digest(
         ],
         skipped=[DigestSkippedOut(label=s.label, reason=s.reason) for s in done.skipped],
         growth=growth_alerts.recent_growth_line(
-            state.config, store, now, volume, window_h=digest.WINDOW_H
+            state.config,
+            store,
+            now,
+            volume,
+            window_h=digest.WINDOW_H,
+            max_end_age_h=state.config.growth.view_max_end_age_h,
         ),
         forecast=FORECAST_NOTE,
         review=[

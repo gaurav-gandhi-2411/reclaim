@@ -215,8 +215,9 @@ def test_only_a_scheduled_run_adds_the_weeks_growth_to_the_toast(
 
     windows: list[int] = []
 
-    def line(*_a: object, window_h: int) -> str:
+    def line(*_a: object, window_h: int, max_end_age_h: float) -> str:
         windows.append(window_h)
+        assert max_end_age_h == 6.0  # the view's freshness limit: snapshots are 4-hourly
         return "C: grew"
 
     monkeypatch.setattr(growth_alerts, "recent_growth_line", line)

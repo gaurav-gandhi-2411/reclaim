@@ -191,7 +191,9 @@ def test_growth_spread_over_many_folders_names_none(tmp_path: Path) -> None:
 def test_missing_attribution_is_said_plainly(tmp_path: Path) -> None:
     store = tmp_path / "g.sqlite3"
     write_store(store, 20, {})
-    expected = "C: grew 20.0 GiB in 3 days, cause not attributed (no recent folder history)"
+    expected = (
+        "C: grew 20.0 GiB in 3 days, cause not attributed (the recorded folders do not explain it)"
+    )
     assert growth_anomaly_text(cfg(), store, NOW, VOL) == expected
     stale = tmp_path / "stale.sqlite3"
     write_store(stale, 20, {scratch("proj", "sess"): 18}, stale_keys=True)  # keys not sampled
@@ -264,7 +266,8 @@ def test_excluded_project_is_never_named_and_appears_only_as_one_aggregate_line(
         assert "secretproj" not in text.lower()
     anomaly = growth_anomaly_text(cfg(), store, NOW, VOL)
     assert anomaly == (
-        "C: grew 20.0 GiB in 3 days: alpha 8.0 GiB, bravo 7.0 GiB, charlie 5.0 GiB. "
+        "C: grew 20.0 GiB net in 3 days: alpha +8.0 GiB, bravo +7.0 GiB, charlie +5.0 GiB, "
+        "partly offset by other folders shrinking. "
         "Excluded projects: +30.0 GiB (not itemised)"
     )
     assert anomaly.count("Excluded") == 1  # one aggregate line, no per-project breakdown
@@ -440,3 +443,48 @@ def test_growth_alert_stays_opt_in_with_its_default_thresholds(tmp_path: Path) -
         6.0,
         1.0,
     )
+
+
+# ---------------------------------------------------------------- release review, 26 Dec 2026
+
+
+def test_excluded_growth_stops_a_folder_from_being_called_the_main_cause() -> None:
+    a = [row("alpha", 6)]
+    assert cause_text.classify(10 * GIB, a).kind == "majority"
+    on_volume = cause_text.classify(10 * GIB, a, excluded=25 * GIB)
+    assert (on_volume.kind, on_volume.offset) == ("named", True)
+    elsewhere = cause_text.classify(10 * GIB, a, unplaced=25 * GIB)
+    assert (elsewhere.kind, elsewhere.offset) == ("named", False)
+
+
+def test_many_small_folders_are_spread_and_mostly_excluded_growth_is_not() -> None:
+    thin = [row(f"f{i}", 0.3) for i in range(3)]
+    cause = cause_text.classify(30 * GIB, thin, positive=30 * GIB)
+    assert cause_text.describe("C:", 30 * GIB, 3, cause) == (
+        "C: grew 30.0 GiB in 3 days, spread across many folders"
+    )
+    assert cause_text.classify(30 * GIB, thin, positive=2 * GIB).kind == "none"
+    hidden = cause_text.classify(30 * GIB, thin, positive=5 * GIB, excluded=25 * GIB)
+    assert "mostly in excluded projects" in cause_text.describe("C:", 30 * GIB, 3, hidden, 25 * GIB)
+
+
+@windows_only
+@pytest.mark.parametrize("second_volume", [False, True])
+def test_no_sentence_says_mostly_when_excluded_projects_grew_more(
+    tmp_path: Path, second_volume: bool
+) -> None:
+    db = tmp_path / "growth.sqlite3"
+    write_store(db, 10, {top("alpha"): 6}, excluded_up=25, second_volume=second_volume)
+    line = recent_growth_line(cfg(), db, NOW, VOL)
+    assert line is not None and "mostly" not in line and "alpha" in line
+    assert ("Excluded projects: +25.0 GiB" in line) is not second_volume
+
+
+@windows_only
+def test_the_view_limit_keeps_the_line_between_two_snapshots(tmp_path: Path) -> None:
+    db = tmp_path / "growth.sqlite3"
+    write_store(db, 10, {top("alpha"): 9})
+    later = NOW + 3.9 * HOUR
+    assert recent_growth_line(cfg(), db, later, VOL) is None  # the alert's 1 h limit
+    line = recent_growth_line(cfg(), db, later, VOL, max_end_age_h=6.0)
+    assert line == "C: grew 10.0 GiB in 3 days, mostly alpha"
