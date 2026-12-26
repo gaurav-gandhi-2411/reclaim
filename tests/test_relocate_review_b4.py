@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH101, PTH102, PTH104, PTH106, PTH118, PTH123
+# ruff: noqa: F811, PTH101, PTH102, PTH106, PTH118, PTH123
 # Hostile-review probes for reclaim.relocate (verifier B4, head 463f6da). Each test asserts a
 # safety claim; a failure on the current code demonstrates the finding.
 import os
@@ -16,6 +16,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -159,7 +160,7 @@ def test_junction_gone_and_target_unreachable_is_not_reported_as_a_plain_restore
     _write(env.source / "sub" / "b.txt", b"edited through the junction")
     os.rmdir(_x(env.source))  # something removed the junction
     unplugged = env.d / "unplugged"
-    os.rename(_x(env.target), _x(unplugged))  # the drive is gone
+    _rename_settled(_x(env.target), _x(unplugged))  # the drive is gone
     try:
         out = rollback(env.journal_path())
     except RelocateError:
@@ -192,7 +193,7 @@ def test_a_folder_replaced_after_the_id_check_leaves_a_rollbackable_move_frozen_
             and relocate._key(path) == relocate._key(env.source)
         ):
             state["done"] = True
-            os.rename(_x(env.source), _x(aside))
+            _rename_settled(_x(env.source), _x(aside))
             _write(env.source / "fresh.txt", b"the program's new folder")
         return real(path)
 

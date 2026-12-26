@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH104, PTH112
+# ruff: noqa: F811, PTH112
 # Tests of the fixes for the eighth hostile review (B8; ADR-0044 addendum 8) that the reviewer's
 # probes (`test_relocate_review_b8.py`) do not cover: the second layer of M-A, the production
 # wiring of M-B, the retry after M-C/M-D, the BELIEVED items and G1. Every root is under
@@ -18,6 +18,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -349,12 +350,12 @@ def test_recover_finishes_an_interrupted_delete_once_the_target_is_back(
     env.move()
     _interrupted_delete(env, monkeypatch)
     left = _manifest(_moved(env))
-    os.rename(_x(env.target), _x(env.d / "unplugged"))
+    _rename_settled(_x(env.target), _x(env.d / "unplugged"))
     with pytest.raises(RelocateError, match="Reconnect") as info:
         recover(env.journal_path(), policy=env.policy)
     assert Journal.load(env.journal_path()).id in str(info.value)
     assert _manifest(_moved(env)) == left and _stage(env) == Stage.DELETING_OLD
-    os.rename(_x(env.d / "unplugged"), _x(env.target))
+    _rename_settled(_x(env.d / "unplugged"), _x(env.target))
     out = recover(env.journal_path(), policy=env.policy)
     assert out.journal.stage == Stage.DELETED_OLD and not _exists(_moved(env))
 
@@ -366,7 +367,7 @@ def test_recover_does_not_finish_a_delete_when_another_folder_sits_at_the_target
     env.move()
     _interrupted_delete(env, monkeypatch)
     left = _manifest(_moved(env))
-    os.rename(_x(env.target), _x(env.d / "ours-set-aside"))
+    _rename_settled(_x(env.target), _x(env.d / "ours-set-aside"))
     _write(env.target / "foreign.txt", b"another folder, same path")  # reachable, wrong ID
     with pytest.raises(RelocateError, match="not reachable"):
         recover(env.journal_path(), policy=env.policy)

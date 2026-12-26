@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: B017, F811, PTH101, PTH104, PTH116, PTH123, PTH202, S103, SIM105, T201, TRY301
+# ruff: noqa: B017, F811, PTH101, PTH116, PTH123, PTH202, S103, SIM105, T201, TRY301
 # Hostile-review probes for reclaim.relocate (verifier B8, head 66c2df0). Each test asserts a
 # safety claim; a failure on this head demonstrates a finding. "_holds" tests are interaction
 # checks expected to pass (evidence for what held up).
@@ -17,6 +17,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -235,7 +236,7 @@ def test_b8_recover_does_not_finish_a_delete_while_the_moved_folder_is_unreachab
     env.move()
     _interrupted_delete(env, monkeypatch)
     left = _manifest(_moved(env))
-    os.rename(_x(env.target), _x(env.d / "unplugged"))
+    _rename_settled(_x(env.target), _x(env.d / "unplugged"))
     try:
         out = recover(env.journal_path(), policy=env.policy)
         detail = f"{out.journal.stage}: {out.message}"
@@ -265,7 +266,7 @@ def test_b8_holds_the_partial_delete_subset_check_refuses_any_change(
     assert left
     victim = left[0]
     if tamper == "case_rename":
-        os.rename(_x(victim), _x(victim.with_name(victim.name.upper())))
+        _rename_settled(_x(victim), _x(victim.with_name(victim.name.upper())))
     elif tamper == "same_size_replace":
         size = os.path.getsize(_x(victim))
         st = os.stat(_x(victim))
@@ -307,7 +308,7 @@ def test_b8_a_verified_restore_put_back_says_newer_writes_may_be_only_on_the_tar
         with pytest.raises(SimulatedCrash):
             rollback(env.journal_path())
     _write(env.source / "late.txt", b"written through the junction after the verify")
-    os.rename(_x(env.target), _x(env.d / "unplugged"))
+    _rename_settled(_x(env.target), _x(env.d / "unplugged"))
     try:
         out = rollback(env.journal_path())
     except RelocateError:
@@ -435,7 +436,7 @@ def test_b8_holds_a_foreign_folder_at_the_target_path_is_never_finished_forward(
 ) -> None:
     _make_tree(env.source)
     _killed_after_junction(env)
-    os.rename(_x(env.target), _x(env.d / "ours-set-aside"))
+    _rename_settled(_x(env.target), _x(env.d / "ours-set-aside"))
     _write(env.target / "foreign.txt", b"another folder at the same path")
     out = None
     try:

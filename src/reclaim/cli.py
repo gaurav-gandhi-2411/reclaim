@@ -440,6 +440,23 @@ def _build_parser() -> argparse.ArgumentParser:
         "recorded vault_path actually resolves inside it before trusting it (same "
         "zip-slip-equivalent guard 'reclaim undo' already applies).",
     )
+    recover_parser.add_argument(
+        "--compare",
+        type=Path,
+        action="append",
+        metavar="VAULT_PATH",
+        help="Compare ONE kept vault copy with its original (SHA-256 of both sides, every time; "
+        "reads about twice the copy's bytes, so it can take minutes) and show matches/differs. "
+        "Give the vault path from a KEPT_VAULT_COPY line; repeatable. Without --compare or "
+        "--compare-all, kept copies are listed as not_compared and no content is read. "
+        "Advisory only: recover never deletes a kept copy.",
+    )
+    recover_parser.add_argument(
+        "--compare-all",
+        action="store_true",
+        help="Compare every kept vault copy with its original (see --compare). Progress is "
+        "printed to stderr per copy.",
+    )
 
     check_disk_space_parser = subparsers.add_parser(
         "check-disk-space",
@@ -1667,6 +1684,21 @@ def _run_auto_clean(args: argparse.Namespace) -> int:
         return 1
 
 
+def _digest_growth_line(config: Config) -> str | None:
+    """The week's growth sentence for the weekly toast (ADR-0053); None when there is nothing to
+    say. `recent_growth_line` never raises and only reads the stored snapshots."""
+    from reclaim import digest, growth_alerts
+
+    return growth_alerts.recent_growth_line(
+        config,
+        data_root() / "data" / "growth.sqlite3",
+        time.time(),
+        growth_alerts.system_volume(),
+        window_h=digest.WINDOW_H,
+        max_end_age_h=config.growth.view_max_end_age_h,
+    )
+
+
 def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     # Deferred imports, same reasoning as `_run_check_disk_space`: only this subcommand needs the
     # API service module (shared with the dashboard's one-click clean so the two report the exact
@@ -1821,6 +1853,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.percent_used_after,
             response.files_skipped_in_use,
             response.entries_failed,
+            _digest_growth_line(config) if args.scheduled else None,
         )
     return 0
 
@@ -2112,10 +2145,49 @@ def _run_purge(args: argparse.Namespace) -> int:
 
 
 def _run_recover(args: argparse.Namespace) -> int:
-    from reclaim.recovery import compute_reconciliation, reconcile_manifest
+    from reclaim.recovery import (
+        compute_reconciliation,
+        kept_vault_copies,
+        path_key,
+        reconcile_manifest,
+    )
+
+    # Listing never reads content (ADR-0047 point 15, same as the dashboard): comparing hashes
+    # both sides of every kept copy (~2x the vault bytes). `recover` only advises and never
+    # deletes a kept copy, so the comparison is opt-in: --compare VAULT_PATH / --compare-all.
+    requested: list[Path] = list(args.compare or [])
+    do_compare = bool(args.compare_all or requested)
+
+    def progress(line: str) -> None:
+        print(f"reclaim recover: {line}", file=sys.stderr, flush=True)  # noqa: T201
+
+    if requested:
+        # Validate every --compare path BEFORE anything is written (--apply appends manifest
+        # records): listing without comparing is stat-only, and the kept-copy set is the same
+        # one the real run reports (recover's own records carry no failure_reason).
+        known = {
+            path_key(k.vault_path)
+            for k in kept_vault_copies(args.manifest or DEFAULT_MANIFEST_PATH, compare=False)
+        }
+        unknown = [p for p in requested if path_key(p) not in known]
+        if unknown:
+            for path in unknown:
+                print(  # noqa: T201
+                    f"reclaim recover: --compare {path}: not a kept vault copy in the manifest "
+                    "(use the vault path shown on a KEPT_VAULT_COPY line)",
+                    file=sys.stderr,
+                )
+            return 2
 
     fn = reconcile_manifest if args.apply else compute_reconciliation
-    report = fn(manifest_path=args.manifest, vault_dir=args.vault_dir)
+    report = fn(
+        manifest_path=args.manifest,
+        vault_dir=args.vault_dir,
+        compare=do_compare,
+        stat_missing=True,
+        compare_only=None if args.compare_all else requested,
+        progress=progress,
+    )
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(  # noqa: T201
@@ -2154,6 +2226,17 @@ def _run_recover(args: argparse.Namespace) -> int:
         print(  # noqa: T201
             f"reclaim recover: {len(needs_review)} item(s) need manual review — see NEEDS_REVIEW "
             "lines above",
+            file=sys.stderr,
+        )
+    not_compared = [k for k in report.kept_copies if k.original_state == "not_compared"]
+    if not_compared:
+        print(  # noqa: T201
+            f"reclaim recover: {len(not_compared)} kept vault copy(ies) not compared (their "
+            "contents were not read, so they are not shown as redundant). To compare one "
+            "against its "
+            "original (reads both in full; can take minutes for large trees): "
+            f'reclaim recover --compare "{not_compared[0].vault_path}"; to compare every one: '
+            "reclaim recover --compare-all",
             file=sys.stderr,
         )
     if report.kept_copies:

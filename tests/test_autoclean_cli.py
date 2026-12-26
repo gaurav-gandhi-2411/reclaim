@@ -128,6 +128,7 @@ def config_off(tmp_path: Path) -> Path:
 class ToastRecorder:
     def __init__(self) -> None:
         self.calls: list[tuple[int, float | None, int]] = []
+        self.growth_lines: list[str | None] = []
         self.failed: list[int] = []  # the 4th argument of each call (entries_failed, F5)
 
     def __call__(
@@ -136,7 +137,9 @@ class ToastRecorder:
         percent_used: float | None,
         skipped_in_use: int,
         entries_failed: int = 0,
+        growth_line: str | None = None,
     ) -> bool:
+        self.growth_lines.append(growth_line)
         self.calls.append((freed_bytes, percent_used, skipped_in_use))
         self.failed.append(entries_failed)
         return True
@@ -198,6 +201,30 @@ def test_aged_temp_and_closed_browser_cache_are_deleted_and_total_is_exact(
     assert sum(i["bytes_removed"] for i in body["items"]) == expected
     # Cookies / Login Data are not cache directories: untouched even though the browser is closed.
     assert all(p.exists() for p in machine.protected)
+
+
+@pytest.mark.parametrize("scheduled", [True, False])
+def test_only_a_scheduled_run_adds_the_weeks_growth_to_the_toast(
+    machine: Machine,
+    config_on: Path,
+    toast: ToastRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    scheduled: bool,
+) -> None:
+    from reclaim import growth_alerts
+
+    windows: list[int] = []
+
+    def line(*_a: object, window_h: int, max_end_age_h: float) -> str:
+        windows.append(window_h)
+        assert max_end_age_h == 6.0  # the view's freshness limit: snapshots are 4-hourly
+        return "C: grew"
+
+    monkeypatch.setattr(growth_alerts, "recent_growth_line", line)
+    flags = ["--scheduled"] if scheduled else []
+    assert cli.main(["auto-clean", "--apply", "--notify", *flags, "--config", str(config_on)]) == 0
+    assert toast.growth_lines == (["C: grew"] if scheduled else [None])
+    assert windows == ([168] if scheduled else [])
 
 
 def test_text_output_reports_items_total_and_final_freed_line(

@@ -326,10 +326,13 @@ def test_check_hardlink_shared_active_install_sees_siblings_of_an_over_max_path_
     _make_venv(venv_b, module_name="own_mod.py", content=b"b-own")
     try:
         assert (
-            check_hardlink_shared_active_install(module_a).is_shared_with_other_environment is False
+            check_hardlink_shared_active_install(
+                module_a, exclusion_patterns=()
+            ).is_shared_with_other_environment
+            is False
         )
         os.link(long_path(module_a), venv_b / "Lib" / "site-packages" / "pkg" / "alias.py")
-        result = check_hardlink_shared_active_install(module_a)
+        result = check_hardlink_shared_active_install(module_a, exclusion_patterns=())
         assert result.is_shared_with_other_environment is True
         assert result.own_environment_root == venv_a
         assert set(result.sibling_environment_roots) == {venv_b}

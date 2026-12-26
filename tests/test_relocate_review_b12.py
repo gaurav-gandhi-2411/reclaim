@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, T201, PTH100, PTH103, PTH104, PTH112, PTH208
+# ruff: noqa: F811, T201, PTH100, PTH103, PTH112, PTH208
 # Hostile-review probes (verifier B12, export of 240078c) for ADR-0044 addendum 11:
 # `_final_name`, `_bad_text`, the probe-leftover spelling, the try around the first journal
 # writes, and a one-OSError sweep over plan + move + rollback. "_holds" tests assert a claim
@@ -25,6 +25,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -321,7 +322,7 @@ def test_b12_a_source_name_near_255_is_refused_with_its_real_reason(env: Env, le
 def test_b12_holds_leftover_in_another_case_is_restored_in_its_own_case(env: Env) -> None:
     _make_tree(env.c / "Data")
     before = _manifest(env.c / "Data")
-    os.rename(_x(env.c / "Data"), _x(env.c / ("Data" + relocate.PROBE_SUFFIX)))
+    _rename_settled(_x(env.c / "Data"), _x(env.c / ("Data" + relocate.PROBE_SUFFIX)))
     plan = _plan(env.c / "data", env.target, env)
     print("B12-LEFT-CASE", plan.source, _names(env.c), plan.reasons)
     assert _names(env.c) == ["Data"] and _manifest(env.c / "Data") == before

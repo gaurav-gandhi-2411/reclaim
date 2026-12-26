@@ -27,7 +27,7 @@ SCRATCH = "C:\\Users\\g\\AppData\\Local\\Temp\\claude\\proj\\sess"
 SECRET = "C:\\Users\\g\\work\\secretproj"  # noqa: S105 -- an excluded project path, not a password
 GIB = growth.GIB
 HOUR = 3600.0
-EXPECTED_ANOMALY = "C: grew 20.0 GiB in 3 days — 18.0 GiB from proj\\sess"
+EXPECTED_ANOMALY = "C: grew 20.0 GiB in 3 days, mostly sess (agent scratch for proj)"
 
 
 def write_store(path: Path, now: float, *, step_age_h: float = 40.0) -> None:
@@ -76,7 +76,7 @@ def test_recent_growth_line_names_top_contributors_but_never_an_excluded_project
     store = tmp_path / "g.sqlite3"
     write_store(store, NOW)
     line = recent_growth_line(cfg(), store, NOW, VOL)
-    assert line == "Last 3 days: +18.0 GiB from proj\\sess"
+    assert line == EXPECTED_ANOMALY
 
 
 def test_recent_growth_line_is_omitted_without_fresh_enough_data(tmp_path: Path) -> None:
@@ -289,7 +289,7 @@ def test_check_disk_space_adds_the_line_and_the_scheduled_snapshot_sends_the_gro
     # The 80 % check carries the stored growth line but never sends the growth toast itself.
     assert main(check_argv) == 0
     out = capsys.readouterr().out
-    assert eighty[0].growth_line == "Last 3 days: +18.0 GiB from proj\\sess"
+    assert eighty[0].growth_line == EXPECTED_ANOMALY
     assert growth_texts == [] and "growth_toast" not in out
     # The snapshot task sends it, with its own debounce.
     assert main(scheduled_argv) == 0

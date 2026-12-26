@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -54,8 +55,10 @@ class KeptVaultCopy:
     delete one); anything else = the vault copy may be the ONLY copy of some or all of the
     bytes, so it must never be deleted blindly: "missing" (the original is gone), "differs"
     (the original is there but lost files or differs), "unknown" (the original could not be
-    read). "not_compared" = the listing was made without comparing (the dashboard path: no
-    content is read; treat it like "unknown"); only `reclaim recover` compares."""
+    read). "not_compared" = the listing was made without comparing (the dashboard path and a
+    plain `reclaim recover`: no content is read; treat it like "unknown"); `reclaim recover`
+    compares only on `--compare`/`--compare-all`, and a plain run stats the original and reports
+    "missing" when it is gone. There is no cache (ADR-0047 point 15)."""
 
     batch_id: str
     original_path: Path
@@ -83,15 +86,32 @@ class ReconciliationReport:
     kept_copies: tuple[KeptVaultCopy, ...] = ()
 
 
-def kept_vault_copies(manifest_path: Path, *, compare: bool = True) -> tuple[KeptVaultCopy, ...]:
+def path_key(path: Path) -> str:
+    """Case- and separator-normalised absolute form, for matching a user-given vault path."""
+    return os.path.normcase(os.path.abspath(path))  # noqa: PTH100 -- string key, not a Path
+
+
+def kept_vault_copies(
+    manifest_path: Path,
+    *,
+    compare: bool = True,
+    only: Collection[Path] | None = None,
+    progress: Callable[[str], None] | None = None,
+    stat_missing: bool = False,
+) -> tuple[KeptVaultCopy, ...]:
     """Every `apply` `needs_review` line that records a `failure_reason` (so not the ones
     `reclaim recover` itself writes) whose vault copy is still definitely on disk.
 
-    `compare=True` (the default, the explicit `reclaim recover` path) hashes both sides every
-    time. `compare=False` (the dashboard path) reads no content at all and reports
+    `compare=True` (the library default) hashes both sides every time. `compare=False` (the
+    dashboard and the `reclaim recover` default) reads no content at all and reports
     `original_state="not_compared"`: file metadata cannot prove an original that some process
-    holds open unchanged, so there is no cached shortcut (ADR-0047 point 15)."""
-    kept: list[KeptVaultCopy] = []
+    holds open unchanged, so there is no cached shortcut (ADR-0047 point 15).
+
+    `only` (with `compare=True`) restricts the comparison to the kept copies whose vault path is
+    listed; every other copy is reported "not_compared". `progress` gets one line before and one
+    after each comparison, so a long one is not silent. `stat_missing` (the `recover` listing)
+    reports "missing" for a copy not compared whose original is gone, from one existence stat."""
+    rows: list[tuple[QuarantineManifestEntry, Path, str]] = []
     for entry in read_manifest_entries(manifest_path):
         extra = entry.model_extra or {}
         reason = extra.get("failure_reason")
@@ -102,17 +122,30 @@ def kept_vault_copies(manifest_path: Path, *, compare: bool = True) -> tuple[Kep
             and entry.vault_path is not None
             and definitely_exists(long_path(entry.vault_path))
         ):
-            kept.append(
-                KeptVaultCopy(
-                    entry.batch_id,
-                    entry.original_path,
-                    entry.vault_path,
-                    str(reason),
-                    _kept_original_state(entry.original_path, entry.vault_path)
-                    if compare
-                    else "not_compared",
-                )
-            )
+            rows.append((entry, entry.vault_path, str(reason)))
+
+    wanted = None if only is None else {path_key(p) for p in only}
+    to_compare = [compare and (wanted is None or path_key(vault) in wanted) for _, vault, _ in rows]
+    total = sum(to_compare)
+    done = 0
+    kept: list[KeptVaultCopy] = []
+    for (entry, vault, reason), do_compare in zip(rows, to_compare, strict=True):
+        state: KeptOriginalState = "not_compared"
+        if (
+            not do_compare
+            and stat_missing
+            and entry_state(to_extended(entry.original_path)) == "absent"
+        ):
+            state = "missing"  # one stat, no content read: the vault copy may be the only copy
+        if do_compare:
+            done += 1
+            if progress is not None:
+                progress(f"comparing kept copy {done}/{total}: {vault} ...")
+            started = time.monotonic()
+            state = _kept_original_state(entry.original_path, vault)
+            if progress is not None:
+                progress(f"  -> {state} ({time.monotonic() - started:.1f}s)")
+        kept.append(KeptVaultCopy(entry.batch_id, entry.original_path, vault, reason, state))
     return tuple(kept)
 
 
@@ -254,6 +287,9 @@ def compute_reconciliation(
     vault_dir: Path | None = None,
     *,
     compare: bool = True,
+    compare_only: Collection[Path] | None = None,
+    progress: Callable[[str], None] | None = None,
+    stat_missing: bool = False,
 ) -> ReconciliationReport:
     """Read-only preview: classifies every orphaned intent against real on-disk state, but
     writes nothing. Safe to call from the dashboard on every page load — pure `os.stat` reads,
@@ -287,7 +323,13 @@ def compute_reconciliation(
         scanned_intents=scanned,
         already_resolved=already_resolved,
         reconciled=tuple(reconciled),
-        kept_copies=kept_vault_copies(resolved_manifest_path, compare=compare),
+        kept_copies=kept_vault_copies(
+            resolved_manifest_path,
+            compare=compare,
+            only=compare_only,
+            progress=progress,
+            stat_missing=stat_missing,
+        ),
     )
 
 
@@ -296,6 +338,10 @@ def reconcile_manifest(
     vault_dir: Path | None = None,
     *,
     now: float | None = None,
+    compare: bool = True,
+    compare_only: Collection[Path] | None = None,
+    progress: Callable[[str], None] | None = None,
+    stat_missing: bool = False,
 ) -> ReconciliationReport:
     """Same classification as `compute_reconciliation`, but appends a resolving manifest entry
     (fsynced, one per orphaned intent) for every item it reconciles — `phase="done"` for a
@@ -307,7 +353,14 @@ def reconcile_manifest(
     for a human rather than being re-classified automatically on every run."""
     resolved_manifest_path = manifest_path if manifest_path is not None else DEFAULT_MANIFEST_PATH
     now_ts = now if now is not None else time.time()
-    preview = compute_reconciliation(resolved_manifest_path, vault_dir)
+    preview = compute_reconciliation(
+        resolved_manifest_path,
+        vault_dir,
+        compare=compare,
+        compare_only=compare_only,
+        progress=progress,
+        stat_missing=stat_missing,
+    )
 
     for item in preview.reconciled:
         logger.info(

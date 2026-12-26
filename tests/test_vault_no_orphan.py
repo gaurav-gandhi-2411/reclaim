@@ -364,6 +364,7 @@ def _run_recover(tmp_path: Path, *extra: str) -> int:
             str(tmp_path / "manifest.jsonl"),
             "--vault-dir",
             str(tmp_path / "vault"),
+            "--compare-all",  # plain `recover` no longer reads content; these assert the compare
             *extra,
         ]
     )

@@ -51,6 +51,24 @@ def _x(path: Path | str) -> str:
     return long_path(Path(path))
 
 
+def _rename_settled(src: str, dst: str, timeout_s: float = 30.0) -> None:
+    """A test's own rename (an unplugged drive, a folder moved aside). The files here were written
+    a moment ago, and on a loaded machine another program (the virus scanner) can hold one of
+    them, which Windows reports as winerror 5 or 32 on the folder (ADR-0048). Wait that out;
+    raise anything else, and a hold that outlasts the timeout. Not `relocate._rename`: the tests
+    patch that one, and it is the code under test."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            os.rename(src, dst)  # noqa: PTH104 -- extended-length strings
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+        else:
+            return
+
+
 def _write(path: Path, data: bytes) -> None:
     os.makedirs(_x(path.parent), exist_ok=True)
     with open(_x(path), "wb") as fh:

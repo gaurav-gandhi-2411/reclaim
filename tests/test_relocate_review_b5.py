@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, PTH104, PTH116, PTH123, PTH208
+# ruff: noqa: F811, PTH116, PTH123, PTH208
 # Hostile-review probes for reclaim.relocate (verifier B5, head dfa7eb2). Each test asserts a
 # safety claim; a failure on the current code demonstrates the finding.
 import os
@@ -15,6 +15,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -56,7 +57,7 @@ def test_a_case_rename_through_the_junction_never_overwrites_an_edit_in_the_old_
     env.move()
     edit = b"edited in the old copy after the move -- only copy of this text"
     _write(_moved(env) / "sub" / "b.txt", edit)
-    os.rename(_x(env.source / "sub" / "b.txt"), _x(env.source / "sub" / "B.txt"))
+    _rename_settled(_x(env.source / "sub" / "b.txt"), _x(env.source / "sub" / "B.txt"))
     out = rollback(env.journal_path())
     assert out.journal.stage == Stage.ROLLED_BACK
     assert edit in _survivors(env), (
@@ -119,7 +120,7 @@ def _race_policy(e: Env, aside: Path) -> dict[str, bool]:
     def excl(path: Path) -> str | None:
         if state["armed"] and not state["done"] and relocate._key(path) == relocate._key(e.source):
             state["done"] = True
-            os.rename(_x(e.source), _x(aside))
+            _rename_settled(_x(e.source), _x(aside))
             _write(e.source / "fresh.txt", b"the program's new folder")
         return real(path)
 
@@ -439,7 +440,7 @@ def test_following_the_freeze_race_instruction_closes_the_move(
             steps.append(str(exc))
             if "Move that folder's contents elsewhere" in str(exc):
                 keep = env.c / "program-data-moved-out"
-                os.rename(_x(env.source), _x(keep))  # contents elsewhere, folder removed
+                _rename_settled(_x(env.source), _x(keep))  # contents elsewhere, folder removed
             continue
         if out.journal.stage == Stage.ROLLED_BACK:
             break

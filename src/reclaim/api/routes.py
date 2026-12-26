@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from reclaim.api import ai_orchestration, growth_api, service, task_health_api
+from reclaim.api import ai_orchestration, digest_api, growth_api, service, task_health_api
 from reclaim.api.schemas import (
     AIAnalysisStatusOut,
     AISuggestionsResponse,
@@ -21,6 +21,7 @@ from reclaim.api.schemas import (
     CandidatesWarmStatusOut,
     CategoryExplanationResponse,
     DiagnosticsResponse,
+    DigestResponse,
     DuplicateClusterReviewResponse,
     FirstRunStatusResponse,
     FixedDrivesResponse,
@@ -856,6 +857,12 @@ def growth_changes(
     write. An invalid `window`/`volume` is FastAPI's standard 422. No store (or too little
     history for the window) is a 200 with empty rows and status "insufficient data"."""
     return growth_api.build_growth_response(get_state(request), window, volume)
+
+
+@router.get("/digest", response_model=DigestResponse)
+def weekly_digest(request: Request) -> DigestResponse:
+    """The last 7 days: what the cleans removed and left alone, and what grew. Read-only."""
+    return digest_api.build_digest(get_state(request))
 
 
 # --- Update check (opt-in; see PRIVACY.md's "Updates" section) ---------------------------------

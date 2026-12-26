@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# ruff: noqa: F811, T201, PTH104, PTH106, PTH110, PTH118, PTH208, TRY300
+# ruff: noqa: F811, T201, PTH106, PTH110, PTH118, PTH208, TRY300
 # Hostile-review probes (verifier B11, export of 6139589) for ADR-0044 addendum 10's fixes:
 # `_as_spelled_on_disk` on both paths, the network-path refusal, `_put_junction_back` and the
 # rerun branches. "_holds" tests assert a safety claim expected to hold; the others assert the
@@ -23,6 +23,7 @@ from test_relocate import (  # type: ignore[import-not-found]
     _is_link,
     _make_tree,
     _manifest,
+    _rename_settled,
     _write,
     _x,
     env,  # noqa: F401 -- the fixture
@@ -297,7 +298,7 @@ def test_b11_a_probe_leftover_is_put_back_under_its_own_name(env: Env) -> None:
     says no longer happens."""
     _make_tree(env.source)
     before = _manifest(env.source)
-    os.rename(_x(env.source), _x(Path(str(env.source) + relocate.PROBE_SUFFIX)))
+    _rename_settled(_x(env.source), _x(Path(str(env.source) + relocate.PROBE_SUFFIX)))
     plan = _plan(str(env.source).upper(), env.target, env)
     print("B11-PROBECASE", plan.ok, plan.source, _names(env.c))
     assert _manifest(env.c / "data") == before  # no byte lost either way
