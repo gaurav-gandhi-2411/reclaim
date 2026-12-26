@@ -532,6 +532,7 @@ async function readCandidateCache(stateEl, path) {
 
 async function loadOverview() {
   loadGrowthPanel(); // reads the growth store, not the scan: independent of everything below
+  loadDigestPanel(); // same: the clean audit log and the growth store only
   const stateEl = document.getElementById("overview-state");
   const contentEl = document.getElementById("overview-content");
   contentEl.hidden = true;
@@ -653,20 +654,98 @@ function renderGrowthRows(rows) {
         "The latest size of this folder was cut off by the snapshot's time budget, so its growth may be understated.";
       li.appendChild(partial);
     }
-    const filter = reviewFilterFromLink(row.review_link);
-    if (filter) {
-      const link = document.createElement("a");
-      link.className = "rc-growth-link";
-      link.href = `#review-${filter.category}`;
-      link.textContent = "Review in Review Queue";
-      link.setAttribute("aria-label", `Review ${row.label} in the Review Queue`);
-      link.addEventListener("click", (event) => {
-        event.preventDefault();
-        openReviewFiltered(filter);
-      });
-      li.appendChild(link);
-    }
+    const link = reviewLinkElement(row);
+    if (link) li.appendChild(link);
     list.appendChild(li);
+  }
+}
+
+// A link that opens the Review tab filtered to the row's category, or null when it has none.
+function reviewLinkElement(row) {
+  const filter = reviewFilterFromLink(row.review_link);
+  if (!filter) return null;
+  const link = document.createElement("a");
+  link.className = "rc-growth-link";
+  link.href = `#review-${filter.category}`;
+  link.textContent = "Review in Review Queue";
+  link.setAttribute("aria-label", `Review ${row.label} in the Review Queue`);
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    openReviewFiltered(filter);
+  });
+  return link;
+}
+
+// --- "Your week" panel (weekly digest, ADR-0053): GET /api/digest, read-only ----------------------
+
+function digestRow(label, value) {
+  const li = document.createElement("li");
+  li.className = "rc-growth-row";
+  const name = document.createElement("span");
+  name.className = "rc-growth-label";
+  name.textContent = label;
+  const figure = document.createElement("span");
+  figure.textContent = value;
+  li.append(name, figure);
+  return li;
+}
+
+function digestSummaryText(d) {
+  if (d.runs === 0) return "No clean ran in the last 7 days.";
+  const parts = [
+    `Freed ${formatFromBytes(d.bytes_removed)} in ${d.runs} ${d.runs === 1 ? "clean" : "cleans"} over the last 7 days.`,
+  ];
+  const left = [];
+  if (d.files_in_use > 0) left.push(`${d.files_in_use} in use`);
+  if (d.excluded_entries > 0) left.push(`${d.excluded_entries} excluded by you`);
+  if (left.length > 0) parts.push(`Left alone: ${left.join(", ")}.`);
+  if (d.entries_failed > 0) parts.push(`${d.entries_failed} could not be removed.`);
+  return parts.join(" ");
+}
+
+async function loadDigestPanel() {
+  const stateEl = document.getElementById("digest-state");
+  const contentEl = document.getElementById("digest-content");
+  if (!stateEl || !contentEl) return; // a page without the panel (e.g. a trimmed test DOM)
+  contentEl.hidden = true;
+  renderState(stateEl, "loading", { title: "Loading your week…" });
+  try {
+    const d = await api("/api/digest");
+    if (d.runs === 0 && !d.growth && d.review.length === 0) {
+      renderState(stateEl, "empty", {
+        title: "Nothing to report yet",
+        message: "This fills in after the first weekly clean and a few days of size snapshots.",
+      });
+      return;
+    }
+    stateEl.innerHTML = "";
+    contentEl.hidden = false;
+    document.getElementById("digest-summary").textContent = digestSummaryText(d);
+    document
+      .getElementById("digest-cleaned")
+      .replaceChildren(...d.cleaned.map((c) => digestRow(c.label, formatFromBytes(c.bytes_removed))));
+    document
+      .getElementById("digest-skipped")
+      .replaceChildren(...d.skipped.map((s) => digestRow(s.label, `Skipped: ${s.reason}`)));
+    document.getElementById("digest-growth").textContent =
+      d.growth ??
+      "Growth this week: too few snapshots yet, or no folder grew by 1 GB or more.";
+    document.getElementById("digest-review").replaceChildren(
+      ...d.review.map((r) => {
+        const li = digestRow(r.label, signedBytes(r.growth_bytes));
+        const link = reviewLinkElement(r);
+        if (link) li.appendChild(link);
+        return li;
+      })
+    );
+    document.getElementById("digest-forecast").textContent = d.forecast;
+  } catch (err) {
+    renderState(stateEl, "error", {
+      title: "Could not load your week",
+      message: err.message,
+      actionLabel: "Retry",
+      onAction: loadDigestPanel,
+    });
   }
 }
 
@@ -2253,6 +2332,7 @@ export {
   loadOverview,
   loadGrowthPanel,
   initGrowthPanel,
+  loadDigestPanel,
   simpleGrowthLineText,
   reviewFilterFromLink,
   loadQuickClean,

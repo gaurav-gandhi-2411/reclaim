@@ -59,3 +59,4 @@ it. These numbers are used by more than one ADR: 0032.
 | 0050 | [Alerts name the cause of the growth, by one stated rule](0050-cause-named-alerts.md) |
 | 0051 | [Open-core boundary and offline licensing](0051-open-core-boundary-and-offline-licensing.md) |
 | 0052 | [Always-on tray app (logic and a runnable tray, placeholder icons)](0052-tray-app.md) |
+| 0053 | [Weekly digest, computed from the clean audit log](0053-weekly-digest.md) |

@@ -7,7 +7,7 @@ from __future__ import annotations
 # `reclaim.tray_sources`; drawing is `reclaim.tray_win32`.
 #
 # The product name is NOT in this module: every string takes it as a parameter so the rename
-# touches one constant (`reclaim.tray.PRODUCT_NAME`).
+# touches one constant (`reclaim.branding.PRODUCT_NAME`).
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal

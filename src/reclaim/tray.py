@@ -21,6 +21,7 @@ from typing import Protocol
 
 from reclaim import tray_sources
 from reclaim.app_paths import compiled_exe_dir, data_root
+from reclaim.branding import PRODUCT_NAME
 from reclaim.tray_state import (
     ITEM_CLEAN,
     ITEM_DASHBOARD,
@@ -31,11 +32,6 @@ from reclaim.tray_state import (
     TrayView,
     build_view,
 )
-
-# TODO(rename): the product name is being changed. Replace this constant with
-# `branding.PRODUCT_NAME` once PR #289 (which adds reclaim/branding.py) is on main. It is the ONLY
-# place the tray module names the product; the Win32 window class and mutex names are neutral.
-PRODUCT_NAME = "Reclaim"
 
 # `reclaim serve/dashboard` default (cli._DEFAULT_HOST / _DEFAULT_PORT). The tray does not parse
 # a custom --port: a dashboard started on another port is not found and a second one is started.

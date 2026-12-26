@@ -461,8 +461,8 @@ def autoclean_toast_body(
 def autoclean_toast_title(freed_bytes: int, entries_failed: int = 0) -> str:
     """ "Reclaim cleaned your disk" is false when nothing was freed and items failed: say so."""
     if freed_bytes <= 0 and entries_failed > 0:
-        return "Reclaim could not clean some items"
-    return "Reclaim cleaned your disk"
+        return f"{PRODUCT_NAME} could not clean some items"
+    return f"{PRODUCT_NAME} cleaned your disk"
 
 
 def send_autoclean_toast(
@@ -470,6 +470,7 @@ def send_autoclean_toast(
     percent_used: float | None,
     skipped_in_use: int,
     entries_failed: int = 0,
+    growth_line: str | None = None,
 ) -> bool:
     """Fires the "weekly auto-clean finished" toast (ADR-0034). Same reliability posture as
     `send_disk_space_toast`: NEVER raises, `windows_toasts` imported lazily, `True` only means
@@ -477,7 +478,8 @@ def send_autoclean_toast(
 
     Whether to call this at all is the caller's decision (`reclaim auto-clean --notify` only does
     so when something was freed, skipped as in-use or failed -- a weekly "Freed 0 B" toast is
-    noise). `skipped_in_use` is accepted so the signature matches that policy and is logged."""
+    noise). `skipped_in_use` is accepted so the signature matches that policy and is logged.
+    `growth_line` (scheduled runs, ADR-0053) is the week's growth sentence, the third line."""
     try:
         logger.info(
             "notifications.autoclean_toast",
@@ -489,14 +491,14 @@ def send_autoclean_toast(
 
         _refuse_real_toast_under_pytest()
         ensure_toast_aumid()
-        toaster = InteractableWindowsToaster("Reclaim", TOAST_AUMID)
-        toast = Toast(
-            [
-                autoclean_toast_title(freed_bytes, entries_failed),
-                autoclean_toast_body(freed_bytes, percent_used, entries_failed),
-            ]
-        )
-        return _show_toast_checked(toaster, toast)
+        toaster = InteractableWindowsToaster(PRODUCT_NAME, TOAST_AUMID)
+        lines: list[str | None] = [
+            autoclean_toast_title(freed_bytes, entries_failed),
+            autoclean_toast_body(freed_bytes, percent_used, entries_failed),
+        ]
+        if growth_line:
+            lines.append(growth_line)
+        return _show_toast_checked(toaster, Toast(lines))
     except Exception:
         logger.info("notifications.autoclean_toast_failed", exc_info=True)
         return False

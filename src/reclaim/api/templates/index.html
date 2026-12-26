@@ -140,6 +140,23 @@
         <div id="category-grid" class="rc-card-grid"></div>
       </div>
 
+      <!-- Weekly digest (ADR-0053): read-only view of GET /api/digest. Loading, empty and error states
+           are rendered into #digest-state by loadDigestPanel in app.js. -->
+      <section id="digest-panel" class="rc-growth" aria-labelledby="digest-heading">
+        <div class="rc-growth-head">
+          <h2 id="digest-heading">Your week</h2>
+        </div>
+        <div id="digest-state"></div>
+        <div id="digest-content" hidden>
+          <p id="digest-summary"></p>
+          <ul id="digest-cleaned" class="rc-growth-rows" aria-label="What was cleaned"></ul>
+          <ul id="digest-skipped" class="rc-growth-rows" aria-label="What was left alone"></ul>
+          <p id="digest-growth"></p>
+          <ul id="digest-review" class="rc-growth-rows" aria-label="Worth a look"></ul>
+          <p id="digest-forecast" class="rc-growth-note"></p>
+        </div>
+      </section>
+
       <!-- "What changed": read-only view of GET /api/growth (ADR-0046). Independent of the scan
            above: it reads the growth store, so it shows even before the first scan. -->
       <section id="growth-panel" class="rc-growth" aria-labelledby="growth-heading">

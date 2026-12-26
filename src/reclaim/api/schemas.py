@@ -992,6 +992,48 @@ class GrowthResponse(BaseModel):
     anomalies: list[GrowthAnomalyOut]
 
 
+class DigestCleanedOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    bytes_removed: int
+
+
+class DigestSkippedOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    reason: str
+
+
+class DigestReviewOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    growth_bytes: int
+    review_link: str
+
+
+class DigestResponse(BaseModel):
+    """`GET /api/digest`: the last 7 days (ADR-0053). `excluded_entries` is a count only: excluded
+    paths are never named here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: str
+    runs: int
+    last_run_at: str | None
+    bytes_removed: int
+    files_in_use: int
+    entries_failed: int
+    excluded_entries: int
+    cleaned: list[DigestCleanedOut]
+    skipped: list[DigestSkippedOut]
+    growth: str | None  # None: too few snapshots, or no folder grew by 1 GiB or more
+    forecast: str
+    review: list[DigestReviewOut]
+
+
 # --- R2: Anthropic API key settings + per-category LLM explanations ----------------------------
 #
 # PRIVACY (non-negotiable, matching DiagnosticsResponse's own posture above): no response shape

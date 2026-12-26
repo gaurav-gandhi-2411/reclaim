@@ -24,7 +24,7 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 
-# TODO: use branding.PRODUCT_NAME once that constant is on main (introduced by the rename work).
+# Signed into every key, so it is neutral on purpose: a rename must not invalidate issued keys.
 PRODUCT_ID = "disk-cleaner"
 
 # Flip to False only when paid editions ship (after the beta gates pass, roadmap D6). While True,

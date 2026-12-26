@@ -96,7 +96,7 @@ def _same(a: str, b: str) -> bool:
     return growth.norm(a) == growth.norm(b)
 
 
-def _names_excluded(root: growth.Root, patterns: list[str]) -> bool:
+def names_excluded(root: growth.Root, patterns: list[str]) -> bool:
     """True when a key's display text (label, project, session) itself matches an exclusion
     pattern, as written or as a Claude project slug (`_` and `/` become `-`: an excluded
     `secret_proj` or `*/work/proj/*` appears as `secret-proj` / `C--work-proj`). The path was
@@ -190,7 +190,7 @@ def _load_visible_series(
     patterns = exclusion_patterns(config)
     for path, ks in growth.hide_excluded(series, patterns).items():
         if ks.root.kind == "excluded" or (
-            ks.root.kind not in ("volume", "volume_total") and _names_excluded(ks.root, patterns)
+            ks.root.kind not in ("volume", "volume_total") and names_excluded(ks.root, patterns)
         ):
             continue
         if ks.root.kind in ("volume", "volume_total"):
@@ -211,9 +211,17 @@ def _anomaly_config(config: Config) -> growth.AnomalyConfig:
     )
 
 
-def recent_growth_line(config: Config, store_path: Path, now: float, volume: str) -> str | None:
+def recent_growth_line(
+    config: Config,
+    store_path: Path,
+    now: float,
+    volume: str,
+    *,
+    window_h: int = RECENT_WINDOW_H,
+) -> str | None:
     """`C: grew 18.0 GiB in 3 days, mostly <folder> (agent scratch for <project>)` for the 80%
-    toast (the cause rule is `cause_text.classify`, ADR-0050), or None when the store has no
+    toast and, over 7 days, the weekly digest
+    (the cause rule is `cause_text.classify`, ADR-0050), or None when the store has no
     fresh enough window (the alert freshness limits, not the view's) or no folder grew >= 1 GiB
     (a net-zero volume with a growing folder still gets its line, as on main).
     Never raises."""
@@ -226,7 +234,7 @@ def recent_growth_line(config: Config, store_path: Path, now: float, volume: str
         g = config.growth
         report = growth.growth_report(
             series,
-            RECENT_WINDOW_H * 3600.0,
+            window_h * 3600.0,
             now,
             g.max_start_slack_h * 3600.0,
             g.max_end_age_h * 3600.0,
@@ -239,7 +247,7 @@ def recent_growth_line(config: Config, store_path: Path, now: float, volume: str
             store_path,
             series,
             volume,
-            RECENT_WINDOW_H,
+            window_h,
             now,
             None if delta is None else delta.delta,
             need_cause=True,
