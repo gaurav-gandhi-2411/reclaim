@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import itertools
+
+# The gap-tolerant candidate. A laptop sleeps, is switched off at night and stays in a bag at the
+# weekend, so a rule that wants 7-14 days without a hole means most people never get a forecast.
+#
+# Input: the time-weighted differences between whatever snapshots exist. Every pair of snapshots in
+# the window gives a rate (bytes per calendar day) and counts by the time between the two, so a hole
+# is simply a long pair; the rate is the weighted median. Instead of continuous days it asks for a
+# minimum of OBSERVED days and of snapshots. Calendar days are the right clock: "full in N days" is
+# a date, and days switched off are part of how this machine is used.
+#
+# Like every candidate, this module must not import the generator (see gate.py).
+import statistics
+from dataclasses import dataclass
+
+from evals.forecast.forecaster import Estimate, Forecast, Unclear
+from evals.forecast.series import DAY_S, THRESHOLD_FRAC, History
+
+# Two snapshots about a day apart still say what happened that day. A longer hole counts as nothing
+# observed: Friday evening to Monday morning adds a long pair, not three observed days.
+MAX_OBSERVED_GAP_S = 24.5 * 3600.0
+MIN_OBSERVED_DAYS = 7.0  # as much evidence as the baselines want, holes allowed
+MIN_SNAPSHOTS = 20  # about 3 a day over 7 days; a PC that is on 12 h a day gets 3 to 4
+WINDOW_OBSERVED_DAYS = 14.0  # as much observed time as the 14-day reference uses...
+MAX_WINDOW_DAYS = 28.0  # ...but nothing older than this: a month-old rate is another rate
+
+
+def observed_days(t: tuple[float, ...], max_gap_s: float = MAX_OBSERVED_GAP_S) -> float:
+    """Days covered by consecutive snapshots at most `max_gap_s` apart; longer holes add nothing."""
+    return sum(b - a for a, b in itertools.pairwise(t) if b - a <= max_gap_s) / DAY_S
+
+
+def window_start(t: tuple[float, ...]) -> int:
+    """Index of the oldest snapshot used: back until WINDOW_OBSERVED_DAYS are observed, over at most
+    MAX_WINDOW_DAYS of calendar time."""
+    i, seen, oldest = len(t) - 1, 0.0, t[-1] - MAX_WINDOW_DAYS * DAY_S
+    while i > 0 and seen < WINDOW_OBSERVED_DAYS * DAY_S and t[i - 1] >= oldest:
+        gap = t[i] - t[i - 1]
+        seen += gap if gap <= MAX_OBSERVED_GAP_S else 0.0
+        i -= 1
+    return i
+
+
+def weighted_median(pairs: list[tuple[float, float]]) -> float:
+    """Median of (value, weight) pairs: the value at which half of the weight is reached."""
+    ordered = sorted(pairs)
+    half, seen = sum(w for _, w in ordered) / 2, 0.0
+    for value, weight in ordered:
+        seen += weight
+        if seen >= half:
+            return value
+    return ordered[-1][0]
+
+
+def not_ready(history: History) -> Unclear | None:
+    """Why there is too little to go on, or None. Shared with the gap-tolerant baselines."""
+    if history.is_stale():
+        return Unclear("newest sample more than 12 h before the origin")
+    t = history.t[window_start(history.t) :]
+    observed = observed_days(t)
+    if observed < MIN_OBSERVED_DAYS:
+        return Unclear(f"{observed:.1f} observed days, needs {MIN_OBSERVED_DAYS:g}")
+    if len(t) < MIN_SNAPSHOTS:
+        return Unclear(f"{len(t)} snapshots, needs {MIN_SNAPSHOTS}")
+    return None
+
+
+@dataclass(frozen=True)
+class Fit:
+    slope: float  # bytes per calendar day
+    level: float  # bytes at the newest snapshot, robust to one odd snapshot
+
+
+def fit(history: History) -> Fit:
+    i = window_start(history.t)
+    end = history.t[-1]
+    td = [(x - end) / DAY_S for x in history.t[i:]]
+    used = history.used[i:]
+    rates = [
+        ((used[b] - used[a]) / (td[b] - td[a]), td[b] - td[a])
+        for a in range(len(td))
+        for b in range(a + 1, len(td))
+        if td[b] > td[a]
+    ]
+    slope = weighted_median(rates)
+    return Fit(slope, statistics.median(u - slope * x for x, u in zip(td, used, strict=True)))
+
+
+class GapTolerantTheilSen:
+    name = "theil_sen_gaps"
+
+    def __init__(
+        self, lo_ratio: float = 1.0, hi_ratio: float = 1.0, threshold_frac: float = THRESHOLD_FRAC
+    ) -> None:
+        # the interval must contain its own point whatever the calibration said
+        self.lo_ratio, self.hi_ratio = min(lo_ratio, 1.0), max(hi_ratio, 1.0)
+        self.frac = threshold_frac
+
+    def forecast(self, history: History) -> Forecast:
+        if (why := not_ready(history)) is not None:
+            return why
+        f = fit(history)
+        if f.slope <= 0:
+            return Unclear("non-positive slope")
+        gap = history.total[-1] * self.frac - f.level
+        if gap <= 0:
+            return Estimate(0.0, 0.0, 0.0)
+        p = gap / f.slope
+        return Estimate(p, p * self.lo_ratio, p * self.hi_ratio)
+
+
+def _extrapolate(history: History, slope: float, frac: float) -> Forecast:
+    if slope <= 0:
+        return Unclear("non-positive slope")
+    return Estimate(max(history.total[-1] * frac - history.used[-1], 0.0) / slope)
+
+
+class LinearTrendGaps:
+    """Baseline (a)'s arithmetic (OLS over the last 7 calendar days) behind the relaxed rule."""
+
+    name = "baseline_linear_7d_gaps"
+
+    def __init__(self, threshold_frac: float = THRESHOLD_FRAC) -> None:
+        self.frac = threshold_frac
+
+    def forecast(self, history: History) -> Forecast:
+        if (why := not_ready(history)) is not None:
+            return why
+        cutoff = history.t[-1] - 7 * DAY_S
+        pts = [(t, u) for t, u in zip(history.t, history.used, strict=True) if t >= cutoff]
+        mt = statistics.fmean(t for t, _ in pts)
+        mu = statistics.fmean(u for _, u in pts)
+        sxx = sum((t - mt) ** 2 for t, _ in pts)
+        if sxx == 0:
+            return Unclear("no time spread in the last 7 days")
+        slope = sum((t - mt) * (u - mu) for t, u in pts) / sxx * DAY_S
+        return _extrapolate(history, slope, self.frac)
+
+
+class LastWeekDeltaGaps:
+    """Baseline (b)'s arithmetic (latest sample at least 7 days old) behind the relaxed rule."""
+
+    name = "baseline_delta_7d_gaps"
+
+    def __init__(self, threshold_frac: float = THRESHOLD_FRAC) -> None:
+        self.frac = threshold_frac
+
+    def forecast(self, history: History) -> Forecast:
+        if (why := not_ready(history)) is not None:
+            return why
+        past = history.upto(history.t[-1] - 7 * DAY_S)
+        if not past.t:
+            return Unclear("no sample 7 days ago")
+        elapsed = (history.t[-1] - past.t[-1]) / DAY_S
+        return _extrapolate(history, (history.used[-1] - past.used[-1]) / elapsed, self.frac)
