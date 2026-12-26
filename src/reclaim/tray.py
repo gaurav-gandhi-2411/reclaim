@@ -22,6 +22,7 @@ from typing import Protocol
 from reclaim import tray_sources
 from reclaim.app_paths import compiled_exe_dir, data_root
 from reclaim.branding import PRODUCT_NAME
+from reclaim.safety_env import refuse_real_side_effect_under_pytest
 from reclaim.tray_state import (
     ITEM_CLEAN,
     ITEM_DASHBOARD,
@@ -115,6 +116,15 @@ class TrayController:
             logger.warning("tray.action_failed", extra={"item": item_id}, exc_info=True)
 
 
+def _start_dashboard(argv: list[str], cwd: str | None) -> None:
+    """`dashboard` opens the browser itself once the server is up. New console, like the Start
+    Menu shortcut, so the server can be closed the usual way."""
+    refuse_real_side_effect_under_pytest("start a real dashboard process")
+    subprocess.Popen(  # noqa: S603 -- fixed argv, shell=False
+        argv, cwd=cwd, creationflags=subprocess.CREATE_NEW_CONSOLE
+    )
+
+
 class DefaultActions:
     def __init__(self, root: Path | None = None) -> None:
         self._root = root if root is not None else data_root()
@@ -142,13 +152,7 @@ class DefaultActions:
             webbrowser.open(url)
             return
         argv, cwd = self.launcher_argv()
-        # `dashboard` opens the browser itself once the server is up. New console, like the
-        # Start Menu shortcut, so the server can be closed the usual way.
-        subprocess.Popen(  # noqa: S603 -- fixed argv, shell=False
-            argv,
-            cwd=cwd,
-            creationflags=subprocess.CREATE_NEW_CONSOLE,
-        )
+        _start_dashboard(argv, cwd)
 
     def pause_auto_clean(self) -> None:
         """Switch `[autoclean] enabled` off through the existing config writer. The weekly task
