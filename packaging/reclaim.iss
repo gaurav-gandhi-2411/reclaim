@@ -112,6 +112,11 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "dashboard"; WorkingDir: "{app}";
 Root: HKCU; Subkey: "Software\Classes\reclaim-notify"; ValueType: string; ValueName: ""; ValueData: "URL:Reclaim Notification Action"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\reclaim-notify"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\reclaim-notify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" check-disk-space --apply-snooze --config ""{app}\config.toml"" --state ""{app}\data\notification_state.json"""
+; The weekly toast's "See your week" button. Same rules as above: a fixed command, nothing taken
+; from the URI (any web page may try to open it, and all it can do is open the local dashboard).
+Root: HKCU; Subkey: "Software\Classes\reclaim-digest"; ValueType: string; ValueName: ""; ValueData: "URL:Reclaim Weekly Digest"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\reclaim-digest"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\reclaim-digest\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" dashboard --open-digest --config ""{app}\config.toml"""
 ; Toast sender identity (src/reclaim/notifications.py TOAST_AUMID): without its own registered
 ; AUMID the toast library falls back to Command Prompt's, and Windows drops every toast when that
 ; sender is switched off (diagnosed 2026-10-10). The app also registers it at runtime; this makes

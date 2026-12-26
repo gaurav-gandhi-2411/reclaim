@@ -52,6 +52,11 @@ DEFAULT_STATE_PATH = data_root() / "data" / "notification_state.json"
 _SECONDS_PER_HOUR = 3600.0
 _SECONDS_PER_DAY = 86400.0
 
+# The weekly toast's button: opens the dashboard at the digest (ADR-0053). Registered by
+# packaging/reclaim.iss [Registry] with a fixed command that takes nothing from the URI.
+DIGEST_SCHEME = "reclaim-digest"
+DIGEST_LAUNCH_URI = f"{DIGEST_SCHEME}:open"
+
 # The custom URI scheme the toast's Snooze button launches (via `ToastButton(launch=...)`'s
 # OS-level protocol activation -- see this module's own docstring above for why protocol
 # activation, not an in-process on_activated callback, is the right mechanism for a short-lived
@@ -476,6 +481,21 @@ def autoclean_toast_title(freed_bytes: int, entries_failed: int = 0, stopped: bo
     return f"{PRODUCT_NAME} cleaned your disk"
 
 
+def digest_link_registered() -> bool:
+    """Whether Windows knows what to do with `DIGEST_LAUNCH_URI`. Only the installer registers
+    it, so a copy run from source, or one updated without the installer, shows no button
+    rather than one that asks which app to use."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, rf"Software\Classes\{DIGEST_SCHEME}\shell\open\command"
+        ):
+            return True
+    except OSError:
+        return False
+
+
 def send_autoclean_toast(
     freed_bytes: int,
     percent_used: float | None,
@@ -500,7 +520,7 @@ def send_autoclean_toast(
             skipped_in_use=skipped_in_use,
             entries_failed=entries_failed,
         )
-        from windows_toasts import InteractableWindowsToaster, Toast
+        from windows_toasts import InteractableWindowsToaster, Toast, ToastButton
 
         _refuse_real_toast_under_pytest()
         ensure_toast_aumid()
@@ -511,7 +531,10 @@ def send_autoclean_toast(
         ]
         if growth_line:
             lines.append(growth_line)
-        return _show_toast_checked(toaster, Toast(lines))
+        toast = Toast(lines)
+        if digest_link_registered():
+            toast.AddAction(ToastButton("See your week", launch=DIGEST_LAUNCH_URI))
+        return _show_toast_checked(toaster, toast)
     except Exception:
         logger.info("notifications.autoclean_toast_failed", exc_info=True)
         return False

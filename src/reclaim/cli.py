@@ -87,6 +87,7 @@ _DB_HELP = (
 _DEFAULT_CONFIG_PATH = default_config_path()
 _DEFAULT_HOST = "127.0.0.1"
 _DEFAULT_PORT = 8420
+_DIGEST_FRAGMENT = "/#digest"  # read by app.js
 
 # Hardcoded rather than read via `importlib.metadata.version("reclaim")`: the Nuitka standalone
 # build (packaging/build_installer.ps1) never bundles a dist-info directory, so that lookup
@@ -633,6 +634,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "server is up — the one-command way to launch Reclaim as an installed tool.",
     )
     _add_serve_like_arguments(dashboard_parser)
+    dashboard_parser.add_argument(
+        "--open-digest",
+        action="store_true",
+        help='Open the page at "Your week". This is what the weekly notification\'s button '
+        "runs, through the registered 'reclaim-digest:' link; a dashboard that is already "
+        "running is used instead of starting another one.",
+    )
 
     mcp_serve_parser = subparsers.add_parser(
         "mcp-serve",
@@ -1929,7 +1937,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_serve(args: argparse.Namespace, *, open_browser: bool = False) -> int:
+def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment: str = "") -> int:
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
@@ -1985,7 +1993,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False) -> int:
         # elapses the server is up in the near-totality of real runs (startup is sub-second);
         # if it isn't, the browser's own connection retry/error page covers the gap, same as
         # opening a bookmark half a second before your server finishes starting normally would.
-        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+        threading.Timer(1.0, webbrowser.open, args=(url + fragment,)).start()
     try:
         uvicorn.run(app, host=args.host, port=args.port)
     except OSError as exc:
@@ -2014,7 +2022,19 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False) -> int:
 
 
 def _run_dashboard(args: argparse.Namespace) -> int:
-    return _run_serve(args, open_browser=True)
+    if not getattr(args, "open_digest", False):
+        return _run_serve(args, open_browser=True)
+    from reclaim import tray
+
+    if tray.DefaultActions.dashboard_is_up(args.host, args.port):
+        try:
+            assert_not_elevated()  # or the browser would run elevated too
+        except ElevatedProcessError as exc:
+            print(f"reclaim dashboard: {exc}", file=sys.stderr)  # noqa: T201
+            return 1
+        tray._open_browser(f"http://{args.host}:{args.port}{_DIGEST_FRAGMENT}")
+        return 0
+    return _run_serve(args, open_browser=True, fragment=_DIGEST_FRAGMENT)
 
 
 def _run_mcp_serve(args: argparse.Namespace) -> int:

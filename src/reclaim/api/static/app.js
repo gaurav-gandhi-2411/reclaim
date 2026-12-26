@@ -678,6 +678,21 @@ function reviewLinkElement(row) {
 
 // --- "Your week" panel (weekly digest, ADR-0053): GET /api/digest, read-only ----------------------
 
+// The weekly notification's button opens the page at #digest. The panel only exists in the advanced
+// view, so that view is shown for this visit; the saved choice stays what it was.
+async function showDigestFromLink() {
+  if (window.location.hash !== "#digest") return;
+  document.documentElement.setAttribute("data-mode", "advanced");
+  updateDashboardModeButtonLabel();
+  activateTab("overview");
+  const heading = document.getElementById("digest-heading");
+  const show = () => heading.scrollIntoView({ block: "start" });
+  heading.focus({ preventScroll: true });
+  show();
+  await loadDigestPanel();
+  show(); // the panels above it have grown meanwhile
+}
+
 function digestRow(label, value) {
   const li = document.createElement("li");
   li.className = "rc-growth-row";
@@ -2322,6 +2337,7 @@ export {
   loadGrowthPanel,
   initGrowthPanel,
   loadDigestPanel,
+  showDigestFromLink,
   simpleGrowthLineText,
   reviewFilterFromLink,
   loadQuickClean,
@@ -4094,7 +4110,9 @@ function init() {
   initMcpApprovals();
   initUpdateCheck();
   initSettings();
-  activateTab("overview");
+  if (window.location.hash === "#digest") showDigestFromLink();
+  else activateTab("overview");
+  window.addEventListener("hashchange", showDigestFromLink);
 }
 
 document.addEventListener("DOMContentLoaded", init);
