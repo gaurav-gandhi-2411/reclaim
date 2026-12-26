@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from ai_fixtures.build_document_similarity_fixtures import build_document_similarity_fixtures
-from ai_fixtures.build_image_similarity_fixtures import build_image_similarity_fixtures
 
 from reclaim.scanner import long_path
 
@@ -204,6 +203,9 @@ def _plant_near_dup_images(root: Path) -> tuple[NearDupCluster, ...]:
     5 distractors = 25 images -- inside the spec's 15-30 total range) rather than re-implementing
     perceptual near-dup image generation here."""
     images_root = root / "near_dup_images"
+    # Imported here: it needs Pillow, and without Pillow the exclusion guard must still answer.
+    from ai_fixtures.build_image_similarity_fixtures import build_image_similarity_fixtures
+
     cases = build_image_similarity_fixtures(images_root, n_clusters=5, n_distractors=5)
     by_cluster: dict[str, list[Path]] = {}
     for case in cases:

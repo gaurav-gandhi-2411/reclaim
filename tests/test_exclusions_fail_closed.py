@@ -444,6 +444,9 @@ def test_every_operator_tool_refuses_to_run_with_an_empty_list(tmp_path: Path) -
     )
     assert n == 2
     guard.write_text(text, encoding="utf-8")
+    # As on a machine without the optional extras: the guard has to answer there as well.
+    (tmp_path / "PIL").mkdir()
+    (tmp_path / "PIL" / "__init__.py").write_text("raise ModuleNotFoundError('PIL')\n")
     path = os.pathsep.join(str(p) for p in (REPO / "src", tmp_path / "evals", tmp_path))
     running = {
         rel: subprocess.Popen(  # noqa: S603 -- this repo's own tools
