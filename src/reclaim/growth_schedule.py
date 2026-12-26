@@ -40,6 +40,7 @@ from reclaim.autoclean_schedule import (
     TaskQueryError,
     TaskRegistrationError,
     TaskStatus,
+    current_user_id,
     default_diagnostic_log_path,
     parse_query_json,
     run_powershell,
@@ -69,6 +70,11 @@ TASK_DESCRIPTION = (
 # bounded sqlite busy timeout of ~5 s, and any exception just means no growth line).
 _START_BOUNDARY = "2026-01-01T08:30:00"
 _REPEAT_INTERVAL = "PT4H"
+# A missed run is started by StartWhenAvailable about 10 minutes after the PC is back (8 to 10
+# min at three boots, Dec 2026), so a shorter session leaves no snapshot. These triggers take
+# it 2 minutes after sign-in or unlock (unlock is what follows sleep). The command itself
+# stops at once when the last snapshot is younger than `[growth] min_interval_hours`.
+_CATCH_UP_DELAY = "PT2M"
 # Measured: 120 s budgeted walk + ~27 s of index queries = ~150 s. 15 min is only the backstop
 # against a hung walk, with ~6x margin.
 _EXECUTION_TIME_LIMIT = "PT15M"
@@ -79,9 +85,17 @@ def task_name(username: str | None = None) -> str:
     return f"{TASK_NAME_PREFIX} ({username if username is not None else getpass.getuser()})"
 
 
-def build_task_xml(exe_path: str, workdir: str, task_description: str = TASK_DESCRIPTION) -> bytes:
+def build_task_xml(
+    exe_path: str,
+    workdir: str,
+    task_description: str = TASK_DESCRIPTION,
+    user_id: str | None = None,
+) -> bytes:
     """The task definition as the exact bytes `schtasks /create /xml` accepts: UTF-16LE with a
-    BOM (a UTF-8 file is rejected). Every interpolated value is XML-escaped."""
+    BOM (a UTF-8 file is rejected). Every interpolated value is XML-escaped. The sign-in and
+    unlock triggers name this account: without a UserId they mean every account, which needs
+    admin rights."""
+    user = escape(user_id if user_id is not None else current_user_id())
     xml = (
         '<?xml version="1.0" encoding="UTF-16"?>\r\n'
         '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\r\n'
@@ -97,6 +111,17 @@ def build_task_xml(exe_path: str, workdir: str, task_description: str = TASK_DES
         f"      <StartBoundary>{_START_BOUNDARY}</StartBoundary>\r\n"
         "      <Enabled>true</Enabled>\r\n"
         "    </TimeTrigger>\r\n"
+        "    <LogonTrigger>\r\n"
+        "      <Enabled>true</Enabled>\r\n"
+        f"      <UserId>{user}</UserId>\r\n"
+        f"      <Delay>{_CATCH_UP_DELAY}</Delay>\r\n"
+        "    </LogonTrigger>\r\n"
+        "    <SessionStateChangeTrigger>\r\n"
+        "      <Enabled>true</Enabled>\r\n"
+        "      <StateChange>SessionUnlock</StateChange>\r\n"
+        f"      <UserId>{user}</UserId>\r\n"
+        f"      <Delay>{_CATCH_UP_DELAY}</Delay>\r\n"
+        "    </SessionStateChangeTrigger>\r\n"
         "  </Triggers>\r\n"
         "  <Principals>\r\n"
         '    <Principal id="Author">\r\n'

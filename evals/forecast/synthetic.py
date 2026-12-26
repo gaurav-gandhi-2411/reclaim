@@ -87,32 +87,66 @@ def derive_seeds(base_seed: int, n: int = N_HELD_OUT, label: str = "held-out") -
 CALIBRATION_SEEDS = derive_seeds(0, N_CALIBRATION, "calibration")
 
 
-def generate(spec: Spec, seed: int = SEED) -> Series:
-    """One series from `spec`, a pure function of (spec, seed)."""
-    rng = random.Random(f"{seed}/{spec.name}")  # noqa: S311 -- simulation, not crypto; str seed is sha512-deterministic
+@dataclass(frozen=True)
+class Disk:
+    """What one (spec, seed) draws before any sample is taken."""
+
+    spec: Spec
+    total: float
+    t0: float
+    start: float
+    burst_days: tuple[float, ...]
+    shift_day: float
+    cleanup_phase: float
+    crop_days: float
+
+    def level(self, day: float) -> float:
+        """The noise-free fill (fraction of the disk) after `day` days of use."""
+        spec = self.spec
+        level = self.start + spec.rate_frac_day * day
+        level += spec.burst_frac * sum(day >= b for b in self.burst_days)
+        if spec.cleanup_every_days:
+            level -= spec.cleanup_frac * int((day + self.cleanup_phase) // spec.cleanup_every_days)
+        if self.shift_day and day >= self.shift_day:
+            level += spec.shift_frac
+        return level
+
+
+def _rng(spec: Spec, seed: int) -> random.Random:
+    return random.Random(f"{seed}/{spec.name}")  # noqa: S311 -- simulation, not crypto; str seed is sha512-deterministic
+
+
+def _draw(spec: Spec, seed: int, rng: random.Random) -> Disk:
     total = round(math.exp(rng.uniform(math.log(MIN_TOTAL_GB), math.log(MAX_TOTAL_GB)))) * GB
     t0 = T0_MIN + rng.uniform(0.0, 2 * 365 * DAY_S)
     start = min(max(spec.start_frac + rng.uniform(-START_JITTER, START_JITTER), 0.05), 0.85)
-    burst_days = sorted(rng.uniform(5, DAYS - 5) for _ in range(spec.n_bursts))
+    burst_days = tuple(sorted(rng.uniform(5, DAYS - 5) for _ in range(spec.n_bursts)))
     layout = random.Random(f"{seed}/{spec.name}/layout")  # noqa: S311 -- simulation, not crypto
     shift_scale = layout.uniform(*SHIFT_DAY_SCALE)
     cleanup_phase = layout.uniform(0.0, spec.cleanup_every_days)
     crop_days = layout.uniform(CROP_MIN_DAYS, CROP_MAX_DAYS)
     shift_day = spec.shift_day * shift_scale
+    return Disk(spec, total, t0, start, burst_days, shift_day, cleanup_phase, crop_days)
+
+
+def draw(spec: Spec, seed: int) -> Disk:
+    """The disk behind generate(spec, seed), without its samples (the gap scenarios use it)."""
+    return _draw(spec, seed, _rng(spec, seed))
+
+
+def generate(spec: Spec, seed: int = SEED) -> Series:
+    """One series from `spec`, a pure function of (spec, seed)."""
+    rng = _rng(spec, seed)
+    disk = _draw(spec, seed, rng)
+    total, t0 = disk.total, disk.t0
     ts: list[float] = []
     used: list[float] = []
     for i in range(DAYS * 6 + 1):
         day = i * STEP_S / DAY_S
-        level = start + spec.rate_frac_day * day
-        level += spec.burst_frac * sum(day >= b for b in burst_days)
-        if spec.cleanup_every_days:
-            level -= spec.cleanup_frac * int((day + cleanup_phase) // spec.cleanup_every_days)
-        if shift_day and day >= shift_day:
-            level += spec.shift_frac
-        level += rng.gauss(0.0, spec.noise_frac)
+        level = disk.level(day) + rng.gauss(0.0, spec.noise_frac)
         jitter = rng.uniform(-JITTER_S, JITTER_S) if i else 0.0
         dropped = i > 0 and rng.random() < P_MISSING
-        if not dropped and day >= crop_days:  # the cropped prefix is generated, then discarded
+        if not dropped and day >= disk.crop_days:  # the cropped prefix is generated, then discarded
             ts.append(t0 + i * STEP_S + jitter)
             used.append(min(max(level, 0.0), 1.0) * total)
     params: dict[str, object] = {k: v for k, v in vars(spec).items() if k != "notes"}
@@ -120,11 +154,11 @@ def generate(spec: Spec, seed: int = SEED) -> Series:
         seed=seed,
         total_gb=total / GB,
         t0=t0,
-        start_frac_drawn=round(start, 4),
-        burst_days=[round(b, 2) for b in burst_days],
-        shift_day_drawn=round(shift_day, 2),
-        cleanup_phase_days=round(cleanup_phase, 2),
-        crop_days=round(crop_days, 2),
+        start_frac_drawn=round(disk.start, 4),
+        burst_days=[round(b, 2) for b in disk.burst_days],
+        shift_day_drawn=round(disk.shift_day, 2),
+        cleanup_phase_days=round(disk.cleanup_phase, 2),
+        crop_days=round(disk.crop_days, 2),
     )
     return Series(spec.name, tuple(ts), tuple(used), (total,) * len(ts), "synthetic", params)
 
