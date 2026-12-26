@@ -365,11 +365,20 @@ def subtree_exclusion_match(
         try:
             with os.scandir(current_io) as it:
                 for entry in it:
+                    unknown_type: OSError | None = None
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError as exc:  # its name is still matched first
+                        is_dir, unknown_type = True, exc
                     for prefix in prefixes:
-                        hit = _first_hit_any_form(ordered, prefix + entry.name)
+                        text = prefix + entry.name
+                        # also as `name/`: `*/name/*` protects an empty folder `name` too
+                        hit = _first_hit_any_form(ordered, text, f"{text}/" if is_dir else None)
                         if hit is not None:
                             return hit
-                    if not entry.is_dir(follow_symlinks=False):
+                    if unknown_type is not None:
+                        raise unknown_type  # fails closed below
+                    if not is_dir:
                         continue
                     child_texts = [os.path.join(t, entry.name) for t in texts]  # noqa: PTH118
                     child_io = os.path.join(current_io, entry.name)  # noqa: PTH118

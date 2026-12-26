@@ -7,7 +7,11 @@ Why this exists: the candidates warm-up spent ~358 of 574 s in `subtree_exclusio
 
 Deliberate divergence from the oracle since 2026-10 (fail-closed walk): a directory that cannot be
 listed, or an entry whose type cannot be read, no longer counts as "nothing excluded here"; the
-walk returns an `<unreadable directory: ...>` marker instead (tests at the end of this file)."""
+walk returns an `<unreadable directory: ...>` marker instead (tests at the end of this file).
+
+Second divergence since 26 Dec 2026: the oracle's `Path(str(base) + "/")` lost the slash it had
+just added, so `*/name/*` never matched the folder `name` itself. `_ref_first_matching_pattern`
+now adds it to the text, as ADR-0039 documents."""
 
 from __future__ import annotations
 
@@ -31,8 +35,15 @@ from reclaim.safety import (
 # --- the previous implementation, verbatim --------------------------------------------------
 
 
+def _ref_text(path: Path) -> str:
+    return _strip_local_extended_length_prefix(path).as_posix()
+
+
 def _ref_pattern_matches(path: Path, pattern: str) -> bool:
-    candidate = _strip_local_extended_length_prefix(path).as_posix()
+    return _ref_text_matches(_ref_text(path), pattern)
+
+
+def _ref_text_matches(candidate: str, pattern: str) -> bool:
     if pattern.startswith("re:"):
         return re.search(pattern[3:], candidate, flags=re.IGNORECASE) is not None
     return fnmatch.fnmatch(candidate.lower(), pattern.lower())
@@ -43,7 +54,7 @@ def _ref_first_matching_pattern(path, patterns, *, is_dir=False):
     for pattern in patterns:
         if _ref_pattern_matches(base, pattern):
             return pattern
-        if is_dir and _ref_pattern_matches(Path(str(base) + "/"), pattern):
+        if is_dir and _ref_text_matches(_ref_text(base).rstrip("/") + "/", pattern):
             return pattern
     return None
 

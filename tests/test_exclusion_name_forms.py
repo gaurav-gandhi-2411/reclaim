@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from reclaim.regenerable import _aged_children
-from reclaim.safety import first_matching_pattern, slug_excluded
+from reclaim.safety import first_matching_pattern, slug_excluded, subtree_exclusion_match
 
 COMPOSED, DECOMPOSED = "caf\u00e9", "cafe\u0301"
 
@@ -82,3 +82,16 @@ def test_the_clean_never_removes_an_excluded_folder_named_by_a_content_glob(
     result = _aged_children(temp, env, "aged_temp", "temp0", "Old temp files", apply=True)
     assert not removed.exists()
     assert kept.exists() and len(result.excluded) == 1
+
+
+def test_an_empty_excluded_folder_deep_in_a_tree_protects_the_tree(tmp_path: Path) -> None:
+    (tmp_path / "old" / "a" / "proj").mkdir(parents=True)
+    (tmp_path / "old" / "b").mkdir()
+    assert subtree_exclusion_match(tmp_path / "old", ["*/proj/*"]) == "*/proj/*"
+    assert subtree_exclusion_match(tmp_path / "old" / "b", ["*/proj/*"]) is None
+
+
+def test_a_file_named_like_an_excluded_folder_is_not_a_folder(tmp_path: Path) -> None:
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "proj").write_bytes(b"x")
+    assert subtree_exclusion_match(tmp_path / "old", ["*/proj/*"]) is None

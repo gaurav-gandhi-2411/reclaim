@@ -580,6 +580,7 @@ class _TreeInfo:
     newest_mtime: float = 0.0
     guarded: bool = False
     files: int = 0
+    unexamined: tuple[str, str] | None = None  # (path, why)
 
 
 def _scan_tree(
@@ -593,7 +594,10 @@ def _scan_tree(
 
     `too_young(mtime)`: the walk ends at the first entry it accepts. One young entry already
     decides that the whole tree stays, so the rest cannot change the answer; `size`, `files` and
-    `guarded` are then incomplete, and `newest_mtime` is that entry's."""
+    `guarded` are then incomplete, and `newest_mtime` is that entry's.
+
+    `unexamined` names the first folder or entry that could not be read: nobody knows how old
+    it is or whether a repository sits in it, so the caller must leave the whole tree alone."""
     require_loaded("inspect a temp folder")
     info = _TreeInfo()
     try:
@@ -619,7 +623,10 @@ def _scan_tree(
                         info.guarded = True
                     try:
                         est = entry.stat(follow_symlinks=False)
-                    except OSError:
+                    except FileNotFoundError:  # gone since it was listed
+                        continue
+                    except OSError as exc:
+                        info.unexamined = info.unexamined or (entry.path, f"{exc}")
                         continue
                     info.newest_mtime = max(info.newest_mtime, est.st_mtime)
                     if too_young is not None and too_young(est.st_mtime):
@@ -631,8 +638,10 @@ def _scan_tree(
                     else:
                         info.size += est.st_size
                         info.files += 1
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError as exc:
+            info.unexamined = info.unexamined or (current, f"cannot_list_directory: {exc}")
     return info
 
 
@@ -1257,6 +1266,10 @@ def _aged_children(
         if info.guarded:
             guarded.append(child_path.name)
             return
+        if info.unexamined is not None:
+            if apply:
+                _record_failed(env, result, *info.unexamined, "dir")
+            return
         if not apply:
             result.bytes_removed += info.size
             result.files_removed += info.files
@@ -1419,6 +1432,10 @@ def _run_pytest_temp(
         if info.guarded:
             guarded.append(entry.name)
             continue
+        if info.unexamined is not None:
+            if apply:
+                _record_failed(env, result, *info.unexamined, "dir")
+            continue
         qualifying += 1
         if not apply:
             result.bytes_removed += info.size
@@ -1433,8 +1450,10 @@ def _run_pytest_temp(
         # ADR-0036: re-scan AFTER the (slow) handle probe, immediately before the delete -- a
         # directory touched since the plan (any file newer) is in use, even with no handle now.
         live = _scan_tree(child)
-        if live.newest_mtime != info.newest_mtime or (
-            env.now() - live.newest_mtime < env.pytest_temp_min_age_seconds
+        if (
+            live.newest_mtime != info.newest_mtime
+            or live.unexamined is not None
+            or env.now() - live.newest_mtime < env.pytest_temp_min_age_seconds
         ):
             in_use += 1
             _record_skip(result, child)

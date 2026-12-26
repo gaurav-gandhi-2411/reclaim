@@ -407,6 +407,12 @@ _CASES: dict[str, Case] = {
         reason="single-row upsert on the primary key + COMMIT -- the last captured statement is "
         "COMMIT, which has no EXPLAIN QUERY PLAN rows (same shape as upsert_records)",
     ),
+    "last_completed_scan_at": Case(
+        lambda idx: idx.last_completed_scan_at(),
+        expect_index=True,
+        reason="a lone MAX, which SQLite plans as a SEARCH; the table holds one row per "
+        "completed scan root (a handful)",
+    ),
     "completed_scan_roots": Case(
         lambda idx: idx.completed_scan_roots(),
         expect_index=True,
