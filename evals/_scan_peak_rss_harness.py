@@ -133,4 +133,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     raise SystemExit(main())

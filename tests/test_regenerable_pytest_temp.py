@@ -352,7 +352,7 @@ def test_from_os_environment_points_at_pytest_of_user_under_temp(
 ) -> None:
     monkeypatch.setenv("TEMP", str(tmp_path))
     monkeypatch.setattr(rg, "_pytest_user_name", lambda: "zed")
-    env = RegenerableEnv.from_os_environment()
+    env = RegenerableEnv.from_os_environment(("*zz-none*",))
     assert env.pytest_temp_roots == (tmp_path / "pytest-of-zed",)
     assert env.pytest_temp_mode == "off"
 
@@ -369,7 +369,7 @@ def test_config_default_is_off_and_toml_opt_in_parses(tmp_path: Path) -> None:
 
 @pytest.fixture
 def cli_world(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[World]:
-    monkeypatch.setattr(service, "regenerable_clean_env", world.env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: world.env())
     monkeypatch.setattr(rg, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     monkeypatch.setattr(cli, "DEFAULT_LOG_PATH", tmp_path / "reclaim.log")
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)

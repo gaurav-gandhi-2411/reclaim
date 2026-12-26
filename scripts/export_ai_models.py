@@ -33,6 +33,7 @@ fallback; if a future reason to want MiniLM-fp16 specifically comes up, start th
 from __future__ import annotations
 
 import hashlib
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -273,4 +274,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     main()

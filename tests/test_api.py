@@ -663,9 +663,12 @@ def test_apply_excludes_an_outside_home_root_once_its_scan_is_past_the_ttl(
 # below still apply unchanged to it.
 
 
-def test_scan_fixed_drives_endpoint_returns_a_real_drive_list(tmp_path: Path) -> None:
+def test_scan_fixed_drives_endpoint_returns_a_real_drive_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Real machine, real Win32 call (this test file already targets Windows/NTFS only) -- every
     CI runner and real dev machine has at least a fixed C:\\ drive."""
+    monkeypatch.setenv("RECLAIM_TEST_ALLOW_REAL_PROFILE", "1")  # reads drive letters only
     client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
     response = client.get("/api/scan/fixed-drives")
     assert response.status_code == 200

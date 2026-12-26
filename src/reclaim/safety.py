@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from reclaim.config import AgentArtifactsConfig, Config, exclusion_patterns
+from reclaim.exclusion_guard import require_exclusions
 from reclaim.models import FileRecord, SafetyResult, Verdict
 
 REASON_PROTECTED_SYSTEM_ROOT = "PROTECTED_SYSTEM_ROOT"
@@ -508,6 +509,9 @@ class SafetyValidator:
         self._dev_artifacts_enabled = config.categories.dev_artifacts.enabled
         # ADR-0039: `[safety] deny` + one glob per `[exclusions] project_names` entry.
         self._user_exclusions = exclusion_patterns(config)
+        # ADR-0054: every pipeline that can walk or delete is built around a validator, so a
+        # config without exclusions stops here, before anything is read.
+        require_exclusions(self._user_exclusions, "check files for safety")
         self._agent_artifacts = config.categories.agent_artifacts
 
     @property

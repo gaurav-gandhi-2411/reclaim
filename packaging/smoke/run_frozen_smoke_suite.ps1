@@ -67,6 +67,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Exclusions fail closed (ADR-0054): before anything is listed or stat-ed.
+. (Join-Path $PSScriptRoot '..\..\scripts\exclusion_guard.ps1')
+Assert-NotExcluded $InstallPath, $OutDir
 Set-StrictMode -Version Latest
 
 $ExePath = Join-Path $InstallPath 'reclaim.exe'
@@ -275,6 +278,7 @@ if ($missingPyd.Count -eq 0) {
 
 $mcpScratch = Join-Path $ScratchRoot 'mcp'
 New-Item -ItemType Directory -Force -Path $mcpScratch | Out-Null
+Set-Content -Path (Join-Path $mcpScratch 'config.toml') -Encoding ascii -Value "[exclusions]`nproject_names = ['.ssh', '.gnupg']"
 $mcpHelper = Join-Path $PSScriptRoot 'mcp_stdio_probe.py'
 try {
     $mcpArgs = @(
@@ -309,6 +313,8 @@ try {
 $toastScratch = Join-Path $ScratchRoot 'toast'
 New-Item -ItemType Directory -Force -Path $toastScratch | Out-Null
 $toastConfig = @"
+[exclusions]
+project_names = [".ssh", ".gnupg"]
 [notifications]
 enabled = true
 disk_threshold_percent = 0.0

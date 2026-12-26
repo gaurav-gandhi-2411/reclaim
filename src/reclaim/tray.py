@@ -22,6 +22,12 @@ from typing import Protocol
 from reclaim import tray_sources
 from reclaim.app_paths import compiled_exe_dir, data_root
 from reclaim.branding import PRODUCT_NAME
+from reclaim.exclusion_guard import (
+    ExclusionsNotLoadedError,
+    names_in_config,
+    refusal_text,
+    require_exclusions,
+)
 from reclaim.safety_env import refuse_real_side_effect_under_pytest
 from reclaim.tray_state import (
     ITEM_CLEAN,
@@ -169,6 +175,13 @@ def main(argv: list[str] | None = None) -> int:
     del argv
     if sys.platform != "win32":
         print("tray: Windows only", file=sys.stderr)  # noqa: T201
+        return 1
+    # ADR-0054: same rule as every command. Stdlib-only read: no config models in this process.
+    config_path = data_root() / tray_sources.CONFIG_NAME
+    try:
+        require_exclusions(names_in_config(config_path), "start the tray")
+    except ExclusionsNotLoadedError:
+        print(f"tray: {refusal_text(config_path)}", file=sys.stderr)  # noqa: T201
         return 1
     from reclaim.tray_win32 import Win32TrayUi
 

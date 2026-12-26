@@ -71,6 +71,34 @@ def is_excluded(path: str | os.PathLike[str]) -> bool:
     return False
 
 
+def _may_hide_excluded(component: str) -> bool:
+    """An 8.3 short name whose stem fits an excluded name (`INTENT~1`, `IN3F2A~1`); others, such
+    as a CI runner's `RUNNER~1`, are fine."""
+    if not _SHORT_NAME.search(component):
+        return False
+    stem = component.split("~", 1)[0].lower()
+    hashed = re.fullmatch(r"([^0-9a-f].|.[^0-9a-f]|..)[0-9a-f]{4}", stem)
+    for name in (*EXCLUDED_PREFIXES, *EXCLUDED_NAMES):
+        plain = name.lower()
+        if plain.startswith(stem) or (hashed is not None and plain.startswith(stem[:2])):
+            return True
+    return False
+
+
+def require_ready(*arguments: str) -> None:
+    """The first call of every operator tool (ADR-0054), before it parses anything: raises when the
+    exclusion list is empty, or when an argument or the current directory names an excluded
+    project. Pure string work, so a refusal happens before any filesystem call."""
+    if not any(p.strip() for p in EXCLUDED_PREFIXES) or not any(n.strip() for n in EXCLUDED_NAMES):
+        raise ExcludedPathError("refusing to start: the hard-exclusion list is empty")
+    for argument in (*arguments, os.getcwd()):  # noqa: PTH109 -- a str is all this needs
+        for part in re.split(r"[=,;]", os.fspath(argument)):
+            text = os.path.abspath(part) if part else ""  # noqa: PTH100 -- string only
+            components = text.replace("/", "\\").split("\\")
+            if is_excluded(part) or is_excluded(text) or any(map(_may_hide_excluded, components)):
+                raise ExcludedPathError(f"refusing to start: {argument!r} is a protected project")
+
+
 def has_short_name_component(path: str | os.PathLike[str]) -> bool:
     """True if any component looks like an 8.3 short name (`INTENT~1`, `PROJ~2.D`, `X.~1`).
 

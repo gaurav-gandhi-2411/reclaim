@@ -23,6 +23,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Literal
 
+from reclaim.exclusion_guard import require_loaded
 from reclaim.scanner import long_path
 
 EXTENDED_PREFIX = "\\\\?\\"
@@ -145,6 +146,7 @@ def tree_listing(path: str | os.PathLike[str]) -> TreeListing | None:
     `lstat` semantics: a reparse point (junction, symlink) is listed as itself and never entered.
     Returns None when anything could not be read (including a missing root): a listing that might
     be incomplete must never be compared as if it were whole."""
+    require_loaded("compare two folders")
     root = to_extended(path)
     try:
         root_st = os.lstat(root)

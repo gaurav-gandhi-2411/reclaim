@@ -39,13 +39,16 @@ from reclaim.relocate import (
 )
 
 
-def _other_volume_root(tmp_path: Path) -> Path:
+def _other_volume_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The root of a fixed drive other than tmp_path's, or skip. Only read (a junction inside
     tmp_path points at it), so nothing is written outside the test's own folder. Was a fixed
     folder on the review machine's D:, which failed on every other machine (CI)."""
     from reclaim.drives import list_fixed_drives
 
-    for root in list_fixed_drives():
+    monkeypatch.setenv("RECLAIM_TEST_ALLOW_REAL_PROFILE", "1")  # reads drive letters only
+    drives = list_fixed_drives()
+    monkeypatch.delenv("RECLAIM_TEST_ALLOW_REAL_PROFILE")
+    for root in drives:
         if root.drive.casefold() != tmp_path.drive.casefold():
             return root
     pytest.skip("needs a second fixed drive")
@@ -58,11 +61,13 @@ def _restore(e: Env) -> Path:
 # ------------------------------------------------------------------ space
 
 
-def test_the_rollback_space_check_measures_the_source_volume(env: Env, tmp_path: Path) -> None:
+def test_the_rollback_space_check_measures_the_source_volume(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """rollback calls free_bytes(src) while src is still the junction. _free_bytes(junction)
     -> shutil.disk_usage follows the junction, so it reports the TARGET volume's free space
     (the roomy one the data was moved to), not the source volume the copy-back fills."""
-    other_volume = _other_volume_root(tmp_path)
+    other_volume = _other_volume_root(tmp_path, monkeypatch)
     _make_tree(env.source)
     env.move()
     calls: list[tuple[str, bool]] = []

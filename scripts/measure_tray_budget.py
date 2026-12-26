@@ -112,6 +112,11 @@ def main() -> int:
     repo = Path(__file__).resolve().parents[1]
     env = {**os.environ, "PYTHONPATH": str(repo / "src")}
     with tempfile.TemporaryDirectory(prefix="tray_budget_") as scratch:
+        # The tray refuses to start without an exclusion list (ADR-0054). From source it reads the
+        # working directory; a packaged tray reads the config next to its own exe.
+        Path(scratch, "config.toml").write_text(
+            '[exclusions]\nproject_names = [".ssh", ".gnupg"]\n', encoding="utf-8"
+        )
         command = build_command(args.exe)
         started = time.monotonic()
         proc = subprocess.Popen(command, cwd=scratch, env=env)  # noqa: S603 -- own fixed argv
@@ -154,4 +159,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     sys.exit(main())

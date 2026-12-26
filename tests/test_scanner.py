@@ -1550,7 +1550,7 @@ def test_scan_tree_clears_a_previously_inaccessible_path_once_it_becomes_readabl
         scan_tree(root, index)
         assert index.inaccessible_summary().path_count == 1
 
-        monkeypatch.undo()  # os.scandir now behaves normally again -- the directory is readable
+        monkeypatch.setattr(os, "scandir", real_scandir)  # readable again
         stats = scan_tree(root, index)
 
         assert stats.skipped_unreadable_count == 0

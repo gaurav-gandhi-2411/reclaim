@@ -17,6 +17,7 @@ import structlog
 
 from reclaim.config import Config, exclusion_patterns
 from reclaim.dirlist import ListingUnsupported, list_directory
+from reclaim.exclusion_guard import require_exclusions
 from reclaim.index import ScanIndex
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
 from reclaim.safety import first_matching_pattern
@@ -247,6 +248,7 @@ class Walker:
         reparse_fn: Callable[[str], bool] | None = None,
         resolve_fn: Callable[[str], str] | None = None,
     ) -> None:
+        require_exclusions(exclusions, "measure folder sizes")
         self._list = list_fn
         self.budget = budget
         self._exclusions = tuple(exclusions)

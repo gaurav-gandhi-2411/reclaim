@@ -104,7 +104,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
             local / "Microsoft" / "Edge" / "User Data" / "Default" / "Login Data", 50, age_days=60
         ),
     ]
-    monkeypatch.setattr(service, "regenerable_clean_env", m.env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: m.env())
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     monkeypatch.setattr(cli, "DEFAULT_LOG_PATH", tmp_path / "reclaim.log")
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)
@@ -361,7 +361,7 @@ def test_toast_not_fired_when_nothing_happened(
     home = tmp_path / "empty_home"
     (home / "AppData" / "Local" / "Temp").mkdir(parents=True)
     empty = Machine(home=home, temp=home / "AppData" / "Local" / "Temp")
-    monkeypatch.setattr(service, "regenerable_clean_env", empty.env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: empty.env())
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     monkeypatch.setattr(cli, "DEFAULT_LOG_PATH", tmp_path / "reclaim.log")
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)

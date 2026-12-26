@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from reclaim.exclusion_guard import require_loaded
 from reclaim.models import FILE_ATTRIBUTE_REPARSE_POINT
 from reclaim.scanner import long_path
 
@@ -132,6 +133,7 @@ def _top_level_file_probe_targets(path: Path, *, limit: int) -> list[Path]:
     if `path` itself can't be listed (permission error, already gone) -- the real mutation
     attempt still surfaces that condition on its own; this probe simply has nothing to add.
     """
+    require_loaded("probe a folder")
     try:
         # `\\?\` form (D12): a bare scandir past MAX_PATH raises and read as an empty listing.
         entries = list(os.scandir(long_path(path)))

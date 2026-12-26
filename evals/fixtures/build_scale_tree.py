@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import sys
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -663,4 +664,8 @@ def _main() -> None:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     _main()

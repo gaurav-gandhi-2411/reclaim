@@ -818,7 +818,8 @@ def _wait_http(base: str, seconds: float, proc: subprocess.Popen[bytes] | None =
 def resolve_soak_config(out_dir: Path, operator_config: str | None) -> Path:
     """The `--config` the launched server gets. Without one, a frozen build reads the REAL
     installed config.toml (its default path is next to the exe), so the soak would depend on the
-    operator's settings. Default: an empty config.toml under out_dir (all built-in defaults);
+    operator's settings. Default: a config.toml under out_dir that holds only an exclusion list
+    (the server refuses to start without one, ADR-0054; everything else is a built-in default);
     an operator-supplied path is passed through untouched, but must be an existing file: the
     server's own loader treats a missing config as defaults, which would silently soak the wrong
     configuration. Raises FileNotFoundError (the caller turns it into exit 3)."""
@@ -828,7 +829,7 @@ def resolve_soak_config(out_dir: Path, operator_config: str | None) -> Path:
             raise FileNotFoundError(f"--config is not a file: {operator_config}")
         return chosen
     path = out_dir / "config.toml"
-    path.write_text("", encoding="utf-8")
+    path.write_text('[exclusions]\nproject_names = [".ssh", ".gnupg"]\n', encoding="utf-8")
     return path
 
 
@@ -1031,5 +1032,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     # Ensure a stray Ctrl-C during interpreter shutdown never leaves the harness half-reporting.
     sys.exit(main())

@@ -149,6 +149,10 @@ def like_cost(db: str) -> dict[str, object]:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     modes = {"sizes": sizes, "without-rowid": without_rowid, "like-cost": like_cost}
     if len(sys.argv) != 3 or sys.argv[1] not in modes:
         raise SystemExit(f"usage: measure.py {{{'|'.join(modes)}}} DB")

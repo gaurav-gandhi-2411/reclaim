@@ -91,7 +91,12 @@ def test_an_unusable_store_path_is_contained(tmp_path: Path) -> None:
     assert _run(_config(), blocker / "growth.sqlite3", _Collector()) == "failed"
 
 
-def test_real_sampler_is_refused_under_pytest(tmp_path: Path) -> None:
+def test_real_sampler_is_refused_under_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without this, a refusal that stops working would walk every real drive for two minutes
+    # (it did, in a mutation run on 26 Dec 2026).
+    monkeypatch.setattr("reclaim.drives.list_fixed_drives", lambda: pytest.fail("real drives"))
     with pytest.raises(RealProfileAccessError):
         scheduled_snapshot(_config(), tmp_path / "growth.sqlite3", now=NOW)
 

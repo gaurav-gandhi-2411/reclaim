@@ -25,6 +25,11 @@ from reclaim.config import Config, exclusion_patterns, load_config, load_effecti
 from reclaim.dedup import generate_duplicate_candidates, materiality_exclusion_stats
 from reclaim.detectors import generate_candidates
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
+from reclaim.exclusion_guard import (
+    ExclusionsNotLoadedError,
+    refusal_text,
+    require_exclusions,
+)
 from reclaim.executor import (
     DEFAULT_MANIFEST_PATH,
     BatchNotFoundError,
@@ -783,6 +788,54 @@ def _load_config_or_none(
         return None
 
 
+# The only commands that may run without an exclusion list: `mode` reads and writes its own log and
+# never looks at the user's files. Everything else, a future command included, passes the gate.
+COMMANDS_WITHOUT_EXCLUSIONS = frozenset({"mode"})
+
+
+def _exclusions_gate(args: argparse.Namespace) -> int | None:
+    """ADR-0054: the one place every command passes before it runs. Returns an exit code when the
+    command must not start because the exclusion list is missing or empty, else None.
+
+    A config.toml that cannot be parsed is left to the commands that load it themselves (they
+    refuse, in their own words and records); a command with no `--config` of its own is refused
+    here."""
+    if args.command in COMMANDS_WITHOUT_EXCLUSIONS:
+        return None
+    own_config: Path | None = getattr(args, "config", None)
+    config_path = own_config if own_config is not None else default_config_path()
+    try:
+        config = load_config(config_path if config_path.exists() else None)
+    except (ValueError, OSError) as exc:
+        if own_config is not None:
+            return None
+        print(  # noqa: T201
+            f"reclaim {args.command}: config.toml is invalid ({config_path}): {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        require_exclusions(exclusion_patterns(config), args.command)
+    except ExclusionsNotLoadedError:
+        print(f"reclaim {args.command}: {refusal_text(config_path)}", file=sys.stderr)  # noqa: T201
+    else:
+        return None
+    # The scheduled runs also leave a record, so the dashboard says the task is failing.
+    if args.command == "check-disk-space":
+        from reclaim.notifications import DEFAULT_STATE_PATH
+
+        state = args.state if args.state is not None else DEFAULT_STATE_PATH
+        task_health.record_run("disk_check", "exclusions_missing", ok=False, directory=state.parent)
+    elif args.command == "growth" and getattr(args, "scheduled", False):
+        db: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
+        task_health.record_run(
+            "growth_snapshot", "exclusions_missing", ok=False, directory=db.parent
+        )
+    elif args.command == "auto-clean":
+        _auto_clean_status_json(args, "error", "exclusions_missing")
+    return 1
+
+
 def _on_scan_progress_printer(processed: int, _estimated_total: int | None, elapsed: float) -> None:
     """Wave 1 finding #2 (2026-07-30 real-disk diagnosis): the raw `reclaim scan` CLI command
     used to call `scan_tree` with no `on_progress` at all -- a real 2.67M-file scan sat silent
@@ -867,11 +920,20 @@ def _run_index_prune(args: argparse.Namespace) -> int:
     if args.vacuum and not args.apply:
         print("reclaim index-prune: --vacuum requires --apply.", file=sys.stderr)  # noqa: T201
         return 2
+    config = _load_config_or_none("index-prune", default_config_path())
+    if config is None:
+        return 1
     roots = [Path(root).as_posix() for root in args.root] if args.root else None
     size_before = args.db.stat().st_size
     try:
         with ScanIndex(args.db) as index:
-            report = prune_dead_rows(index, apply=args.apply, root_prefixes=roots, deep=args.deep)
+            report = prune_dead_rows(
+                index,
+                apply=args.apply,
+                root_prefixes=roots,
+                deep=args.deep,
+                excluded_patterns=exclusion_patterns(config),
+            )
             if args.apply and report.dead_rows:
                 # Same reason a scan refreshes them: planner statistics describe the table as
                 # it was; a large delete changes row counts per prefix.
@@ -886,7 +948,8 @@ def _run_index_prune(args: argparse.Namespace) -> int:
         f"reclaim index-prune: {verb} {report.dead_rows} of {report.rows_examined} rows "
         f"({report.dead_bytes} bytes); {report.dirs_checked} directories checked, "
         f"{report.dirs_missing} missing; {report.unknown_rows_kept} rows kept because their "
-        f"existence could not be verified; {report.seconds:.1f}s"
+        f"existence could not be verified; {report.excluded_rows_kept} rows in excluded "
+        f"folders kept without looking; {report.seconds:.1f}s"
     )
     for prefix, count in report.dead_by_prefix.most_common(10):
         print(f"reclaim index-prune:   {count:>9} dead rows under {prefix}")  # noqa: T201
@@ -1577,9 +1640,9 @@ def _auto_clean_status_json(
     are not JSON; KeyboardInterrupt/SystemExit are deliberately not caught). Paths that never
     reach the run's own response write this minimal, schema-stable object instead: `status`
     ("skipped" | "error"; `--reconcile-task` adds "ok"), `reason` (autoclean_disabled |
-    nothing_to_do | busy | config_invalid | elevated | run_failed; `--reconcile-task` adds
-    task_registered), `applied` (always false -- nothing ran) and, for exceptions,
-    `error_type` (the exception class name only: the text may hold paths, so it stays on
+    nothing_to_do | busy | config_invalid | exclusions_missing | elevated | run_failed;
+    `--reconcile-task` adds task_registered), `applied` (always false -- nothing ran) and, for
+    exceptions, `error_type` (the exception class name only: the text may hold paths, so it stays on
     stderr). The normal-path document is the `RegenerableCleanResponse` and has no `status` key.
     Human text goes to stderr."""
     if not args.json:
@@ -2294,6 +2357,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
             # The command loads the same config next and reports the problem in its own words.
             args.db = _DEFAULT_DB_PATH
+    refused = _exclusions_gate(args)
+    if refused is not None:
+        return refused
     if args.command == "scan":
         return _run_scan(args)
     if args.command == "agent-artifacts":

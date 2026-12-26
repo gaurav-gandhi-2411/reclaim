@@ -18,6 +18,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Exclusions fail closed (ADR-0054): before anything is listed or stat-ed.
+. (Join-Path $PSScriptRoot "..\scripts\exclusion_guard.ps1")
+Assert-NotExcluded $DistDir
 $exe = Join-Path (Resolve-Path $DistDir) "reclaim.exe"
 if (-not (Test-Path $exe)) { throw "reclaim.exe not found at $exe -- build it first." }
 
@@ -60,9 +63,12 @@ enabled = true
 
 [categories.model_caches]
 enabled = true
+
+[exclusions]
+project_names = [".ssh", ".gnupg"]
 '@ | Set-Content -Path "$work\config.toml"
 
-$r = Run "scan `"$fixture`" --db `"$work\index.sqlite3`""
+$r = Run "scan `"$fixture`" --db `"$work\index.sqlite3`" --config `"$work\config.toml`""
 Check "scan of fixture tree succeeds" ($r.ExitCode -eq 0)
 
 $r = Run "apply `"$fixture`" --db `"$work\index.sqlite3`" --config `"$work\config.toml`" --apply --tier both --vault-dir `"$work\quarantine`" --manifest `"$work\quarantine\manifest.jsonl`""

@@ -16,7 +16,10 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="drive enumeration is Wi
 # mocking ctypes for the happy path (which would prove nothing about the real Win32 call).
 
 
-def test_list_fixed_drives_finds_at_least_one_real_fixed_drive() -> None:
+def test_list_fixed_drives_finds_at_least_one_real_fixed_drive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RECLAIM_TEST_ALLOW_REAL_PROFILE", "1")  # reads drive letters only
     found = list_fixed_drives()
 
     assert len(found) >= 1

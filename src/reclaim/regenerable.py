@@ -34,6 +34,7 @@ import structlog
 
 from reclaim.app_paths import data_root
 from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest, ManifestSummary
+from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
     still_present,
@@ -363,7 +364,7 @@ class RegenerableEnv:
     # one `*<name>*` glob per `[exclusions] project_names`). Any top-level entry whose full path,
     # or ANY path beneath it, matches is skipped whole and reported, never deleted. Native tool
     # cache roots and browser cache dirs are fixed, but are checked too (a match there is a
-    # skipped_excluded item). Empty = no exclusions (the product default).
+    # skipped_excluded item). Empty is refused by everything that reads the disk (ADR-0054).
     excluded_patterns: tuple[str, ...] = ()
     # ADR-0034 addendum "pytest temp": the `pytest-of-<user>` directories to look in, the opt-in
     # mode (default off) and the age floor (its own constant, independent of `min_age_seconds`).
@@ -375,7 +376,10 @@ class RegenerableEnv:
     manifest: DeletionManifest | None = None
 
     @classmethod
-    def from_os_environment(cls) -> RegenerableEnv:
+    def from_os_environment(cls, excluded_patterns: Sequence[str]) -> RegenerableEnv:
+        """The real machine. The exclusions are a required argument (ADR-0054): this is what a
+        script reaches for, and leaving them out must be impossible, not merely wrong."""
+        require_exclusions(excluded_patterns, "look at this machine's caches")
         home = Path(os.environ.get("USERPROFILE") or Path.home())
         local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
         temp = Path(os.environ.get("TEMP") or local / "Temp")
@@ -394,6 +398,7 @@ class RegenerableEnv:
             ),
             disk_anchor=Path(os.environ.get("SYSTEMDRIVE", "C:") + "\\"),
             pytest_temp_roots=(temp / f"{_PYTEST_ROOT_PREFIX}{_pytest_user_name()}",),
+            excluded_patterns=tuple(excluded_patterns),
         )
 
 
@@ -501,6 +506,7 @@ def _is_reparse_root(path: str | os.PathLike[str]) -> bool:
 def dir_size_bytes(root: Path) -> int:
     """Logical size of every regular file under `root`, never following reparse points. Uses the
     scandir DirEntry stat (served from the directory listing on Windows -- no per-file syscall)."""
+    require_loaded("size a folder")
     total = 0
     stack = [to_extended(root)]  # extended: a tree deeper than MAX_PATH must be measured too
     while stack:
@@ -536,6 +542,7 @@ class _TreeInfo:
 def _scan_tree(root: str) -> _TreeInfo:
     """Recursive size/newest-mtime/guard walk of one top-level entry (BS1 dogfood rule from
     #110: an entry's age is its NEWEST content, never the directory's own mtime)."""
+    require_loaded("inspect a temp folder")
     info = _TreeInfo()
     try:
         st = os.lstat(to_extended(root))
@@ -597,6 +604,7 @@ def _delete_tree_contents(
     `enforce_age` (ADR-0036): the caller's selection rule was "newest content older than
     `env.min_age_seconds`" (aged TEMP / crash dumps), so each file is re-checked against that
     rule right before its unlink -- a file touched since the plan is skipped, not deleted."""
+    require_loaded("empty a cache")
     assert_not_real_profile_under_pytest(top, operation="delete the contents of")
     # Every I/O below goes through the `\\?\` form (ADR-0047): a plain path would miss a name with
     # a trailing dot/space and fail past MAX_PATH. Results and logs show the plain form again.
@@ -673,6 +681,7 @@ def _delete_tree_contents(
 def _dir_has_entries(directory: str) -> bool:
     """True if `directory` lists at least one entry. An unlistable directory is reported as
     having none, so a failed removal of it is never explained away."""
+    require_loaded("list a folder")
     try:
         with os.scandir(directory) as it:
             return next(it, None) is not None
@@ -897,6 +906,7 @@ def _tool_cache_root(env: RegenerableEnv, spec: NativeToolSpec) -> Path:
 def _run_native_tool(
     spec: NativeToolSpec, env: RegenerableEnv, *, apply: bool
 ) -> RegenerableItemResult:
+    require_exclusions(env.excluded_patterns, "inspect a tool's cache")
     result = RegenerableItemResult("native_command", spec.key, spec.label, "nothing_to_clean")
     exe = env.which(spec.executable)
     if exe is None:
@@ -1064,6 +1074,7 @@ def _aged_children(
     root: Path, env: RegenerableEnv, kind: ItemKind, key: str, label: str, *, apply: bool
 ) -> RegenerableItemResult:
     """Cleans the direct children of `root` whose NEWEST content is older than the age floor."""
+    require_exclusions(env.excluded_patterns, "list a temp or crash-dump folder")
     result = RegenerableItemResult(kind, key, label, "nothing_to_clean")
     if not root.is_dir():
         result.status = "skipped_not_present"
@@ -1167,6 +1178,7 @@ def _any_open_handle(top: str, env: RegenerableEnv) -> str | None:
     """None if no file under `top` has an open handle; otherwise a human reason. Fail-closed: a
     detector that raises is reported as a reason, never as 'no handle'. Reparse points are not
     followed (only their own entry is skipped)."""
+    require_loaded("probe a folder")
     stack = [to_extended(top)]  # extended: past MAX_PATH and trailing dot/space (ADR-0047)
     while stack:
         current = stack.pop()
@@ -1204,6 +1216,7 @@ def _run_pytest_temp(
     product cannot tell which project created a given directory (ownership unknown), which is why
     `env.pytest_temp_mode` must be "delete" for `apply` to do anything. A dry run never probes
     open handles (that opens each file)."""
+    require_exclusions(env.excluded_patterns, "list a pytest temp folder")
     result = RegenerableItemResult("pytest_temp", key, label, "nothing_to_clean")
     apply = apply and env.pytest_temp_mode == "delete"
     try:
@@ -1343,6 +1356,7 @@ def _is_reparse_or_missing(path: str) -> bool:
 
 
 def _browser_profile_dirs(local: Path, spec: BrowserSpec) -> list[Path]:
+    require_loaded("list browser profiles")
     profiles: list[Path] = []
     for rel in spec.profile_roots:
         root = local / Path(rel)
@@ -1360,6 +1374,7 @@ def _browser_profile_dirs(local: Path, spec: BrowserSpec) -> list[Path]:
 
 
 def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> RegenerableItemResult:
+    require_exclusions(env.excluded_patterns, "inspect a browser cache")
     result = RegenerableItemResult(
         "browser_cache", spec.key, f"{spec.label} cache", "nothing_to_clean"
     )
@@ -1525,7 +1540,7 @@ def _plan_all_items(resolved: RegenerableEnv, *, apply: bool) -> list[_PlannedIt
 
 
 def run_regenerable_clean(
-    env: RegenerableEnv | None = None,
+    env: RegenerableEnv,
     *,
     apply: bool,
     audit_log_path: Path | None = DEFAULT_AUDIT_LOG_PATH,
@@ -1551,7 +1566,8 @@ def run_regenerable_clean(
 
     `only_keys` (the scheduled logon retry) restricts the run to the allow-list items with those
     keys; it can only narrow the plan, never add to it."""
-    resolved = env if env is not None else RegenerableEnv.from_os_environment()
+    resolved = env
+    require_exclusions(resolved.excluded_patterns, "run the regenerable clean")
     if apply:
         # Refuse before ANY item runs (the per-item guards below are the backstop).
         for root in (

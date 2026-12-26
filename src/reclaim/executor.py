@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
+from reclaim.exclusion_guard import require_loaded
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
     copy_is_redundant,
@@ -588,6 +589,7 @@ def _tree_stats(long_path_root: str) -> tuple[int, int]:
     parse it as a UNC-style root and mishandles the literal `?` segment), so every PTH-rule
     finding in this section is an intentional, necessary exception, not an oversight.
     """
+    require_loaded("measure a folder")
     count = 0
     total = 0
     for dirpath, _dirnames, filenames in os.walk(long_path_root):
@@ -773,6 +775,7 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
     shouldn't outlive that item's failure as debris, but a parent shared with other already-
     vaulted siblings in the same batch is left alone (only removed if it's actually empty).
     """
+    require_loaded("move a folder")
     assert_not_real_profile_under_pytest(src, operation="move away")
     assert_not_real_profile_under_pytest(dst, operation="move into")
     long_src = long_path(src)

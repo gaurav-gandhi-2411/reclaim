@@ -57,6 +57,10 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+# Exclusions fail closed (ADR-0054). Staged alone in C:\Users\Public it has no helper beside it, so
+# it only runs with -RepoPath pointing at a checkout that has one.
+. (Join-Path $RepoPath 'scripts\exclusion_guard.ps1')
+Assert-NotExcluded $InstallerPath, $RepoPath
 
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
 $logDir = 'C:\Users\Public\reclaim_ac3'

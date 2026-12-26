@@ -998,7 +998,10 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
                         )
 
                 entries_estimated_total = count_entries_fast(
-                    root, on_progress=on_count_progress, cancel_event=state.cancel_scan_event
+                    root,
+                    excluded_patterns=state.safety.exclusion_patterns,
+                    on_progress=on_count_progress,
+                    cancel_event=state.cancel_scan_event,
                 )
 
                 if state.cancel_scan_event.is_set():
@@ -3017,9 +3020,9 @@ class RegenerableCleanBusyError(RuntimeError):
 _regenerable_clean_lock = threading.Lock()
 
 
-def regenerable_clean_env() -> regenerable.RegenerableEnv:
-    """Seam for tests: the real machine's roots/processes. Never takes caller input."""
-    return regenerable.RegenerableEnv.from_os_environment()
+def regenerable_clean_env(excluded_patterns: Sequence[str]) -> regenerable.RegenerableEnv:
+    """Seam for tests: the real machine's roots/processes. The exclusions are its only input."""
+    return regenerable.RegenerableEnv.from_os_environment(excluded_patterns)
 
 
 def _regenerable_item_out(item: regenerable.RegenerableItemResult) -> RegenerableItemOut:
@@ -3054,7 +3057,7 @@ def _execute_regenerable_clean(
 ) -> RegenerableCleanResponse:
     """Runs the allow-list and shapes the report. The caller owns `_regenerable_clean_lock`.
     `pytest_temp` (ADR-0034 addendum) is "off" unless the caller was told the user opted in."""
-    env = regenerable_clean_env()
+    env = regenerable_clean_env(excluded_patterns)
     env.pytest_temp_mode = pytest_temp
     # ADR-0039: required (no default) so no caller can run the tier without stating its exclusions.
     env.excluded_patterns = tuple(excluded_patterns)

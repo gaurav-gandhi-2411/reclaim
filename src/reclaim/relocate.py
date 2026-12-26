@@ -40,6 +40,7 @@ from typing import Any, BinaryIO
 import structlog
 
 from reclaim.config import Config
+from reclaim.exclusion_guard import require_loaded
 from reclaim.executor import rmtree_reparse_point_safe
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
 from reclaim.safety import SafetyValidator
@@ -704,6 +705,7 @@ def _walk(root: str) -> Iterable[tuple[str, os.DirEntry[str], bool]]:
     """(relative path, entry, is_dir) for everything under `root`, never following a reparse
     point. Raises OSError for an unreadable directory: callers that copy or verify must not
     treat "could not list" as "empty"."""
+    require_loaded("read a folder")
     base = long_path(Path(root))
     stack = [("", base)]
     while stack:
@@ -724,6 +726,7 @@ def _walk(root: str) -> Iterable[tuple[str, os.DirEntry[str], bool]]:
 
 def scan_tree(root: str) -> TreeScan:
     """One read-only pass: counts, bytes, and everything that makes a tree unsafe to move."""
+    require_loaded("read a folder that would be moved")
     out = TreeScan()
     base = long_path(Path(root))
     stack = [("", base)]
@@ -968,6 +971,7 @@ def default_policy(
     """The production policy: the user's exclusions and the built-in protected roots (via
     `SafetyValidator`), the hardlink caches that must stay with their environments, Docker and
     WSL as guided moves, the profile roots as too broad, and Reclaim's own data."""
+    require_loaded("list app folders")
     validator = SafetyValidator(config)
     home = Path(environ.get("USERPROFILE", str(Path.home())))
     local = Path(environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
@@ -2302,6 +2306,7 @@ def _is_original(journal: Journal, path: str) -> bool:
 
 def _is_empty(path: str) -> bool:
     """No entries and no named streams of its own (a folder can carry data in a stream)."""
+    require_loaded("list a folder")
     with os.scandir(long_path(Path(path))) as it:
         if next(it, None) is not None:
             return False

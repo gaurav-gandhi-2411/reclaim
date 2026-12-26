@@ -73,6 +73,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+# Projects no job may read, write or clean. A copy of scripts/hard_exclusion.py's lists, because
+# this file is deployed on its own; tests/test_exclusions_fail_closed.py keeps the two equal.
+EXCLUDED_PREFIXES = ("fr-en-", "intent-router", "shipdoc-extract")
+EXCLUDED_NAMES = ("fr-en-transformer", "intent-router", "shipdoc-extract")
 JOBS_ROOT = Path(r"D:\reclaim-build\jobs")
 CLEANUP_ROOT = Path(r"D:\reclaim-build")
 # Every job that does not end `done` gets a copy of its logs and declared --evidence here, kept
@@ -463,6 +467,20 @@ def _finite(v: object) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def excluded_problems(paths: Sequence[str]) -> list[str]:
+    """Arguments and paths that name an excluded project, or an empty list to check them against.
+    Text only: decided before anything is opened (owner's hard exclusion, ADR-0054)."""
+    if not any(EXCLUDED_PREFIXES) or not any(EXCLUDED_NAMES):
+        return ["the hard-exclusion list is empty: refusing to run any job"]
+    out = []
+    for text in paths:
+        for part in re.split(r"[\\/=,;\s\"']+", text.lower()):
+            if part.startswith(EXCLUDED_PREFIXES) or any(n in part for n in EXCLUDED_NAMES):
+                out.append(f"{text!r} names a protected project")
+                break
+    return out
+
+
 def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str]:
     """Problems with a job spec; empty means it may run. Types are checked before values, so a
     hand-edited spec.json fails closed instead of crashing the runner."""
@@ -506,6 +524,7 @@ def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str
         *spec.get("expect_files", []),
         *spec.get("evidence", []),
     ]
+    errs.extend(excluded_problems(paths))
     errs.extend(
         f"argument {m!r} looks rewritten by Git Bash path conversion (a drive letter then '/');"
         " launch with MSYS_NO_PATHCONV=1 set, or from PowerShell, and write Windows paths"

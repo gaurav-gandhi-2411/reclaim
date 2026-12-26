@@ -542,7 +542,7 @@ class _Cli:
 
 @pytest.fixture
 def cli_env(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Cli:
-    monkeypatch.setattr(service, "regenerable_clean_env", lambda: _env(world))
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: _env(world))
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     monkeypatch.setattr(cli, "DEFAULT_LOG_PATH", tmp_path / "reclaim.log")
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)
@@ -606,7 +606,7 @@ def test_cli_fails_loudly_if_an_excluded_path_was_applied(
 def test_dashboard_one_click_preview_uses_config_exclusions(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service, "regenerable_clean_env", lambda: _env(world))
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: _env(world))
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     client = _client(tmp_path, _config())
     body = client.post("/api/clean/regenerable", json={"apply": False}).json()

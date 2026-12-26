@@ -163,12 +163,16 @@ warm_after_scan = true
 # Each name is a case-insensitive substring token matched against the whole path (the project
 # tree, its worktrees, venvs/envs, caches, and TEMP scratch directories whose name embeds the
 # project). Plain names only (no slashes or glob characters); use [safety] deny for globs.
-# Empty by default. Edits take effect on the next run / dashboard restart.
+# Edits take effect on the next run / dashboard restart.
+# This list must never be empty: with no names here (and no [safety] deny pattern), or with this
+# file missing, Reclaim refuses to scan, clean or measure anything, because an empty list cannot
+# be told apart from one that failed to load. It starts with the folders that hold SSH and GPG
+# keys; add your own names to it.
 # Exception: `[regenerable] pytest_temp = true` (above) is the ONE opt-in category these names
 # cannot reliably protect. A pytest-<N> folder is shared by every project you test; a name only
 # matches when a folder or file name inside it embeds the project name, and hyphen vs underscore
 # does not match ("my-proj" does not match test_my_proj0). If you turn it on, add a [safety]
 # deny path pattern.
-# Example:
-# [exclusions]
-# project_names = ["my-private-project", "client-work"]
+# Example: project_names = [".ssh", ".gnupg", "my-private-project", "client-work"]
+[exclusions]
+project_names = [".ssh", ".gnupg"]

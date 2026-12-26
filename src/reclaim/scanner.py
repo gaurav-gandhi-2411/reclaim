@@ -26,6 +26,7 @@ from reclaim.dirlist import (
     list_directory,
 )
 from reclaim.drives import is_network_drive
+from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.index import InaccessibleEntry, ScanIndex, StoredStat, file_row, is_unchanged
 from reclaim.models import (
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
@@ -157,6 +158,7 @@ def _probe_inaccessible_dir_size(path: Path) -> tuple[int | None, bool]:
     directory — each such child is walked (or itself becomes its own `SkippedPath`) by the real
     `scan_tree`/`_walk_subtree` walk, not by this probe.
     """
+    require_loaded("probe a folder")
     total = 0
     got_any = False
     try:
@@ -208,6 +210,7 @@ too, not just the real scan that follows it."""
 def count_entries_fast(
     root: Path,
     *,
+    excluded_patterns: Sequence[str] = (),
     on_progress: CountProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> int:
@@ -245,6 +248,7 @@ def count_entries_fast(
     estimate, so a partial count is never treated as authoritative the way `scan_tree`'s own
     `ScanStats.cancelled` is.
     """
+    require_exclusions(excluded_patterns, "count files")
     start_time = time.monotonic()
     count = 0
     last_heartbeat = start_time
@@ -442,8 +446,9 @@ class GitRepoCache:
 
     def __init__(self, excluded_patterns: Sequence[str] = ()) -> None:
         # The user's exclusion patterns (`SafetyValidator.exclusion_patterns`): no git process is
-        # ever started in a repo that is, is inside, or contains an excluded project. Empty = the
-        # product default (no exclusions configured).
+        # ever started in a repo that is, is inside, or contains an excluded project. Empty is
+        # refused (ADR-0054).
+        require_exclusions(excluded_patterns, "look for git repositories")
         self._excluded_patterns = tuple(excluded_patterns)
         self._repo_root_cache: dict[Path, Path | None] = {}
         self._clean_cache: dict[Path, bool] = {}
@@ -560,6 +565,7 @@ def _modules_excluded(view: _PatternsOnly, repo_root: Path) -> bool:
     trees their config names BEFORE the per-gitlink check could run, so this runs first. A name
     that holds a slash (`modules/dir/sub`) makes plain container directories, which are walked
     through. Fails closed: past the budget or depth, or on any read error, it answers True."""
+    require_loaded("read a repository")
     dot_git = repo_root / ".git"
     try:
         if dot_git.is_dir():
@@ -1078,6 +1084,7 @@ def build_record_for_path(path: Path, git_cache: GitRepoCache) -> FileRecord | N
     None` to its caller, which already treats `None` as "path missing, not a fatal error" — the
     `SkippedPath` accounting is specific to `scan_tree`'s own aggregate report.
     """
+    require_loaded("look at a file")
     skipped: list[SkippedPath] = []
     # D11: NTFS stores filenames as UTF-16 without normalizing composed (NFC) vs decomposed
     # (NFD) Unicode forms -- a filename produced by one path (e.g. a macOS-authored file) can
@@ -1152,6 +1159,7 @@ def aggregate_tree(
     (progress / ETA accounting). `volume_serial`: the walk's already-known volume serial, so the
     listing is not asked to re-read and re-validate it for every opaque root (see
     `dirlist.list_directory`); `None` learns it from the first directory."""
+    require_loaded("measure a folder")
     try:
         # Never measure THROUGH a junction/symlink root: os.stat below would follow it.
         if os.lstat(long_path(root)).st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT:
@@ -1427,6 +1435,7 @@ def _walk_subtree(
     whatever this worker had pending is flushed as one clean, complete batch — never abandoned
     mid-transaction (see `_BatchIndexWriter`'s docstring).
     """
+    require_loaded("scan a folder")
     git_cache = GitRepoCache(excluded_patterns)
     skipped: list[SkippedPath] = []
     dirs_visited = 0
@@ -1666,6 +1675,7 @@ def scan_tree(
     and running it against a partial walk would wrongly delete every real, still-existing entry
     this run simply never got to. `ScanStats.cancelled` reports whether this actually happened.
     """
+    require_exclusions(excluded_patterns, "scan")
     start_time = time.monotonic()
     scanned_at = time.time()
     tracker = _ProgressTracker(

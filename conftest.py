@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from reclaim import cli, logging_config, safety_env
+from reclaim import cli, exclusion_guard, logging_config, safety_env
 from reclaim.api import app as api_app
 from reclaim.api import state as api_state
 
@@ -16,6 +17,10 @@ from reclaim.api import state as api_state
 # machine's REAL roots, which `reclaim.safety_env` refuses to let any destructive code touch
 # under pytest. Tests reach them via `safety_env.real_profile_roots()`.
 REAL_PROFILE_ROOTS = safety_env.capture_real_profile_roots()
+
+# ADR-0054: the one explicit way to run without an exclusion list, honoured only under pytest. Set
+# on the process, not in a fixture: a test that calls `monkeypatch.undo()` would remove it.
+os.environ[exclusion_guard.HERMETIC_ENV_VAR] = "1"
 
 
 @pytest.fixture(autouse=True)

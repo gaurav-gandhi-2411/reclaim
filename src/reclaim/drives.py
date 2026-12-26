@@ -4,6 +4,8 @@ import ctypes
 import string
 from pathlib import Path
 
+from reclaim.safety_env import refuse_real_side_effect_under_pytest
+
 # Win32 GetDriveTypeW return values (winbase.h) -- only DRIVE_FIXED (a real, locally-attached
 # hard disk / SSD partition) is ever eligible for the "scan my whole computer" SIMPLE-mode
 # full-drive scan (full-drive-scan-eta); every other type (DRIVE_UNKNOWN=0, DRIVE_NO_ROOT_DIR=1,
@@ -23,6 +25,8 @@ def _raw_logical_drives_bitmask() -> int:  # pragma: no cover -- real Win32 call
     # `list_fixed_drives`'s branches are covered by monkeypatching this + `_raw_drive_type`
     # directly (see test_drives.py's edge-case tests), not by controlling the actual drive
     # layout of the test machine -- same convention as `elevation.py`'s `_raw_is_admin`.
+    # Whole-machine work starts here (growth snapshot, full scan): a test supplies its own drives.
+    refuse_real_side_effect_under_pytest("list this machine's real drives")
     return int(ctypes.windll.kernel32.GetLogicalDrives())
 
 

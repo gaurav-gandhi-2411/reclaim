@@ -45,6 +45,9 @@ param(
     [switch]$ResumeTarget # allow a non-empty target left by an earlier rolled-back run: robocopy re-syncs it, the full-hash verify still runs
 )
 $ErrorActionPreference = 'Stop'
+# Exclusions fail closed (ADR-0054): before anything is listed or stat-ed.
+. (Join-Path $PSScriptRoot 'exclusion_guard.ps1')
+Assert-NotExcluded $Source, $Target
 $Source = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\')
 $moved = "$Source.moved"
 $leaf = Split-Path $Source -Leaf

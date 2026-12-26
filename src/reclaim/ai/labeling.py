@@ -13,6 +13,7 @@ from reclaim.ai.eval_harness import current_commit_sha
 from reclaim.ai.image_similarity import build_near_identical_clusters
 from reclaim.ai.models import AICluster, AIClusterMember, AITrack
 from reclaim.ai.phash import ImageHashRecord, compute_image_hashes, hamming_distance
+from reclaim.exclusion_guard import require_loaded
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
@@ -221,6 +222,7 @@ def discover_label_candidates(
     scanned image set before that step only (the near_duplicate cluster discovery still runs
     against the FULL scanned set) so a large photo collection doesn't hang the tool.
     """
+    require_loaded("look for images")
     image_paths = [
         path
         for path in root.rglob("*")
