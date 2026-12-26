@@ -686,11 +686,25 @@ async function showDigestFromLink() {
   updateDashboardModeButtonLabel();
   activateTab("overview");
   const heading = document.getElementById("digest-heading");
-  const show = () => heading.scrollIntoView({ block: "start" });
+  const show = () => {
+    // The header stays on top of the page and is taller on a narrow window.
+    const header = document.querySelector(".rc-header");
+    heading.style.scrollMarginTop = `${header.offsetHeight + 16}px`;
+    heading.scrollIntoView({ block: "start" });
+  };
   heading.focus({ preventScroll: true });
   show();
   await loadDigestPanel();
   show(); // the panels above it have grown meanwhile
+  if (!window.ResizeObserver) return;
+  // Some of them are still loading: stay on the heading until they are done or the user moves.
+  const observer = new ResizeObserver(show);
+  const stop = () => observer.disconnect();
+  observer.observe(document.body);
+  for (const move of ["wheel", "pointerdown", "keydown"]) {
+    window.addEventListener(move, stop, { once: true, passive: true });
+  }
+  setTimeout(stop, 5000);
 }
 
 function digestRow(label, value) {
