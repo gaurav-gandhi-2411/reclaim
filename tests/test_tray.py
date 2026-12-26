@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from reclaim import tray, tray_sources
+from reclaim.safety_env import RealProfileAccessError
 from reclaim.tray import DefaultActions, TrayController
 from reclaim.tray_state import DiskUsage, TrayInputs, TrayView
 
@@ -133,7 +134,7 @@ def test_open_dashboard_reuses_a_running_server(monkeypatch: pytest.MonkeyPatch)
     opened: list[str] = []
     monkeypatch.setattr(DefaultActions, "dashboard_is_up", staticmethod(lambda *a, **k: True))
     monkeypatch.setattr(tray.webbrowser, "open", opened.append)
-    monkeypatch.setattr(tray.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
+    monkeypatch.setattr(tray, "_start_dashboard", lambda *_a: pytest.fail("spawned"))
     DefaultActions(Path()).open_dashboard()
     assert opened == [f"http://{tray.DASHBOARD_HOST}:{tray.DASHBOARD_PORT}"]
 
@@ -144,9 +145,15 @@ def test_open_dashboard_starts_the_launcher_when_no_server_is_up(
     spawned: list[list[str]] = []
     monkeypatch.setattr(DefaultActions, "dashboard_is_up", staticmethod(lambda *a, **k: False))
     monkeypatch.setattr(tray.webbrowser, "open", lambda *_a: pytest.fail("no server to open"))
-    monkeypatch.setattr(tray.subprocess, "Popen", lambda argv, **_k: spawned.append(argv))
+    monkeypatch.setattr(tray, "_start_dashboard", lambda argv, _cwd: spawned.append(argv))
     DefaultActions(Path()).open_dashboard()
     assert spawned and spawned[0][-1] == "dashboard"
+
+
+def test_a_test_can_never_start_a_real_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tray.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
+    with pytest.raises(RealProfileAccessError, match="dashboard"):
+        tray._start_dashboard(["x"], None)
 
 
 def test_the_tray_never_loads_the_scanner_or_any_deletion_module() -> None:
