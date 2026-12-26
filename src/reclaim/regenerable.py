@@ -17,6 +17,7 @@ import dataclasses
 import functools
 import getpass
 import json
+import locale
 import math
 import os
 import re
@@ -24,12 +25,13 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import IO, Literal
 
 import structlog
 
@@ -85,6 +87,11 @@ _LOCK_WAIT_KILL_MARGIN_SECONDS = 60.0
 # scheduled run therefore stops itself first, between two files, and leaves 7 minutes for the last
 # measurement, the manifest and the audit log. The run of 26 Dec 2026 took 40.6 minutes.
 SCHEDULED_RUN_BUDGET_SECONDS = 38 * 60.0
+# A run with a time limit starts `uv cache prune` only with this much left: the prune took 9.3
+# minutes on 26 Dec 2026. It may then use everything that is left.
+OWN_LOCK_TOOL_MIN_SECONDS = 15 * 60.0
+# How far past the limit the size of a cache may still be measured after its tool ran.
+_MEASURE_OVERRUN_SECONDS = 120.0
 TIME_LIMIT_DETAIL = "stopped at the time limit"
 
 ItemKind = Literal["native_command", "aged_temp", "crash_dump", "browser_cache", "pytest_temp"]
@@ -344,21 +351,32 @@ def _to_long_path(path: str) -> str:
 
 def _run_command(argv: Sequence[str], timeout: float, env: dict[str, str]) -> CommandResult:
     refuse_real_side_effect_under_pytest(f"run the real native tool {list(argv)!r}")
+    # Files, not pipes: `npm` is a .cmd whose node child inherits the pipe, and reading a pipe
+    # goes on until that child ends, however long after the timeout (measured: 8.4 s for a 1 s
+    # timeout). The child is left to finish its own delete; only the wait for it ends.
     try:
-        proc = subprocess.run(  # noqa: S603 -- fixed allow-listed argv, shell=False
-            list(argv),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            check=False,
-            stdin=subprocess.DEVNULL,
-        )
-    except subprocess.TimeoutExpired:
-        return CommandResult(-1, "", "timed out", timed_out=True)
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(  # noqa: S603 -- fixed allow-listed argv, shell=False
+                list(argv), stdout=out, stderr=err, stdin=subprocess.DEVNULL, env=env
+            )
+            try:
+                proc.wait(timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                return CommandResult(-1, "", "timed out", timed_out=True)
+            except BaseException:
+                proc.kill()
+                raise
+            return CommandResult(proc.returncode, _tool_output(out), _tool_output(err))
     except OSError as exc:
         return CommandResult(-1, "", f"{type(exc).__name__}: {exc}")
-    return CommandResult(proc.returncode, proc.stdout, proc.stderr)
+
+
+def _tool_output(fh: IO[bytes]) -> str:
+    fh.seek(0)
+    text = fh.read().decode(locale.getencoding(), errors="replace")
+    return text.replace("\r\n", "\n")
 
 
 @dataclass(slots=True)
@@ -670,7 +688,11 @@ def _delete_tree_contents(
 
     `enforce_age` (ADR-0036): the caller's selection rule was "newest content older than
     `env.min_age_seconds`" (aged TEMP / crash dumps), so each file is re-checked against that
-    rule right before its unlink -- a file touched since the plan is skipped, not deleted."""
+    rule right before its unlink -- a file touched since the plan is skipped, not deleted.
+
+    Deleting from a folder makes the folder itself look changed today. When the time limit ends
+    the walk, the folders get their own dates back; otherwise the age rule would keep the rest for
+    another week, and the run that should finish it would report "nothing to clean"."""
     require_loaded("empty a cache")
     assert_not_real_profile_under_pytest(top, operation="delete the contents of")
     # Every I/O below goes through the `\\?\` form (ADR-0047): a plain path would miss a name with
@@ -691,10 +713,23 @@ def _delete_tree_contents(
     dirs_to_try: list[str] = []
     unlistable: set[str] = set()  # already counted as cannot_list_directory: counted once
     stack = [ext_top]
+    dates: dict[str, tuple[int, int]] = {}
+
+    def check_time() -> None:
+        try:
+            env.check_time()
+        except _TimeLimitReachedError:
+            for folder, ns in dates.items():
+                with contextlib.suppress(OSError):
+                    os.utime(folder, ns=ns)
+            raise
+
     while stack:
-        env.check_time()
+        check_time()
         current = stack.pop()
         dirs_to_try.append(current)
+        if env.deadline is not None and (own := _lstat_or_none(current)) is not None:
+            dates[current] = (own.st_atime_ns, own.st_mtime_ns)
         try:
             with os.scandir(current) as it:
                 entries = list(it)
@@ -706,7 +741,7 @@ def _delete_tree_contents(
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
             continue
         for entry in entries:
-            env.check_time()  # between two files: a stop here leaves nothing half-deleted
+            check_time()  # between two files, never inside a delete
             try:
                 est = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
@@ -1020,26 +1055,43 @@ def _run_native_tool(
     timeout = env.command_timeout_seconds
     wait = env.uv_lock_wait_seconds
     left = env.seconds_left()  # read once: `wait` is computed from it
+    needed = OWN_LOCK_TOOL_MIN_SECONDS if spec.own_lock else timeout
+    if left < needed:
+        # Never started rather than killed half way through its own delete.
+        raise _TimeLimitReachedError
     if spec.own_lock:
         # A run with a time limit waits less, so that a prune which starts at the very end of the
-        # wait still has its normal running time before the limit.
-        wait = min(wait, left - env.command_timeout_seconds)
+        # wait still has its time.
+        wait = min(wait, left - OWN_LOCK_TOOL_MIN_SECONDS)
         # Wait for the tool's own lock (never `--force` past it); the expiry is the only skip.
         child_env["UV_LOCK_TIMEOUT"] = str(int(max(wait, 0)))
         timeout = wait + _LOCK_WAIT_KILL_MARGIN_SECONDS
         if env.deadline is not None:
-            timeout = wait + env.command_timeout_seconds
-    if left < max(timeout, env.command_timeout_seconds):
-        # Never started rather than killed half way through its own delete.
-        raise _TimeLimitReachedError
+            timeout = left
     argv = [exe, *spec.argv_tail]
     result.applied_paths.append(str(cache_root))
     outcome = env.run_command(argv, timeout, child_env)
-    after = dir_size_bytes(cache_root)
+
+    def not_much_longer() -> None:
+        if env.seconds_left() < -_MEASURE_OVERRUN_SECONDS:
+            raise _TimeLimitReachedError
+
+    measured = True
+    try:
+        after = dir_size_bytes(cache_root, not_much_longer)
+    except _TimeLimitReachedError:
+        after, measured = before, False
     result.bytes_removed = max(0, before - after)
     combined = f"{outcome.stdout}\n{outcome.stderr}".lower()
     lock_expired = outcome.timed_out or ("timeout" in combined and "lock" in combined)
-    if spec.own_lock and lock_expired:
+    if outcome.timed_out and env.deadline is not None and spec.own_lock:
+        # uv gives up on its lock by itself (UV_LOCK_TIMEOUT), so this was the prune.
+        result.status = "stopped_time_limit"
+        result.detail = f"{TIME_LIMIT_DETAIL}; `{spec.key}` was still cleaning its cache"
+    elif outcome.timed_out and not spec.own_lock:
+        result.status = "skipped_in_use"
+        result.detail = f"did not finish within {int(timeout)} s; it may be in use"
+    elif spec.own_lock and lock_expired:
         result.status = "skipped_in_use"
         result.detail = f"waited {int(wait)} s for {spec.key}'s cache lock"
     elif lock_expired:
@@ -1074,6 +1126,8 @@ def _run_native_tool(
     else:
         result.status = "cleaned" if result.bytes_removed > 0 else "nothing_to_clean"
         result.detail = f"`{spec.executable} {' '.join(spec.argv_tail)}` exit 0"
+    if not measured:
+        result.detail += "; how much it freed was not measured, the time was up"
     # The tool deleted; Reclaim cannot enumerate its files without walking a cache that can be tens
     # of GB before and after, so one line per run records the command and the sizes.
     _record_tool(env, spec.key, argv, cache_root, before, after, result.status)
@@ -1463,8 +1517,10 @@ def _run_pytest_temp(
         skipped_before = result.files_skipped_in_use
         try:
             _delete_tree_contents(child, env=penv, result=result, remove_top=True, enforce_age=True)
-        except _TimeLimitReachedError:  # what went is counted below; the loop starts no other
+        except _TimeLimitReachedError:  # what went is counted; the loop starts no other
             stopped = True
+            left_reasons.append(f"{entry.name} only partly removed")
+            break
         if not still_present(child):
             dirs_removed += 1
         else:

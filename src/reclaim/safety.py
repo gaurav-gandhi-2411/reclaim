@@ -133,10 +133,26 @@ def _first_hit_any_form(patterns: Sequence[str], text: str, other: str | None = 
     composed = unicodedata.normalize("NFC", text)
     composed_other = None if other is None else unicodedata.normalize("NFC", other)
     for pattern in patterns:
-        form = (unicodedata.normalize("NFC", pattern),)
-        if _first_hit(form, composed, composed_other) is not None:
+        form = _composed_pattern(pattern)
+        if form is None or (form == pattern and composed == text):
+            continue  # the same question as above
+        if _first_hit((form,), composed, composed_other) is not None:
             return pattern
     return None
+
+
+@functools.lru_cache(maxsize=1024)
+def _composed_pattern(pattern: str) -> str | None:
+    """The pattern in composed form; None when that is no longer a valid pattern (composing can
+    turn a character range around)."""
+    form = unicodedata.normalize("NFC", pattern)
+    if form == pattern:
+        return form
+    try:
+        _compile_pattern(form)
+    except re.error:
+        return None
+    return form
 
 
 def _pattern_matches(path: Path, pattern: str) -> bool:
@@ -217,8 +233,10 @@ def _slug_patterns(patterns: tuple[str, ...]) -> tuple[str, ...]:
     out: list[str] = []
     for pattern in patterns:
         # A folder name can be stored composed or decomposed ("e" plus an accent): the two give
-        # different slugs, so the pattern is tried as both.
-        for form in dict.fromkeys(unicodedata.normalize(f, pattern) for f in ("NFC", "NFD")):
+        # different slugs, so the pattern is tried as both, and as written (some letters exist
+        # as one code point that neither form keeps).
+        forms = (pattern, *(unicodedata.normalize(f, pattern) for f in ("NFC", "NFD")))
+        for form in dict.fromkeys(forms):
             if form.startswith("re:"):
                 try:
                     out.append("re:" + re.compile(_slug_regex(form[3:])).pattern)
@@ -696,7 +714,10 @@ class SafetyValidator:
             )
 
         finance_token = _matched_finance_token(record, self._safety.finance_tokens)
-        allow_hit = _any_pattern_matches(canonical_path, self._safety.allow)
+        # Exactly as written: the other accent form may protect more, never permit more.
+        allow_hit = (
+            _first_hit(tuple(self._safety.allow), _strip_candidate(canonical_path)) is not None
+        )
 
         if finance_token is not None:
             if allow_hit:

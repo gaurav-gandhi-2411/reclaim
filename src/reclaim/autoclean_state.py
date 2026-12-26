@@ -159,8 +159,10 @@ def state_after_run(
 ) -> AutoCleanState:
     """`native_results` = (tool key, item status) for the native-command items that ran.
     A tool that ran and is not `skipped_in_use` leaves pending (completed, absent, excluded or
-    failed -- the next full run re-examines it); one that is `skipped_in_use` joins pending. A tool
-    that did not run keeps its previous pending flag.
+    failed -- the next full run re-examines it); one that is `skipped_in_use` joins pending. A full
+    run plans everything there is, and a retry everything that was pending, so whatever did not
+    come up (a category switched off since) leaves pending too: it would otherwise ask for an
+    empty retry at every sign-in, for ever.
 
     `other_items`: the keys of the items that ran and are not tools; they leave pending too.
     `unfinished`: every item a FULL run left when it reached its time limit joins pending, so the
@@ -169,7 +171,8 @@ def state_after_run(
     The next weekly run covers what is left."""
     results = list(native_results)
     ran = {key for key, _ in results} | set(other_items)
-    pending = (set(previous.pending_tools) - ran) | {
+    asked = set(previous.pending_tools) if plan.mode == "full" else set(plan.only_keys or ())
+    pending = (set(previous.pending_tools) - ran - asked) | {
         key for key, status in results if status == _RETRY_STATUS
     }
     if plan.mode == "full":

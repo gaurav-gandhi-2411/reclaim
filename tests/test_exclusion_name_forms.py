@@ -7,8 +7,15 @@ from pathlib import Path
 
 import pytest
 
+from reclaim.config import Config, SafetyConfig
+from reclaim.models import FileRecord, Verdict
 from reclaim.regenerable import _aged_children
-from reclaim.safety import first_matching_pattern, slug_excluded, subtree_exclusion_match
+from reclaim.safety import (
+    SafetyValidator,
+    first_matching_pattern,
+    slug_excluded,
+    subtree_exclusion_match,
+)
 
 COMPOSED, DECOMPOSED = "caf\u00e9", "cafe\u0301"
 
@@ -95,3 +102,50 @@ def test_a_file_named_like_an_excluded_folder_is_not_a_folder(tmp_path: Path) ->
     (tmp_path / "old").mkdir()
     (tmp_path / "old" / "proj").write_bytes(b"x")
     assert subtree_exclusion_match(tmp_path / "old", ["*/proj/*"]) is None
+
+
+def _verdict(path: str, safety: SafetyConfig) -> tuple[str, str]:
+    p = Path(path)
+    record = FileRecord(p, False, 10, 0, p.suffix, git_repo_root=None, git_repo_clean=False)
+    result = SafetyValidator(Config(safety=safety)).evaluate(record)
+    return result.verdict.value, result.reason_code
+
+
+@pytest.mark.parametrize("on_disk", [COMPOSED, DECOMPOSED])
+@pytest.mark.parametrize("written", [COMPOSED, DECOMPOSED])
+def test_an_accent_matches_inside_a_tree_through_a_link_and_in_the_deny_list(
+    tmp_path: Path, on_disk: str, written: str
+) -> None:
+    import _winapi
+
+    pattern = f"*zz{written}*"
+    nested, linked = tmp_path / "nested", tmp_path / "linked"
+    (nested / "a" / f"zz{on_disk}").mkdir(parents=True)
+    linked.mkdir()
+    (tmp_path / "other" / f"zz{on_disk}").mkdir(parents=True)
+    _winapi.CreateJunction(str(tmp_path / "other" / f"zz{on_disk}"), str(linked / "link"))
+    assert subtree_exclusion_match(nested, [pattern]) == pattern
+    assert subtree_exclusion_match(linked, [pattern], match_junction_targets=True) == pattern
+    denied = _verdict(f"C:/scratch/zz{on_disk}/x.tmp", SafetyConfig(deny=[pattern]))
+    assert denied == (Verdict.BLOCKED.value, "USER_DENY_LIST")
+
+
+def test_an_allow_entry_permits_only_what_is_written() -> None:
+    # A second accent form may protect more, never permit more.
+    allow = SafetyConfig(allow=[f"*/{COMPOSED}/*"])
+    same = _verdict(f"C:/Data/{COMPOSED}/2025_tax_return.pdf", allow)
+    other = _verdict(f"C:/Data/{DECOMPOSED}/2025_tax_return.pdf", allow)
+    assert same[0] == Verdict.ELIGIBLE.value
+    assert other[0] == Verdict.REVIEW_ONLY.value
+
+
+def test_a_range_that_composing_turns_around_does_not_break_the_match() -> None:
+    # Composed, U+2000 becomes U+2002 and U+212B becomes U+00C5: the range runs backwards.
+    pattern = "re:zz[\u2000-\u212b]"
+    assert first_matching_pattern("C:/w/zz\u2100", [pattern]) == pattern
+    assert first_matching_pattern("C:/w/caf\u00e9", [pattern]) is None
+
+
+def test_a_letter_that_no_form_keeps_still_matches_its_slug() -> None:
+    # U+0958 is one letter as typed and two in both the composed and the decomposed form.
+    assert slug_excluded("C--w-x-y", ["*/w/x\u0958y"])
