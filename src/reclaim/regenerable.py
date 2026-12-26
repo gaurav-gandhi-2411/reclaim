@@ -17,6 +17,7 @@ import dataclasses
 import functools
 import getpass
 import json
+import math
 import os
 import re
 import shutil
@@ -80,6 +81,12 @@ UV_LOCK_WAIT_SECONDS = 1800.0
 # lock" error (a clean, reportable exit) normally fires before the hard kill does.
 _LOCK_WAIT_KILL_MARGIN_SECONDS = 60.0
 
+# Task Scheduler ends the weekly task after 45 minutes (`PT45M`), wherever it happens to be. A
+# scheduled run therefore stops itself first, between two files, and leaves 7 minutes for the last
+# measurement, the manifest and the audit log. The run of 26 Dec 2026 took 40.6 minutes.
+SCHEDULED_RUN_BUDGET_SECONDS = 38 * 60.0
+TIME_LIMIT_DETAIL = "stopped at the time limit"
+
 ItemKind = Literal["native_command", "aged_temp", "crash_dump", "browser_cache", "pytest_temp"]
 # "off": the category is not planned at all. "report": dry-run only (listed, never deleted, even
 # if `apply` is set). "delete": listed and, on apply, deleted (the `[regenerable] pytest_temp =
@@ -99,6 +106,9 @@ ItemStatus = Literal[
     # reported nothing wrong but left the entry, or an entry that could not be listed). Never
     # "cleaned": see `RegenerableItemResult.entries_failed`.
     "partial",
+    # The run reached its time limit before this item was finished (or started). What was removed
+    # until then is counted; the rest was not touched.
+    "stopped_time_limit",
     "failed",
 ]
 
@@ -226,6 +236,16 @@ BROWSERS: tuple[BrowserSpec, ...] = (
         ("Mozilla/Firefox/Profiles",),
         ("cache2",),
     ),
+)
+
+# Every item key a run can produce (`_plan_all_items`, for the roots of `from_os_environment`): what
+# the scheduled state file may name as left over.
+ITEM_KEYS: tuple[str, ...] = (
+    *(spec.key for spec in NATIVE_TOOLS),
+    *(f"temp{i}" for i in range(2)),
+    *(f"crash{i}" for i in range(5)),
+    "pytest0",
+    *(browser.key for browser in BROWSERS),
 )
 
 # Chromium keeps profile data in "Default" and "Profile N"; Firefox in randomly named dirs.
@@ -374,6 +394,18 @@ class RegenerableEnv:
     # Per-run deletion manifest (audit aid): set by `run_regenerable_clean` for an apply run,
     # never by a caller. The deleters only RECORD into it after a successful removal.
     manifest: DeletionManifest | None = None
+    # A run given a time budget stops itself between two files when it is used up. None: no limit
+    # (a dry run, the dashboard). `deadline` is set by `run_regenerable_clean`, never by a caller.
+    time_budget_seconds: float | None = None
+    monotonic: Callable[[], float] = time.monotonic
+    deadline: float | None = None
+
+    def seconds_left(self) -> float:
+        return math.inf if self.deadline is None else self.deadline - self.monotonic()
+
+    def check_time(self) -> None:
+        if self.seconds_left() <= 0:
+            raise _TimeLimitReachedError(TIME_LIMIT_DETAIL)
 
     @classmethod
     def from_os_environment(cls, excluded_patterns: Sequence[str]) -> RegenerableEnv:
@@ -413,6 +445,10 @@ def _pytest_user_name() -> str:
 # --- Result types -----------------------------------------------------------------------------
 
 
+class _TimeLimitReachedError(Exception):
+    """Raised only between two files or folders, never while one is being deleted."""
+
+
 @dataclass(slots=True)
 class RegenerableItemResult:
     kind: ItemKind
@@ -434,6 +470,7 @@ class RegenerableItemResult:
     # Every top-level path this item actually handed to a delete (apply only) -- the set the
     # run report intersects with the exclusions to state `excluded_applied: 0` mechanically.
     applied_paths: list[str] = field(default_factory=list)
+    duration_seconds: float = 0.0
 
 
 @dataclass(slots=True)
@@ -470,6 +507,10 @@ class RegenerableReport:
         return sum(i.entries_failed for i in self.items)
 
     @property
+    def unfinished_keys(self) -> list[str]:
+        return [i.key for i in self.items if i.status == "stopped_time_limit"]
+
+    @property
     def excluded(self) -> list[str]:
         return [entry for i in self.items for entry in i.excluded]
 
@@ -503,7 +544,7 @@ def _is_reparse_root(path: str | os.PathLike[str]) -> bool:
     return _is_reparse(st) or stat.S_ISLNK(st.st_mode)
 
 
-def dir_size_bytes(root: Path) -> int:
+def dir_size_bytes(root: Path, tick: Callable[[], None] | None = None) -> int:
     """Logical size of every regular file under `root`, never following reparse points. Uses the
     scandir DirEntry stat (served from the directory listing on Windows -- no per-file syscall)."""
     require_loaded("size a folder")
@@ -511,6 +552,8 @@ def dir_size_bytes(root: Path) -> int:
     stack = [to_extended(root)]  # extended: a tree deeper than MAX_PATH must be measured too
     while stack:
         current = stack.pop()
+        if tick is not None:
+            tick()
         try:
             with os.scandir(current) as it:
                 for entry in it:
@@ -539,9 +582,18 @@ class _TreeInfo:
     files: int = 0
 
 
-def _scan_tree(root: str) -> _TreeInfo:
+def _scan_tree(
+    root: str,
+    *,
+    too_young: Callable[[float], bool] | None = None,
+    tick: Callable[[], None] | None = None,
+) -> _TreeInfo:
     """Recursive size/newest-mtime/guard walk of one top-level entry (BS1 dogfood rule from
-    #110: an entry's age is its NEWEST content, never the directory's own mtime)."""
+    #110: an entry's age is its NEWEST content, never the directory's own mtime).
+
+    `too_young(mtime)`: the walk ends at the first entry it accepts. One young entry already
+    decides that the whole tree stays, so the rest cannot change the answer; `size`, `files` and
+    `guarded` are then incomplete, and `newest_mtime` is that entry's."""
     require_loaded("inspect a temp folder")
     info = _TreeInfo()
     try:
@@ -549,6 +601,8 @@ def _scan_tree(root: str) -> _TreeInfo:
     except OSError:
         return info
     info.newest_mtime = st.st_mtime
+    if too_young is not None and too_young(st.st_mtime):
+        return info
     if not stat.S_ISDIR(st.st_mode) or _is_reparse(st):
         info.size = st.st_size if not stat.S_ISDIR(st.st_mode) else 0
         info.files = 0 if stat.S_ISDIR(st.st_mode) else 1
@@ -556,6 +610,8 @@ def _scan_tree(root: str) -> _TreeInfo:
     stack = [to_extended(root)]
     while stack:
         current = stack.pop()
+        if tick is not None:
+            tick()
         try:
             with os.scandir(current) as it:
                 for entry in it:
@@ -566,6 +622,8 @@ def _scan_tree(root: str) -> _TreeInfo:
                     except OSError:
                         continue
                     info.newest_mtime = max(info.newest_mtime, est.st_mtime)
+                    if too_young is not None and too_young(est.st_mtime):
+                        return info
                     if _is_reparse(est):
                         continue
                     if entry.is_dir(follow_symlinks=False):
@@ -625,6 +683,7 @@ def _delete_tree_contents(
     unlistable: set[str] = set()  # already counted as cannot_list_directory: counted once
     stack = [ext_top]
     while stack:
+        env.check_time()
         current = stack.pop()
         dirs_to_try.append(current)
         try:
@@ -638,6 +697,7 @@ def _delete_tree_contents(
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
             continue
         for entry in entries:
+            env.check_time()  # between two files: a stop here leaves nothing half-deleted
             try:
                 est = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
@@ -940,7 +1000,7 @@ def _run_native_tool(
         result.detail = f"{cache_root} matches the user exclusion {root_hit!r}; left alone"
         return result
 
-    before = dir_size_bytes(cache_root)
+    before = dir_size_bytes(cache_root, env.check_time)
     if not apply:
         result.status = "would_clean" if before > 0 else "nothing_to_clean"
         result.bytes_removed = before
@@ -950,10 +1010,19 @@ def _run_native_tool(
     child_env = dict(os.environ)
     timeout = env.command_timeout_seconds
     wait = env.uv_lock_wait_seconds
+    left = env.seconds_left()  # read once: `wait` is computed from it
     if spec.own_lock:
+        # A run with a time limit waits less, so that a prune which starts at the very end of the
+        # wait still has its normal running time before the limit.
+        wait = min(wait, left - env.command_timeout_seconds)
         # Wait for the tool's own lock (never `--force` past it); the expiry is the only skip.
-        child_env["UV_LOCK_TIMEOUT"] = str(int(wait))
+        child_env["UV_LOCK_TIMEOUT"] = str(int(max(wait, 0)))
         timeout = wait + _LOCK_WAIT_KILL_MARGIN_SECONDS
+        if env.deadline is not None:
+            timeout = wait + env.command_timeout_seconds
+    if left < max(timeout, env.command_timeout_seconds):
+        # Never started rather than killed half way through its own delete.
+        raise _TimeLimitReachedError
     argv = [exe, *spec.argv_tail]
     result.applied_paths.append(str(cache_root))
     outcome = env.run_command(argv, timeout, child_env)
@@ -1070,6 +1139,46 @@ def _file_in_use_error(lowered_output: str) -> bool:
     )
 
 
+_FIRST_LOOK_FOLDERS = 16
+
+
+def _guarded_near_top(child: str, patterns: Sequence[str]) -> bool:
+    """True when a repository, virtualenv or node_modules is found in the first few folders of
+    `child`, nearest first. It then stays whatever else is in it, so the rest needs no reading.
+    False means "not decided here" (nothing found, a folder that cannot be listed, or an excluded
+    name met first, which the full check reports as excluded): the full checks follow.
+
+    Measured 26 Dec 2026: 6,258 of the 8,493 entries in one TEMP were small leftover test
+    repositories, `<name>/<repo>/.git`, and each was read to its end, twice, on every run."""
+    require_exclusions(patterns, "inspect a temp folder")
+    queue = [child]
+    looked = 0
+    while queue and looked < _FIRST_LOOK_FOLDERS:
+        folder = queue.pop(0)
+        if first_matching_pattern(folder, patterns, is_dir=True) is not None:
+            return False
+        looked += 1
+        try:
+            with os.scandir(to_extended(folder)) as it:
+                entries = list(it)
+            if any(
+                first_matching_pattern(f"{folder}\\{e.name}", patterns, is_dir=True) is not None
+                for e in entries
+            ):
+                return False
+            if any(e.name.lower() in _GUARD_NAMES for e in entries):
+                return True
+            queue += [
+                f"{folder}\\{e.name}"
+                for e in entries
+                if e.is_dir(follow_symlinks=False)
+                and not _is_reparse(e.stat(follow_symlinks=False))
+            ]
+        except OSError:  # a file, or not listable
+            return False
+    return False
+
+
 def _aged_children(
     root: Path, env: RegenerableEnv, kind: ItemKind, key: str, label: str, *, apply: bool
 ) -> RegenerableItemResult:
@@ -1107,44 +1216,55 @@ def _aged_children(
         return result
     guarded: list[str] = []
     pytest_roots_left = 0
-    for child in children:
+    stopped = False
+
+    def too_young(mtime: float) -> bool:
+        return now - mtime < env.min_age_seconds
+
+    def clean(child: str) -> None:
+        nonlocal pytest_roots_left
+        env.check_time()
         child_path = Path(child)
         if kind == "aged_temp" and child_path.name.lower().startswith(_PYTEST_ROOT_PREFIX):
             # ADR-0034 addendum "pytest temp": `pytest-of-<user>` is shared by every project the
             # user tests, so it is never swept wholesale as "old temp" -- only the opt-in
             # `pytest_temp` category, one `pytest-<N>` at a time, may touch it.
             pytest_roots_left += 1
-            continue
+            return
         if not _resolve_contained(child_path, root) and not _is_reparse_or_missing(child):
-            continue
+            return
         # ADR-0039: BEFORE the age/guard logic and before anything is measured for deletion. The
         # whole top-level entry is skipped when the entry OR anything beneath it matches: a
         # deletable-looking parent (`%TEMP%/claude`) must not take an excluded child with it.
         # A reparse point is removed as a link entry (its target is never walked or touched), so
         # only the link's own path is checked.
+        is_link = _is_reparse_or_missing(child)
+        if not is_link and _guarded_near_top(child, env.excluded_patterns):
+            guarded.append(child_path.name)
+            return
         exclusion_hit = (
             first_matching_pattern(child, env.excluded_patterns, is_dir=True)
-            if _is_reparse_or_missing(child)
-            else subtree_exclusion_match(child, env.excluded_patterns)
+            if is_link
+            else subtree_exclusion_match(child, env.excluded_patterns, tick=env.check_time)
         )
         if exclusion_hit is not None:
             result.excluded.append(f"{child} :: {exclusion_hit}")
-            continue
-        info = _scan_tree(child)
+            return
+        info = _scan_tree(child, too_young=too_young, tick=env.check_time)
         age = now - info.newest_mtime
         if age < env.min_age_seconds or info.newest_mtime <= 0:
-            continue
+            return
         if info.guarded:
             guarded.append(child_path.name)
-            continue
+            return
         if not apply:
             result.bytes_removed += info.size
             result.files_removed += info.files
-            continue
+            return
         try:
             st = os.lstat(to_extended(child))
         except OSError:
-            continue
+            return
         result.applied_paths.append(child)
         if _is_reparse(st):
             _remove_reparse_entry(child, st, result, env=env, enforce_age=True)
@@ -1152,6 +1272,13 @@ def _aged_children(
             _delete_tree_contents(child, env=env, result=result, remove_top=True, enforce_age=True)
         else:
             _delete_one_file(child, st, env=env, result=result, enforce_age=True)
+
+    for child in children:
+        try:
+            clean(child)
+        except _TimeLimitReachedError:
+            stopped = True
+            break
     if guarded:
         result.detail = (
             f"left {len(guarded)} entr{'y' if len(guarded) == 1 else 'ies'} that contain a "
@@ -1164,11 +1291,18 @@ def _aged_children(
     if pytest_roots_left:
         note = "left pytest-of-<user> alone (the opt-in pytest temp category owns it)"
         result.detail = f"{result.detail}; {note}" if result.detail else note
-    if apply:
+    if stopped:
+        _mark_stopped(result)
+    elif apply:
         result.status = _apply_status(result)
     else:
         result.status = "would_clean" if result.bytes_removed else "nothing_to_clean"
     return result
+
+
+def _mark_stopped(result: RegenerableItemResult) -> None:
+    result.status = "stopped_time_limit"
+    result.detail = f"{TIME_LIMIT_DETAIL}; {result.detail}" if result.detail else TIME_LIMIT_DETAIL
 
 
 _MAX_LISTED_PYTEST_DIRS = 25
@@ -1248,6 +1382,7 @@ def _run_pytest_temp(
 
     penv = dataclasses.replace(env, min_age_seconds=env.pytest_temp_min_age_seconds)
     now = env.now()
+    stopped = False
     listing: list[str] = []
     found = qualifying = in_use = dirs_removed = 0
     guarded: list[str] = []
@@ -1263,6 +1398,9 @@ def _run_pytest_temp(
         if _is_reparse(est) or not stat.S_ISDIR(est.st_mode):
             continue  # a link or a file named like a basetemp: never followed, never deleted
         found += 1
+        if env.seconds_left() <= 0:
+            stopped = True
+            break
         hit = subtree_exclusion_match(child, env.excluded_patterns)
         if hit is not None:
             result.excluded.append(f"{child} :: {hit}")
@@ -1304,7 +1442,10 @@ def _run_pytest_temp(
             continue
         result.applied_paths.append(child)
         skipped_before = result.files_skipped_in_use
-        _delete_tree_contents(child, env=penv, result=result, remove_top=True, enforce_age=True)
+        try:
+            _delete_tree_contents(child, env=penv, result=result, remove_top=True, enforce_age=True)
+        except _TimeLimitReachedError:  # what went is counted below; the loop starts no other
+            stopped = True
         if not still_present(child):
             dirs_removed += 1
         else:
@@ -1332,7 +1473,9 @@ def _run_pytest_temp(
     notes.extend(left_reasons)
     result.detail = " | ".join(notes)
     cleaned = bool(result.files_removed or dirs_removed) if apply else qualifying > 0
-    if in_use:
+    if stopped:
+        _mark_stopped(result)
+    elif in_use:
         # Even if other dirs were removed: never say "cleaned" while any qualifying dir remains.
         result.status = "skipped_in_use"
     elif apply and result.entries_failed:
@@ -1425,7 +1568,11 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
             result.bytes_removed += dir_size_bytes(target)
             continue
         result.applied_paths.append(str(target))
-        _delete_tree_contents(str(target), env=env, result=result, remove_top=False)
+        try:
+            _delete_tree_contents(str(target), env=env, result=result, remove_top=False)
+        except _TimeLimitReachedError:
+            _mark_stopped(result)
+            return result
     if apply:
         result.status = _apply_status(result)
     else:
@@ -1578,6 +1725,9 @@ def run_regenerable_clean(
             *resolved.pytest_temp_roots,
         ):
             assert_not_real_profile_under_pytest(root, operation="apply a clean against")
+    if resolved.time_budget_seconds is not None:
+        limit = resolved.monotonic() + resolved.time_budget_seconds
+        resolved = dataclasses.replace(resolved, deadline=limit)
     run_id = run_id or uuid.uuid4().hex[:12]
     started = resolved.now()
     free_before = _measure_free(resolved.disk_anchor)
@@ -1596,13 +1746,15 @@ def run_regenerable_clean(
         for planned in _plan_items(resolved, apply=apply, only_keys=only_keys):
             if on_item_start is not None:
                 _notify(on_item_start, planned.key, planned.label, planned.waits_on_lock)
+            item_started = resolved.monotonic()
             item = _guarded(planned.runner, planned.key, planned.kind, planned.label)
+            item.duration_seconds = resolved.monotonic() - item_started
             items.append(item)
             if on_item_done is not None:
                 _notify(on_item_done, item)
     finally:
         # Footer + rotation even if a refusal (BaseException) aborts the run mid-way.
-        summary = _close_manifest(manifest, resolved)
+        summary = _close_manifest(manifest, resolved, items)
 
     finished = resolved.now()
     free_after = _measure_free(resolved.disk_anchor) if apply else None
@@ -1632,14 +1784,16 @@ def run_regenerable_clean(
 
 
 def _close_manifest(
-    manifest: DeletionManifest | None, env: RegenerableEnv
+    manifest: DeletionManifest | None,
+    env: RegenerableEnv,
+    items: Sequence[RegenerableItemResult],
 ) -> ManifestSummary | None:
     """Footer + rotation. Cannot raise `Exception`: a manifest problem after the deletions are
     done must never turn the run into a failure (no audit row, no scheduled-state update)."""
     if manifest is None:
         return None
     try:
-        return manifest.close(env.now())
+        return manifest.close(env.now(), {item.key: item.status for item in items})
     except Exception:
         logger.warning("regenerable.manifest_close_failed", exc_info=True)
         return ManifestSummary(manifest.name, True, manifest.truncated)
@@ -1669,6 +1823,10 @@ def _guarded(
 ) -> RegenerableItemResult:
     try:
         return runner()
+    except _TimeLimitReachedError:  # nothing of this item was started
+        return RegenerableItemResult(
+            kind, key, label, "stopped_time_limit", detail=TIME_LIMIT_DETAIL
+        )
     except Exception as exc:
         logger.warning("regenerable.item_failed", key=key, exc_info=True)
         return RegenerableItemResult(
@@ -1702,6 +1860,7 @@ def _write_audit(report: RegenerableReport, path: Path | None) -> None:
                             "failed_paths": item.failed_paths,
                             "excluded": item.excluded,
                             "detail": item.detail,
+                            "duration_seconds": round(item.duration_seconds, 1),
                         }
                     )
                     + "\n"
@@ -1717,6 +1876,7 @@ def _write_audit(report: RegenerableReport, path: Path | None) -> None:
                         "entries_failed": report.entries_failed,
                         "disk_free_delta_bytes": report.disk_free_delta_bytes,
                         "duration_seconds": round(report.duration_seconds, 3),
+                        "stopped_at_time_limit": bool(report.unfinished_keys),
                         "manifest": report.manifest_name,
                         "manifest_incomplete": report.manifest_incomplete,
                         "manifest_truncated": report.manifest_truncated,

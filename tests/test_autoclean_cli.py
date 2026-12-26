@@ -138,10 +138,13 @@ class ToastRecorder:
         skipped_in_use: int,
         entries_failed: int = 0,
         growth_line: str | None = None,
+        *,
+        stopped: bool = False,
     ) -> bool:
         self.growth_lines.append(growth_line)
         self.calls.append((freed_bytes, percent_used, skipped_in_use))
         self.failed.append(entries_failed)
+        assert stopped is False  # no time limit is reached in this file
         return True
 
 

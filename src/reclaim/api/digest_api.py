@@ -44,6 +44,7 @@ def build_digest(
         bytes_removed=done.bytes_removed,
         files_in_use=done.files_in_use,
         entries_failed=done.entries_failed,
+        unfinished=done.unfinished,
         excluded_entries=done.excluded_entries,
         cleaned=[
             DigestCleanedOut(label=c.label, bytes_removed=c.bytes_removed) for c in done.cleaned

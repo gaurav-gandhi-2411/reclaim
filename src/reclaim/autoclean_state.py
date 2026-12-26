@@ -153,15 +153,26 @@ def state_after_run(
     native_results: Iterable[tuple[str, str]],
     all_native_keys: Collection[str],
     now: datetime,
+    *,
+    other_items: Collection[str] = (),
+    unfinished: Collection[str] = (),
 ) -> AutoCleanState:
     """`native_results` = (tool key, item status) for the native-command items that ran.
     A tool that ran and is not `skipped_in_use` leaves pending (completed, absent, excluded or
     failed -- the next full run re-examines it); one that is `skipped_in_use` joins pending. A tool
-    that did not run keeps its previous pending flag."""
+    that did not run keeps its previous pending flag.
+
+    `other_items`: the keys of the items that ran and are not tools; they leave pending too.
+    `unfinished`: every item a FULL run left when it reached its time limit joins pending, so the
+    next sign-in finishes them. A retry that reaches the limit too does not ask for another one:
+    a machine that is always this slow must not clean for 38 minutes after every sign-in.
+    The next weekly run covers what is left."""
     results = list(native_results)
-    ran = {key for key, _ in results}
+    ran = {key for key, _ in results} | set(other_items)
     pending = (set(previous.pending_tools) - ran) | {
         key for key, status in results if status == _RETRY_STATUS
     }
+    if plan.mode == "full":
+        pending |= set(unfinished)
     last = now if plan.mode == "full" else previous.last_full_run_utc
     return AutoCleanState(last, frozenset(pending & set(all_native_keys)))

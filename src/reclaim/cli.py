@@ -1623,8 +1623,10 @@ def _record_autoclean_state(
         previous,
         plan,
         native,
-        [spec.key for spec in regenerable.NATIVE_TOOLS],
+        regenerable.ITEM_KEYS,
         autoclean_state.utc_now(),
+        other_items=[item.key for item in items if item.kind != "native_command"],
+        unfinished=getattr(response, "unfinished", []),
     )
     try:
         autoclean_state.write_state(new_state, autoclean_state.default_state_path())
@@ -1810,9 +1812,8 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     scheduled_state: autoclean_state.AutoCleanState | None = None
     plan: autoclean_state.ScheduledRunPlan | None = None
     if args.scheduled and apply:
-        known_tools = [spec.key for spec in regenerable.NATIVE_TOOLS]
         scheduled_state = autoclean_state.read_state(
-            autoclean_state.default_state_path(), known_tools=known_tools
+            autoclean_state.default_state_path(), known_tools=regenerable.ITEM_KEYS
         )
         plan = autoclean_state.decide_scheduled_run(scheduled_state, autoclean_state.utc_now())
         if plan.mode == "noop":
@@ -1835,6 +1836,9 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             only_keys=plan.only_keys if plan is not None else None,
             pytest_temp=pytest_temp,
             trigger="auto-clean-scheduled" if args.scheduled else "auto-clean-manual",
+            time_budget_seconds=(
+                regenerable.SCHEDULED_RUN_BUDGET_SECONDS if args.scheduled and apply else None
+            ),
         )
     except service.RegenerableCleanBusyError as exc:
         print(f"reclaim auto-clean: {exc}", file=sys.stderr)  # noqa: T201
@@ -1908,6 +1912,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.bytes_removed > 0
             or response.files_skipped_in_use > 0
             or response.entries_failed > 0
+            or response.unfinished
         )
     ):
         # The exit code stays 0 for item-level partials (F5, ADR-0047); the toast carries the count.
@@ -1917,6 +1922,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.files_skipped_in_use,
             response.entries_failed,
             _digest_growth_line(config) if args.scheduled else None,
+            stopped=bool(response.unfinished),
         )
     return 0
 

@@ -21,6 +21,7 @@ SKIP_REASONS: Mapping[str, str] = {
     "skipped_in_use": "it was in use",
     "skipped_no_access": "it needs administrator rights",
     "skipped_excluded": "you excluded it",
+    "stopped_time_limit": "the clean reached its time limit first",
     "failed": "it could not be cleaned",
 }
 
@@ -44,6 +45,7 @@ class CleanDigest:
     bytes_removed: int = 0
     files_in_use: int = 0
     entries_failed: int = 0
+    unfinished: int = 0  # items the time limit left for the next clean
     excluded_entries: int = 0  # a count only: excluded paths are never named here
     cleaned: list[Cleaned] = field(default_factory=list)
     skipped: list[Skipped] = field(default_factory=list)
@@ -118,6 +120,7 @@ def clean_digest(audit_log: Path, now: float) -> CleanDigest:
         bytes_removed=sum(freed.values()),
         files_in_use=sum(_count(r.get("files_skipped_in_use")) for r in newest.values()),
         entries_failed=sum(_count(r.get("entries_failed")) for r in newest.values()),
+        unfinished=sum(r.get("status") == "stopped_time_limit" for r in newest.values()),
         excluded_entries=sum(len(e) for e in excluded if isinstance(e, list)),
         cleaned=sorted(
             (Cleaned(name, n) for name, n in by_label.items()),

@@ -4,7 +4,7 @@ import fnmatch
 import functools
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -201,7 +201,11 @@ def _io_path(path: str) -> str:
 
 
 def subtree_exclusion_match(
-    root: Path | str, patterns: Sequence[str], *, match_junction_targets: bool = False
+    root: Path | str,
+    patterns: Sequence[str],
+    *,
+    match_junction_targets: bool = False,
+    tick: Callable[[], None] | None = None,
 ) -> str | None:
     """First pattern matched by `root` or by ANY entry (file or directory, by full path) beneath
     it, else None. Name-only `os.scandir` walk (no stat). Used before deleting a whole directory:
@@ -251,7 +255,10 @@ def subtree_exclusion_match(
     under the junction path matches. Used by the scanner's "no git inside an excluded project"
     check. Below a junction the content is matched under BOTH the junction's own path text and
     the target's real text (a user pattern may name either), so this mode matches a superset of
-    the default mode."""
+    the default mode.
+
+    `tick` is called once per directory; it may raise to abandon the walk (the caller's time
+    limit). An abandoned walk has no answer, so nothing may be deleted on the strength of it."""
     if not patterns:
         return None
     hit = first_matching_pattern(root, patterns, is_dir=True)
@@ -283,6 +290,8 @@ def subtree_exclusion_match(
     unreadable: str | None = None
     while stack:
         texts, current_io, current_real, entered = stack.pop()
+        if tick is not None:
+            tick()
         current = texts[0]
         if not cover_once and entered:  # listed through a junction
             budget -= 1

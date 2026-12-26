@@ -441,7 +441,10 @@ def send_growth_toast(text: str) -> bool:
 
 
 def autoclean_toast_body(
-    freed_bytes: int, percent_used: float | None, entries_failed: int = 0
+    freed_bytes: int,
+    percent_used: float | None,
+    entries_failed: int = 0,
+    stopped: bool = False,
 ) -> str:
     """`Freed X, C: now Y% used.` -- the second half is omitted when usage is unknown. When
     entries failed, ` N item(s) could not be removed.` is appended (F5, ADR-0047: the exit code
@@ -455,13 +458,17 @@ def autoclean_toast_body(
     if entries_failed > 0:
         noun = "item" if entries_failed == 1 else "items"
         body += f" {entries_failed:,} {noun} could not be removed."
+    if stopped:
+        body += " Stopped at the time limit; the rest is left for the next clean."
     return body
 
 
-def autoclean_toast_title(freed_bytes: int, entries_failed: int = 0) -> str:
+def autoclean_toast_title(freed_bytes: int, entries_failed: int = 0, stopped: bool = False) -> str:
     """ "Reclaim cleaned your disk" is false when nothing was freed and items failed: say so."""
     if freed_bytes <= 0 and entries_failed > 0:
         return f"{PRODUCT_NAME} could not clean some items"
+    if stopped:
+        return f"{PRODUCT_NAME} did not finish cleaning"
     return f"{PRODUCT_NAME} cleaned your disk"
 
 
@@ -471,6 +478,8 @@ def send_autoclean_toast(
     skipped_in_use: int,
     entries_failed: int = 0,
     growth_line: str | None = None,
+    *,
+    stopped: bool = False,
 ) -> bool:
     """Fires the "weekly auto-clean finished" toast (ADR-0034). Same reliability posture as
     `send_disk_space_toast`: NEVER raises, `windows_toasts` imported lazily, `True` only means
@@ -493,8 +502,8 @@ def send_autoclean_toast(
         ensure_toast_aumid()
         toaster = InteractableWindowsToaster(PRODUCT_NAME, TOAST_AUMID)
         lines: list[str | None] = [
-            autoclean_toast_title(freed_bytes, entries_failed),
-            autoclean_toast_body(freed_bytes, percent_used, entries_failed),
+            autoclean_toast_title(freed_bytes, entries_failed, stopped),
+            autoclean_toast_body(freed_bytes, percent_used, entries_failed, stopped),
         ]
         if growth_line:
             lines.append(growth_line)

@@ -700,6 +700,9 @@ function digestSummaryText(d) {
   if (d.excluded_entries > 0) left.push(`${d.excluded_entries} excluded by you`);
   if (left.length > 0) parts.push(`Left alone: ${left.join(", ")}.`);
   if (d.entries_failed > 0) parts.push(`${d.entries_failed} could not be removed.`);
+  if (d.unfinished > 0) {
+    parts.push("The last clean stopped at its time limit; the rest is left for the next one.");
+  }
   return parts.join(" ");
 }
 
@@ -1397,6 +1400,7 @@ const REGENERABLE_STATUS_TEXT = {
   skipped_browser_running: "Skipped — browser is open",
   skipped_no_access: "Skipped — needs administrator rights",
   partial: "Partly cleaned — some files could not be removed",
+  stopped_time_limit: "Not finished — the clean reached its time limit",
   failed: "Failed",
 };
 

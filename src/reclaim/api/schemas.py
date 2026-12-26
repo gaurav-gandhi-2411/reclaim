@@ -1027,6 +1027,7 @@ class DigestResponse(BaseModel):
     bytes_removed: int
     files_in_use: int
     entries_failed: int
+    unfinished: int  # items the time limit left for the next clean
     excluded_entries: int
     cleaned: list[DigestCleanedOut]
     skipped: list[DigestSkippedOut]
@@ -1144,6 +1145,8 @@ class RegenerableCleanResponse(BaseModel):
     # the run otherwise).
     excluded: list[str] = Field(default_factory=list)
     excluded_applied: int = 0
+    # Items a scheduled run left because its time limit came first (their status says so too).
+    unfinished: list[str] = Field(default_factory=list)
 
 
 class RegenerableStartResponse(BaseModel):
