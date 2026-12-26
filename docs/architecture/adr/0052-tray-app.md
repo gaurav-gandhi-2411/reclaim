@@ -139,3 +139,11 @@ Facts found in the code before deciding (all on `main`, 20 Dec 2026):
   contradicts the icon, and an unreadable record reads "unknown" instead of "none recorded yet".
 - The Win32 layer now has tests, driven through its window procedure with stand-ins. `run` refuses under
   pytest.
+
+## Addendum (27 Dec 2026): starts at sign-in
+
+- The installer adds a per-user `Run` entry (`reclaim.exe tray`). It opens no window, because the exe is
+  built with `--windows-console-mode=attach`. The user can switch it off under Settings > Apps > Startup.
+- A first install does not start the tray; the next sign-in does.
+- An upgrade asks a running tray to close through its own window, then starts the new one.
+- The uninstaller already ended every `reclaim.exe` before removing files; it now removes the entry too.
