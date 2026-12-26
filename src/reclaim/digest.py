@@ -4,13 +4,14 @@ from __future__ import annotations
 # Pure and read-only: it reads the audit log every clean already writes and stores nothing of its
 # own. A line that cannot be parsed is skipped; an unreadable log is "no runs", never an error.
 import json
-import math
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 WINDOW_S = 7 * 86400.0
 WINDOW_H = 168
+_PATH_SUFFIX = re.compile(r"\s*\([^()]*[\\/].*\)\s*$", re.DOTALL)
 _FUTURE_SKEW_S = 600.0  # a row stamped further ahead than this is a clock error, not this week
 
 # Statuses worth telling the user about, in the words the digest shows. The others (a tool that
@@ -49,7 +50,16 @@ class CleanDigest:
 
 
 def _count(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    ok = isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2**63
+    return value if ok else 0  # type: ignore[return-value]  # narrowed by `ok`
+
+
+def _label(row: Mapping[str, object], key: str) -> str:
+    """The item's label without the folder some labels carry ("Old temp files (D:\\x\\tmp)"):
+    that folder can be an excluded one, and the digest never shows a path. Characters that
+    cannot be sent as UTF-8 become "?"."""
+    text = _PATH_SUFFIX.sub("", str(row.get("label") or key))
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _rows(path: Path) -> Iterable[dict[str, object]]:
@@ -76,7 +86,7 @@ def clean_digest(audit_log: Path, now: float) -> CleanDigest:
         ts, run, key = row.get("ts"), row.get("run_id"), row.get("key")
         if row.get("apply") is not True or row.get("summary") or not isinstance(run, str):
             continue
-        if isinstance(ts, bool) or not isinstance(ts, int | float) or not math.isfinite(ts):
+        if isinstance(ts, bool) or not isinstance(ts, int | float):  # NaN fails the range below
             continue
         if not isinstance(key, str) or not now - WINDOW_S <= ts <= now + _FUTURE_SKEW_S:
             continue
@@ -91,12 +101,16 @@ def clean_digest(audit_log: Path, now: float) -> CleanDigest:
         for key, row in items[run].items():
             freed[key] = freed.get(key, 0) + _count(row.get("bytes_removed"))
             newest[key] = row
-    cleaned = [Cleaned(str(newest[k].get("label") or k), n) for k, n in freed.items() if n > 0]
-    skipped = [
-        Skipped(str(row.get("label") or key), SKIP_REASONS[str(row.get("status"))])
+    by_label: dict[str, int] = {}  # two temp folders are one line once their paths are gone
+    for k, n in freed.items():
+        if n > 0:
+            name = _label(newest[k], k)
+            by_label[name] = by_label.get(name, 0) + n
+    skipped = {
+        Skipped(_label(row, key), SKIP_REASONS[str(row.get("status"))])
         for key, row in newest.items()
         if str(row.get("status")) in SKIP_REASONS
-    ]
+    }
     excluded = [row.get("excluded") for row in newest.values()]
     return CleanDigest(
         runs=len(items),
@@ -105,6 +119,9 @@ def clean_digest(audit_log: Path, now: float) -> CleanDigest:
         files_in_use=sum(_count(r.get("files_skipped_in_use")) for r in newest.values()),
         entries_failed=sum(_count(r.get("entries_failed")) for r in newest.values()),
         excluded_entries=sum(len(e) for e in excluded if isinstance(e, list)),
-        cleaned=sorted(cleaned, key=lambda c: (-c.bytes_removed, c.label)),
-        skipped=sorted(skipped, key=lambda s: s.label),
+        cleaned=sorted(
+            (Cleaned(name, n) for name, n in by_label.items()),
+            key=lambda c: (-c.bytes_removed, c.label),
+        ),
+        skipped=sorted(skipped, key=lambda s: (s.label, s.reason)),
     )

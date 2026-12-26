@@ -119,27 +119,30 @@ def names_excluded(root: growth.Root, patterns: list[str]) -> bool:
     return False
 
 
-def _excluded_growth(config: Config, store_path: Path, window_s: float, now: float) -> int:
-    """Growth of the single "Excluded projects" aggregate over the window (0 when unknown).
+def _excluded_growth(
+    config: Config, store_path: Path, window_s: float, now: float, max_end_age_h: float
+) -> tuple[int, int]:
+    """`(on this volume, on an unknown volume)`: growth of the single "Excluded projects"
+    aggregate over the window, in one of the two places (0 when unknown).
     This number is the only thing an alert may say about excluded projects. The aggregate is one
     series for the whole machine, not per volume: it is reported only when the store tracks
-    exactly one volume (then it can only be that volume's); with several it is omitted rather
-    than attributed to a volume it may not belong to."""
+    exactly one volume (then it can only be that volume's); with several it is never shown, and
+    only stops a folder from being called the main cause."""
     g = config.growth
     try:
         with growth.GrowthStore(store_path, read_only=True) as store:
             series = store.load_series()
     except sqlite3.Error:
-        return 0
-    if sum(1 for ks in series.values() if ks.root.kind == "volume") != 1:
-        return 0
+        return 0, 0
+    one_volume = sum(1 for ks in series.values() if ks.root.kind == "volume") == 1
     for ks in series.values():
         if ks.root.kind == "excluded":
             res = growth.window_growth(
-                ks.points, now, window_s, g.max_start_slack_h * 3600.0, g.max_end_age_h * 3600.0
+                ks.points, now, window_s, g.max_start_slack_h * 3600.0, max_end_age_h * 3600.0
             )
-            return max(res[0], 0) if res else 0
-    return 0
+            grown = max(res[0], 0) if res else 0
+            return (grown, 0) if one_volume else (0, grown)
+    return 0, 0
 
 
 def _cause_sentence(
@@ -152,21 +155,24 @@ def _cause_sentence(
     total: int | None,
     *,
     need_cause: bool = False,
+    max_end_age_h: float | None = None,
 ) -> str | None:
     """The cause-named sentence for the net growth `total` of `volume` over `window_h` hours
     (ADR-0050), from the already exclusion-filtered `series`. `total=None` (the volume has no
     fresh figure) falls back to the sum of the growing folders. With `need_cause`, None when no
     folder reaches 1 GiB (the 80% line then stays silent, as before)."""
     g = config.growth
+    end_h = g.max_end_age_h if max_end_age_h is None else max_end_age_h
     rows = growth.growth_report(
-        series, window_h * 3600.0, now, g.max_start_slack_h * 3600.0, g.max_end_age_h * 3600.0
+        series, window_h * 3600.0, now, g.max_start_slack_h * 3600.0, end_h * 3600.0
     ).rows
     positive = sum(r.growth for r in growth.non_nested(rows) if r.growth > 0)
     net = positive if total is None else total
-    cause = cause_text.classify(net, growth.contributors(rows, cause_text.MAX_NAMED), positive)
-    if need_cause and cause.kind == "none":
+    top = growth.contributors(rows, cause_text.MAX_NAMED)
+    if need_cause and not any(c.growth >= cause_text.MIN_ITEM_BYTES for c in top):
         return None
-    excluded = _excluded_growth(config, store_path, window_h * 3600.0, now)
+    excluded, unplaced = _excluded_growth(config, store_path, window_h * 3600.0, now, end_h)
+    cause = cause_text.classify(net, top, positive, excluded=excluded, unplaced=unplaced)
     name = volume.rstrip("\\/") or volume
     return cause_text.describe(name, net, window_h / 24, cause, excluded)
 
@@ -218,11 +224,13 @@ def recent_growth_line(
     volume: str,
     *,
     window_h: int = RECENT_WINDOW_H,
+    max_end_age_h: float | None = None,
 ) -> str | None:
     """`C: grew 18.0 GiB in 3 days, mostly <folder> (agent scratch for <project>)` for the 80%
     toast and, over 7 days, the weekly digest
     (the cause rule is `cause_text.classify`, ADR-0050), or None when the store has no
-    fresh enough window (the alert freshness limits, not the view's) or no folder grew >= 1 GiB
+    fresh enough window (the alert's freshness limits unless the caller passes `max_end_age_h`:
+    the digest is a view and passes the view's) or no folder grew >= 1 GiB
     (a net-zero volume with a growing folder still gets its line, as on main).
     Never raises."""
     if not config.growth.enabled:
@@ -232,12 +240,13 @@ def recent_growth_line(
         if series is None:
             return None
         g = config.growth
+        end_h = g.max_end_age_h if max_end_age_h is None else max_end_age_h
         report = growth.growth_report(
             series,
             window_h * 3600.0,
             now,
             g.max_start_slack_h * 3600.0,
-            g.max_end_age_h * 3600.0,
+            end_h * 3600.0,
         )
         delta = next(
             (v for v in report.volumes if v.status == "ok" and _same(v.volume, volume)), None
@@ -251,6 +260,7 @@ def recent_growth_line(
             now,
             None if delta is None else delta.delta,
             need_cause=True,
+            max_end_age_h=end_h,
         )
     except Exception:
         logger.warning("growth.recent_line_failed", exc_info=True)

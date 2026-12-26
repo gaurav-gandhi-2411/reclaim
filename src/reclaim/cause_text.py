@@ -31,7 +31,12 @@ class Cause:
 
 
 def classify(
-    total: int, contributors: Sequence[growth.GrowthRow], positive: int | None = None
+    total: int,
+    contributors: Sequence[growth.GrowthRow],
+    positive: int | None = None,
+    *,
+    excluded: int = 0,
+    unplaced: int = 0,
 ) -> Cause:
     """The honest cause of the volume's NET growth `total` from the drilled, non-overlapping
     `contributors`. `positive` is the sum of every growing folder (default: the contributors').
@@ -40,18 +45,25 @@ def classify(
     others shrank 20 GiB (net +6) would read "mostly alpha" of a 6 GiB growth, which is false. When
     `positive > total` the result is flagged `offset` and a "majority" is reported as "named" (with
     the sizes), because "mostly" of a net figure that others cancelled is not a true sentence.
-    A `total` that is zero, negative or NaN contributes nothing to the base."""
+    A `total` that is zero, negative or NaN contributes nothing to the base.
+
+    `excluded` is what excluded projects on this volume grew: it counts as growth, so a folder is
+    never "mostly" the cause when they grew more. `unplaced` is excluded growth that may be on
+    another volume: it can only turn "mostly X" into X with its size."""
     big = sorted((c for c in contributors if c.growth >= MIN_ITEM_BYTES), key=lambda c: -c.growth)
-    if not big:
-        return Cause("none")
     pos = positive if positive is not None else sum(c.growth for c in contributors if c.growth > 0)
     net = total if total > 0 else 0  # NaN and negatives are not a base
-    base = max(net, pos)
-    offset = pos > net
+    base = max(net, pos + excluded)
+    offset = pos + excluded > net
+    if not big:  # many small folders can still explain it together
+        thin = pos >= MIN_ITEM_BYTES and pos >= NAMED_SHARE * base
+        return Cause("spread", (), offset) if thin else Cause("none")
     top = tuple(big[:MAX_NAMED])
     if big[0].growth > MAJORITY_SHARE * base:
-        return Cause("named", top, True) if offset else Cause("majority", top[:1])
-    if sum(c.growth for c in top) >= NAMED_SHARE * base:
+        if offset or big[0].growth <= MAJORITY_SHARE * (base + unplaced):
+            return Cause("named", top, offset)
+        return Cause("majority", top[:1])
+    if sum(c.growth for c in top) + excluded >= NAMED_SHARE * base:
         return Cause("named", top, offset)  # includes a single item at exactly half
     return Cause("spread", (), offset)
 
@@ -94,7 +106,7 @@ def describe(volume: str, total: int, days: float, cause: Cause, excluded_growth
     elif total > 0 and show_excluded and excluded_growth > MAJORITY_SHARE * total:
         return f"{head}, mostly in excluded projects (+{excluded_gib}, not itemised)"
     else:
-        text = f"{head}, cause not attributed (no recent folder history)"
+        text = f"{head}, cause not attributed (the recorded folders do not explain it)"
     if cause.offset:
         text += (
             ", partly offset by other folders shrinking"

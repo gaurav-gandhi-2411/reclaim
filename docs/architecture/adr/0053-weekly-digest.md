@@ -21,7 +21,9 @@ Local only. Excluded projects must never be named.
   up; what was left alone is taken from the newest run that looked at each item.
 - **Skips are shown with a reason only when it means something to the user** (browser open, in use,
   no access, excluded, failed). A tool that is not installed is not listed.
-- **Growth** is the ADR-0050 sentence over 7 days, with the alert's freshness limits.
+- **Growth** is the ADR-0050 sentence over 7 days, with the VIEW's freshness limit (6 h, not the
+  alert's 1 h: snapshots are 4-hourly, so 1 h left the line out most of the time, next to a review
+  list that did show growth). Item labels are shown without the folder path some of them carry.
 - **Forecast: a fixed "no forecast yet" line.** No forecaster has passed the ship gate in
   `evals/forecast`, so no date is printed. It changes only together with one that has.
 - **Review suggestions** are up to three growing folders that have a review category, with their

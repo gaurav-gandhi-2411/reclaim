@@ -34,7 +34,7 @@ of a +6 GiB net when other folders shrank by 20.
   NaN or negative `T` adds nothing to `B`.
 - **spread**: growth exists but no 3 folders explain half of `B`: `..., spread across many folders`.
 - **none**: no folder-level attribution (store has no fresh keys): `..., cause not attributed
-  (no recent folder history)`. Stale keys are dropped by the existing freshness limits, so stale
+  (the recorded folders do not explain it)`. Stale keys are dropped by the existing freshness limits, so stale
   attribution lands here instead of being quoted. If excluded projects grew by more than half
   of `T`, it reads `..., mostly in excluded projects (+18.0 GiB, not itemised)` instead. The 80%
   line stays silent in the none case (as on main) and, unlike the first draft, still shows a cause
@@ -84,3 +84,11 @@ task names, paths and package names are not touched (rename migration 1c).
 - Share of attributed growth: rejected, it makes 10 GiB of a 50 GiB jump read as "mostly".
 - Naming excluded growth by category without names: rejected, any breakdown aids inference.
 - A new protocol URI and handler in this change: deferred (above).
+
+## Addendum (26 Dec 2026, release review)
+
+- **Excluded growth counts in the share base.** Volume +10 GiB, `alpha` +6 and excluded projects
+  +25 used to read "mostly alpha". It now names `alpha` with its size. When several volumes are
+  tracked the aggregate cannot be placed, so it is still not shown, but it can stop "mostly".
+- **Many small folders read "spread across many folders"** when together they explain at least
+  half. Before, no folder over 1 GiB always read as no folder history, which was false.

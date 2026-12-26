@@ -90,7 +90,9 @@ def read_growth(store_path: Path, volume: str, now: float) -> GrowthSummary | No
     points = [
         (float(observed if observed is not None else taken), int(size))
         for taken, size, observed in rows
-        if isinstance(size, int) and isinstance(taken, int | float)
+        if isinstance(size, int)
+        and isinstance(taken, int | float)
+        and isinstance(observed, int | float | None)
     ]
     if len(points) < 2:
         return None
@@ -119,7 +121,10 @@ def read_last_clean(path: Path) -> LastClean | None:
             return None
         if parsed.tzinfo is None:
             return None
-        last = parsed.astimezone(UTC)
+        try:
+            last = parsed.astimezone(UTC)
+        except OverflowError:  # year 1 or 9999 with an offset
+            return None
     pending = data.get("pending_tools", [])
     count = len(pending) if isinstance(pending, list) else 0
     return LastClean(last, count)

@@ -83,6 +83,7 @@ def test_dry_runs_old_runs_future_rows_and_summaries_never_count(tmp_path: Path)
         _row("x", 0, "npm") | {"ts": "yesterday"},
         _row("x", 0, "npm") | {"ts": True},
         _row("x", 0, "npm") | {"ts": float("nan")},
+        _row("x", 0, "npm") | {"ts": 10**400},
         _row("x", 0, "npm") | {"run_id": 7},
         _row("x", 0, "npm") | {"key": None},
     ],
@@ -96,6 +97,23 @@ def test_foreign_field_types_do_not_raise_or_count(tmp_path: Path) -> None:
     row = _row("a", 1, "pip", bytes_removed="many", excluded="C:\\x", entries_failed=-3)
     d = digest.clean_digest(_log(tmp_path, row), NOW)
     assert (d.runs, d.bytes_removed, d.excluded_entries, d.entries_failed) == (1, 0, 0, 0)
+
+
+def test_labels_never_carry_a_path_and_always_encode(tmp_path: Path) -> None:
+    log = _log(
+        tmp_path,
+        _row("a", 1, "temp0", bytes_removed=5, label="Old temp files (C:\\t (x86)\\tmp)"),
+        _row("a", 1, "temp1", bytes_removed=3, label="Old temp files (D:\\secretproj\\tmp)"),
+        _row("a", 1, "crash0", "skipped_excluded", label="Old crash dumps (D:\\secretproj)"),
+        _row("a", 1, "npm", bytes_removed=1, label="npm cache (old)\ud800"),
+        _row("a", 1, "big", bytes_removed=10**400),
+    )
+    d = digest.clean_digest(log, NOW)
+    assert [(c.label, c.bytes_removed) for c in d.cleaned] == [
+        ("Old temp files", 8),
+        ("npm cache (old)?", 1),
+    ]
+    assert [(s.label, s.reason) for s in d.skipped] == [("Old crash dumps", "you excluded it")]
 
 
 def test_a_missing_log_is_no_runs(tmp_path: Path) -> None:
@@ -118,7 +136,9 @@ def test_endpoint_reports_the_week_and_never_names_an_excluded_project(
     monkeypatch.setattr(digest_api.regenerable, "DEFAULT_AUDIT_LOG_PATH", log)
     monkeypatch.setattr(digest_api.time, "time", lambda: NOW)
     monkeypatch.setattr(
-        growth_alerts, "recent_growth_line", lambda *_a, **kw: f"window {kw['window_h']}"
+        growth_alerts,
+        "recent_growth_line",
+        lambda *_a, **kw: f"{kw['window_h']} {kw['max_end_age_h']}",
     )
 
     def _r(label: str, link: str | None) -> GrowthRowOut:
@@ -144,7 +164,7 @@ def test_endpoint_reports_the_week_and_never_names_an_excluded_project(
     config.safety.deny.append("*secret_proj*")
     body = _client(tmp_path, tmp_path / "none.sqlite3", config).get("/api/digest").json()
     assert (body["runs"], body["bytes_removed"]) == (1, 7)
-    assert body["growth"] == "window 168"
+    assert body["growth"] == "168 6.0"  # the view limit, not the alert's
     assert [r["label"] for r in body["review"]] == ["p0", "p1", "p2"]
     assert body["forecast"].startswith("No forecast yet")
     assert "secret" not in json.dumps(body)

@@ -1695,6 +1695,7 @@ def _digest_growth_line(config: Config) -> str | None:
         time.time(),
         growth_alerts.system_volume(),
         window_h=digest.WINDOW_H,
+        max_end_age_h=config.growth.view_max_end_age_h,
     )
 
 
