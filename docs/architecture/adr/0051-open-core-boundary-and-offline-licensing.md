@@ -1,6 +1,6 @@
 # ADR-0051: Open-core boundary and offline licensing
 
-Status: proposed (roadmap item 2e; owner review pending). Scope: `docs/open-core.md`,
+Status: accepted (roadmap item 2e; the owner confirmed it on 26 Dec 2026, see the addendum). Scope: `docs/open-core.md`,
 `src/reclaim/licensing.py`, `tests/test_licensing.py`.
 
 ## Context

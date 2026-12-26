@@ -5,7 +5,7 @@ from __future__ import annotations
 #   python scripts/issue_license.py issue  --private-key D:/keys/signing.pem --licensee "T-017"
 # `issue` makes a Pro key valid for one year unless told otherwise, which is what beta testers get
 # (owner decision, 26 Dec 2026). The key is checked with the product's own verifier before it is
-# printed. The private key stays outside the repository: a path inside it is refused. Nothing here
+# printed. The private key stays outside every repository: such a path is refused. Nothing here
 # touches the network, and no key does anything while licensing.BETA_ALL_UNLOCKED is True.
 import argparse
 import json
@@ -37,9 +37,12 @@ def add_months(day: date, months: int) -> date:
 
 
 def outside_repo(path: Path) -> Path:
-    if path.resolve().is_relative_to(ROOT):
-        raise SystemExit(f"refused: {path} is inside the repository; keep the private key outside")
-    return path
+    """Refuses a path in this or any other checkout: a worktree next to this one pushes to the same
+    public repository."""
+    plain = Path(str(path).removeprefix("\\\\?\\")).resolve()
+    if plain.is_relative_to(ROOT) or any((d / ".git").exists() for d in plain.parents):
+        raise SystemExit(f"refused: {path} is inside a repository; keep the private key outside")
+    return plain
 
 
 def keygen(path: Path) -> str:
@@ -101,13 +104,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "keygen":
         print(f"public key (licensing.PUBLIC_KEY_HEX): {keygen(path)}")
         return 0
-    if not args.no_expiry and args.months < 1:
-        ap.error("--months must be at least 1")
+    if not args.no_expiry and not 1 <= args.months <= 120:
+        ap.error("--months must be between 1 and 120")
+    if not args.licensee.strip():
+        ap.error("--licensee must not be empty")
     key = serialization.load_pem_private_key(path.read_bytes(), password=None)
     if not isinstance(key, Ed25519PrivateKey):
         raise SystemExit("refused: not an Ed25519 private key")
     months = None if args.no_expiry else args.months
     today = datetime.now(UTC).date()
+    if public_hex(key) != licensing.PUBLIC_KEY_HEX:
+        print(
+            "warning: this signing key does not belong to licensing.PUBLIC_KEY_HEX. "
+            "The product as it is now will reject the license key below.",
+            file=sys.stderr,
+        )
     print(issue(key, args.licensee, edition=args.edition, months=months, today=today))
     return 0
 

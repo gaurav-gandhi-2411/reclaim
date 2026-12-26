@@ -26,7 +26,9 @@ def test_a_beta_testers_key_is_pro_for_one_year(
     assert tool.main(["keygen", "--private-key", str(pem)]) == 0
     public = _public(capsys)
     assert tool.main(["issue", "--private-key", str(pem), "--licensee", "T-017"]) == 0
-    text = capsys.readouterr().out.strip()
+    printed = capsys.readouterr()
+    text = printed.out.strip()
+    assert "will reject the license key" in printed.err  # the product ships a placeholder key
 
     today = datetime.now(UTC).date()
     lic = verify_license(text, now=today, public_key_hex=public)
@@ -44,10 +46,15 @@ def test_a_beta_testers_key_is_pro_for_one_year(
 
 
 def test_the_private_key_may_not_live_in_the_repository(tmp_path: Path) -> None:
-    inside = tool.ROOT / "signing.pem"
-    with pytest.raises(SystemExit, match="inside the repository"):
-        tool.main(["keygen", "--private-key", str(inside)])
-    assert not inside.exists()
+    # The other checkout stands for a worktree beside this one, whose .git is a file.
+    other = tmp_path / "other"
+    (other / "docs").mkdir(parents=True)
+    (other / ".git").write_text("gitdir: elsewhere")
+    here = tool.ROOT / "signing.pem"
+    for inside in (str(here), "\\\\?\\" + str(here), str(other / "docs" / "signing.pem")):
+        with pytest.raises(SystemExit, match="inside a repository"):
+            tool.main(["keygen", "--private-key", inside])
+        assert not Path(inside).exists()
 
 
 def test_an_existing_private_key_is_never_overwritten(tmp_path: Path) -> None:
@@ -83,9 +90,23 @@ def test_no_expiry_must_be_asked_for(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert isinstance(lic, License) and lic.expires is None
     with pytest.raises(SystemExit):
         tool.main([*base, "--months", "0"])
+    with pytest.raises(SystemExit):
+        tool.main([*base, "--months", "100000"])
+    with pytest.raises(SystemExit):
+        tool.main([*base, "--licensee", " "])
 
 
 def test_the_product_never_imports_the_issuing_tool() -> None:
     assert licensing.BETA_ALL_UNLOCKED is True
     for path in (tool.ROOT / "src").rglob("*.py"):
         assert "issue_license" not in path.read_text(encoding="utf-8")
+
+
+def test_no_warning_when_the_signing_key_is_the_products(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = tmp_path / "signing.pem"
+    tool.main(["keygen", "--private-key", str(pem)])
+    monkeypatch.setattr(licensing, "PUBLIC_KEY_HEX", _public(capsys))
+    tool.main(["issue", "--private-key", str(pem), "--licensee", "T-017"])
+    assert capsys.readouterr().err == ""

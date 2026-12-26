@@ -137,7 +137,8 @@ def test_a_deeply_nested_signed_payload_is_rejected_without_raising() -> None:
 def test_a_key_from_the_future_is_rejected_but_a_time_zone_is_not() -> None:
     assert isinstance(_verify(_key(issued="2027-01-16")), License)  # already tomorrow elsewhere
     assert "future" in _verify(_key(issued="2027-01-17")).reason  # type: ignore[union-attr]
-    assert isinstance(_verify(_key(issued="2027-01-10", expires="2027-01-09")), Invalid)
+    backwards = _verify(_key(issued="2027-01-16", expires="2027-01-15"))
+    assert backwards == Invalid("The license dates are malformed.")  # not merely expired
 
 
 def test_without_the_crypto_library_no_key_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:

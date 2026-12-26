@@ -116,7 +116,7 @@ This PR adds neither the plugin loader nor any gating call. It adds only the lic
   build until a paid edition ships.** Nobody loses a feature by updating during the beta.
 - When gating starts, it applies to builds released after that point.
 - **Beta testers get Pro free for one year** (owner decision, 26 Dec 2026). Each gets a key that
-  expires 12 months after it is issued, so the year starts when paid editions ship and not
+  expires 12 months after it is issued. Issue it when paid editions ship: the year starts then and not
   while everything is unlocked anyway. The owner issues it with
   `python scripts/issue_license.py issue --private-key <file outside the repo> --licensee <id>`.
 - Whatever happens to a license, the safety features, manifests, vault and every past restore keep
