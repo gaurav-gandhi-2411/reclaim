@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # ADR-0055: a scheduled clean stops itself before Task Scheduler would, between two files, and says
 # so; and the TEMP step reads each folder once without changing what it deletes.
+import dataclasses
 import json
 import os
 import random
@@ -167,6 +168,41 @@ def test_a_stop_inside_the_last_pytest_folder_is_reported_as_a_stop(
     assert 0 < len(left) < 5
     assert footer["items"]["pytest0"] == "stopped_time_limit" and footer["stopped_at_time_limit"]
     assert "pytest0" in report.unfinished_keys
+
+
+@pytest.mark.parametrize("budget", [4.5, 9.5, 14.5])
+def test_the_pytest_step_stops_while_it_is_still_looking(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: float
+) -> None:
+    """Its walks and the open-file probe did not look at the clock: with a large folder the step
+    ran past the limit, and then said "only partly removed" about a folder it had not touched."""
+    root = home / "pytest-of-someone"
+    for i in range(5):
+        _file(root / "pytest-3" / f"d{i}" / "f")
+    _age_dirs(root)
+    clock = Clock()
+    real_lstat = rg._is_reparse
+
+    def slow(st: object) -> bool:
+        clock.t += 0.5  # every entry looked at costs time
+        return real_lstat(st)  # type: ignore[arg-type]
+
+    env = _env(
+        home,
+        clock,
+        budget,
+        temp_roots=(),
+        pytest_temp_roots=(root,),
+        pytest_temp_mode="delete",
+        has_open_handle=lambda _p: False,
+    )
+    monkeypatch.setattr(rg, "_is_reparse", slow)
+    env = dataclasses.replace(env, deadline=budget)
+    result = rg._run_pytest_temp(root, "pytest0", "x", env, apply=True)
+    assert clock.t <= budget + 1.0
+    assert result.status == "stopped_time_limit"
+    assert result.files_removed == 0 and len(_files(root)) == 5
+    assert "partly removed" not in result.detail
 
 
 def test_no_limit_and_an_unused_limit_give_the_same_result(home: Path, tmp_path: Path) -> None:

@@ -194,13 +194,13 @@ def create_app(
         # but there's no reason to cache it either) — the first-run screen's "License &
         # no-warranty terms" link. 404s gracefully rather than crashing if the file is missing
         # (e.g. a dev checkout mid-Stage-2, before the license lands).
-        license_path = Path("LICENSE")
+        license_path = data_root() / "LICENSE"
         if not license_path.exists():
             return JSONResponse(status_code=404, content={"detail": "LICENSE file not found"})
         text = license_path.read_text(encoding="utf-8")
         # ADR-0049: LICENSE is the verbatim Apache-2.0 text; the data-deletion notice the link
         # promises ("no-warranty terms") lives in NOTICE, so it is served first when present.
-        notice_path = Path("NOTICE")
+        notice_path = data_root() / "NOTICE"
         if notice_path.exists():
             text = notice_path.read_text(encoding="utf-8") + "\n" + "=" * 78 + "\n\n" + text
         return Response(content=text, media_type="text/plain")
@@ -210,7 +210,8 @@ def create_app(
         # Repo-root NOTICES.md (installer copies it to {app}\NOTICES.md — see reclaim.iss), read
         # fresh on every request, same 404-gracefully posture as license_text() above. Linked
         # from the dashboard footer's "Third-party notices" link.
-        notices_path = Path("NOTICES.md")
+        # `data_root()`: the toast button starts the dashboard with no working directory.
+        notices_path = data_root() / "NOTICES.md"
         if not notices_path.exists():
             return JSONResponse(status_code=404, content={"detail": "NOTICES.md file not found"})
         return Response(content=notices_path.read_text(encoding="utf-8"), media_type="text/plain")

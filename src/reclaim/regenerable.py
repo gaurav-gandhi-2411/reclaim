@@ -615,7 +615,11 @@ def _scan_tree(
     `guarded` are then incomplete, and `newest_mtime` is that entry's.
 
     `unexamined` names the first folder or entry that could not be read: nobody knows how old
-    it is or whether a repository sits in it, so the caller must leave the whole tree alone."""
+    it is or whether a repository sits in it, so the caller must leave the whole tree alone.
+
+    Folder dates come from the parent's listing, which NTFS refreshes only once the folder itself
+    was opened. The exclusion walk before this one does that; without it, an old-dated file that was
+    just copied into a subfolder would look old."""
     require_loaded("inspect a temp folder")
     info = _TreeInfo()
     try:
@@ -1382,6 +1386,7 @@ def _any_open_handle(top: str, env: RegenerableEnv) -> str | None:
         except OSError as exc:
             return f"cannot list {to_display(current)}: {type(exc).__name__}"
         for entry in entries:
+            env.check_time()  # outside the `try`: a stop is not a reason
             try:
                 est = entry.stat(follow_symlinks=False)
                 if _is_reparse(est):
@@ -1461,11 +1466,15 @@ def _run_pytest_temp(
         if env.seconds_left() <= 0:
             stopped = True
             break
-        hit = subtree_exclusion_match(child, env.excluded_patterns)
-        if hit is not None:
+        try:
+            hit = subtree_exclusion_match(child, env.excluded_patterns, tick=env.check_time)
+            info = None if hit is not None else _scan_tree(child, tick=env.check_time)
+        except _TimeLimitReachedError:
+            stopped = True
+            break
+        if info is None:
             result.excluded.append(f"{child} :: {hit}")
             continue
-        info = _scan_tree(child)
         age = now - info.newest_mtime
         qualifies = age >= env.pytest_temp_min_age_seconds and info.newest_mtime > 0
         if len(listing) < _MAX_LISTED_PYTEST_DIRS:
@@ -1488,15 +1497,19 @@ def _run_pytest_temp(
             result.bytes_removed += info.size
             result.files_removed += info.files
             continue
-        reason = _any_open_handle(child, penv)
+        try:
+            reason = _any_open_handle(child, penv)
+            # ADR-0036: re-scan AFTER the (slow) handle probe, immediately before the delete -- a
+            # directory touched since the plan (any file newer) is in use, even with no handle now.
+            live = info if reason is not None else _scan_tree(child, tick=env.check_time)
+        except _TimeLimitReachedError:
+            stopped = True
+            break
         if reason is not None:
             in_use += 1
             _record_skip(result, child)
             left_reasons.append(f"{entry.name} left whole: {reason[:200]}")
             continue
-        # ADR-0036: re-scan AFTER the (slow) handle probe, immediately before the delete -- a
-        # directory touched since the plan (any file newer) is in use, even with no handle now.
-        live = _scan_tree(child)
         if (
             live.newest_mtime != info.newest_mtime
             or live.unexamined is not None
@@ -1507,12 +1520,13 @@ def _run_pytest_temp(
             left_reasons.append(f"{entry.name} left whole: touched since it was planned")
             continue
         result.applied_paths.append(child)
-        skipped_before = result.files_skipped_in_use
+        skipped_before, removed_before = result.files_skipped_in_use, result.files_removed
         try:
             _delete_tree_contents(child, env=penv, result=result, remove_top=True, enforce_age=True)
         except _TimeLimitReachedError:  # what went is counted; the loop starts no other
             stopped = True
-            left_reasons.append(f"{entry.name} only partly removed")
+            if result.files_removed > removed_before:
+                left_reasons.append(f"{entry.name} only partly removed")
             break
         if not still_present(child):
             dirs_removed += 1

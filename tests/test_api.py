@@ -201,6 +201,23 @@ def test_license_route_serves_the_data_deletion_notice_then_the_license(tmp_path
     assert response.text.rstrip().endswith("limitations under the License.")
 
 
+def test_license_pages_open_whatever_folder_the_dashboard_was_started_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The toast button starts the app with System32 as its folder: both pages were 404."""
+    install, elsewhere = tmp_path / "install", tmp_path / "elsewhere"
+    install.mkdir()
+    elsewhere.mkdir()
+    for name in ("LICENSE", "NOTICE", "NOTICES.md"):
+        (install / name).write_text(f"{name} text", encoding="utf-8")
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    monkeypatch.setattr("reclaim.api.app.data_root", lambda: install)
+    monkeypatch.chdir(elsewhere)
+    assert "LICENSE text" in client.get("/LICENSE").text
+    assert "NOTICE text" in client.get("/LICENSE").text
+    assert client.get("/NOTICES").text == "NOTICES.md text"
+
+
 def test_license_route_serves_the_license_alone_without_a_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
