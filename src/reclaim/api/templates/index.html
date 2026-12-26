@@ -348,6 +348,19 @@
       <!-- BH5 (2026-08-26 audit): R5's disk-space toast notification shipped with no way to turn
            it on -- no config.default.toml section, no toggle here. This closes the second half
            (the config.default.toml section is packaging/config.default.toml's own fix). -->
+      <!-- ADR-0057: beta report. Loading, error and result all go to #beta-report-status and
+           #beta-report-result (initBetaReport in app.js). -->
+      <section class="rc-settings-panel" aria-labelledby="beta-report-heading">
+        <h2 id="beta-report-heading">Beta report</h2>
+        <p>A file you can send us if you want to: how much each weekly clean freed, how full your drives were over time, and how often something went wrong. It has no folder or file names. Nothing is sent from here; you see the whole file first and decide.</p>
+        <button id="beta-report-btn" type="button" class="rc-btn rc-btn-secondary">Export beta report</button>
+        <p id="beta-report-status" class="rc-meta" role="status" aria-live="polite"></p>
+        <div id="beta-report-result" hidden>
+          <pre class="rc-snippet rc-snippet-tall" tabindex="0" aria-label="The whole beta report"><code id="beta-report-text"></code></pre>
+          <button id="beta-report-save" type="button" class="rc-btn rc-btn-primary">Save this file</button>
+        </div>
+      </section>
+
       <!-- Run spec Phase C: connect an AI assistant. Text with copy buttons only: Reclaim never
            edits a client's config file. -->
       <section class="rc-settings-panel" aria-labelledby="assistant-heading">

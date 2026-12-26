@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from reclaim.api import ai_orchestration, digest_api, growth_api, service, task_health_api
+from reclaim.api import ai_orchestration, beta_api, digest_api, growth_api, service, task_health_api
 from reclaim.api.schemas import (
     AIAnalysisStatusOut,
     AISuggestionsResponse,
@@ -17,6 +17,7 @@ from reclaim.api.schemas import (
     ApplyRequest,
     ApplyStatusOut,
     AutoCleanSettingOut,
+    BetaReportResponse,
     CandidatesResponse,
     CandidatesWarmStatusOut,
     CategoryExplanationResponse,
@@ -863,6 +864,15 @@ def growth_changes(
 def weekly_digest(request: Request) -> DigestResponse:
     """The last 7 days: what the cleans removed and left alone, and what grew. Read-only."""
     return digest_api.build_digest(get_state(request))
+
+
+# --- Beta report (ADR-0057) --------------------------------------------------------------------
+
+
+@router.get("/beta-report", response_model=BetaReportResponse)
+def beta_report_text(request: Request) -> BetaReportResponse:
+    """The text the "Export beta report" button shows and saves. Read-only; nothing is sent."""
+    return beta_api.build_beta_report(get_state(request))
 
 
 # --- Update check (opt-in; see PRIVACY.md's "Updates" section) ---------------------------------

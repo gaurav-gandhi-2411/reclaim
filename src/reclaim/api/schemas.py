@@ -901,6 +901,13 @@ class UpdateCheckResponse(BaseModel):
     release_url: str
 
 
+class BetaReportResponse(BaseModel):
+    """The beta report as the exact file text (ADR-0057): no paths, names or messages."""
+
+    file_name: str
+    text: str
+
+
 # --- G25: bug-report diagnostics ----------------------------------------------------------------
 
 

@@ -1133,6 +1133,11 @@ a:active {
   margin: 0 0 var(--rc-space-2);
 }
 
+.rc-snippet-tall {
+  max-height: 24rem;
+  overflow-y: auto;
+}
+
 /* --- Toolbar / filters ----------------------------------------------------------------------------- */
 
 .rc-toolbar {

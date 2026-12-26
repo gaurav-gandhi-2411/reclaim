@@ -1980,6 +1980,45 @@ function initHowItWorks() {
   });
 }
 
+// --- Beta report (ADR-0057) ---------------------------------------------------------------------
+//
+// Shows the whole file first; what is saved is exactly the text on screen. Nothing is sent.
+
+function initBetaReport() {
+  const button = document.getElementById("beta-report-btn");
+  const status = document.getElementById("beta-report-status");
+  const result = document.getElementById("beta-report-result");
+  const text = document.getElementById("beta-report-text");
+  let fileName = null;
+
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    result.hidden = true;
+    status.textContent = "Collecting…";
+    try {
+      const report = await api("/api/beta-report");
+      fileName = report.file_name;
+      text.textContent = report.text;
+      result.hidden = false;
+      status.textContent = "This is the whole file. Nothing has been saved or sent yet.";
+    } catch (err) {
+      status.textContent = `The report could not be made: ${err.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById("beta-report-save").addEventListener("click", () => {
+    const blob = new Blob([text.textContent], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = fileName;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    status.textContent = `Saved as ${fileName} in your downloads folder. It has not been sent.`;
+  });
+}
+
 // --- Copy diagnostics (G25) ----------------------------------------------------------------------
 
 // Paths/counts/metadata only, never file contents -- see DiagnosticsResponse's docstring and
@@ -2352,6 +2391,7 @@ export {
   initGrowthPanel,
   loadDigestPanel,
   showDigestFromLink,
+  initBetaReport,
   simpleGrowthLineText,
   reviewFilterFromLink,
   loadQuickClean,
@@ -4117,6 +4157,7 @@ function init() {
   initSimpleMode();
   initHowItWorks();
   initDiagnostics();
+  initBetaReport();
   initModeControls();
   initFirstRun();
   initRecoveryBanner();
