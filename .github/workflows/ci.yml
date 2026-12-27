@@ -87,7 +87,7 @@ jobs:
         run: uv run mypy
 
       - name: Pytest + AI/MCP safety gates
-        run: uv run pytest tests/ evals/test_ai_safety_gate.py evals/test_mcp_safety_gate.py -v --junitxml=pytest-results.xml
+        run: uv run pytest tests/ evals/test_ai_safety_gate.py evals/test_mcp_safety_gate.py evals/test_ai_document_similarity_gate.py evals/test_ai_image_similarity.py evals/test_ai_screenshot_ocr_degradation_gate.py evals/test_ai_version_chain_gate.py evals/test_assistant_planner_eval.py evals/test_candidate_generation.py evals/test_executor_e2e.py evals/test_retention.py evals/test_scanner_perf.py -v --junitxml=pytest-results.xml
 
       - name: Fail if this job collected/ran zero tests
         run: uv run python scripts/check_junit_nonzero.py pytest-results.xml

@@ -149,6 +149,19 @@ _SAFETY_GATE_FILES: tuple[str, ...] = (
     "evals/test_default_enabled_category_floor_gate.py",
     "evals/growth/test_growth_eval.py",
     "evals/test_relocate_gate.py",
+    # Added 27 Dec 2026: these ran nowhere, and one had been wrong since August.
+    # tests/test_evals_are_wired.py now fails for an eval file that no list names.
+    "evals/test_dedup.py",
+    "evals/test_candidate_generation.py",
+    "evals/test_candidate_generation_perf.py",
+    "evals/test_executor_e2e.py",
+    "evals/test_retention.py",
+    "evals/test_scanner_perf.py",
+    "evals/test_assistant_planner_eval.py",
+    "evals/test_ai_document_similarity_gate.py",
+    "evals/test_ai_image_similarity.py",
+    "evals/test_ai_screenshot_ocr_degradation_gate.py",
+    "evals/test_ai_version_chain_gate.py",
 )
 
 _STEPS: tuple[tuple[str, Sequence[str]], ...] = (
