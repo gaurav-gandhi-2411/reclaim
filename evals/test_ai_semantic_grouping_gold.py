@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("PIL")
-pytest.importorskip("torch")
+pytest.importorskip("onnxruntime")
 
 from ai_fixtures.copydays_loader import discover_copydays_images
 

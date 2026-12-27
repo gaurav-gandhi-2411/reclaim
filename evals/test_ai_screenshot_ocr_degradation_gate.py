@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -186,6 +187,8 @@ def test_degraded_real_content_never_tags_transient_ui(tmp_path: Path) -> None:
     )
 
     report_path = Path("reports/ai/screenshot_ocr_degradation_tier.json")
+    if os.environ.get("RECLAIM_WRITE_EVAL_REPORTS") != "1":
+        return  # the checks above are the gate; an ordinary run must not rewrite a tracked file
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(
         json.dumps(

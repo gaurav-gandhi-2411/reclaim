@@ -23,7 +23,11 @@ from collections.abc import Sequence
 
 _JUNIT_PATH = "pytest-results.xml"
 
-# Every one of these four eval files is fast and deterministic (no [ai] extra, no network, no
+# Not here, because they take minutes: test_e2e_scale.py, test_scanner_memory.py and
+# test_candidate_generation_perf.py run in CI only. The four image and document gates at the end of
+# the list need the [ai] extra.
+#
+# Every one of the first four eval files is fast and deterministic (no [ai] extra, no network, no
 # real model download -- verified: all four collect and pass with zero AI dependencies
 # installed) specifically so there is no excuse to skip them in a quick local pre-push check.
 # The rest of evals/ (gold-set/operating-point measurements) is deliberately NOT here -- those
@@ -149,6 +153,18 @@ _SAFETY_GATE_FILES: tuple[str, ...] = (
     "evals/test_default_enabled_category_floor_gate.py",
     "evals/growth/test_growth_eval.py",
     "evals/test_relocate_gate.py",
+    # Added 27 Dec 2026: these ran nowhere, and one had been wrong since August.
+    # tests/test_evals_are_wired.py now fails for an eval file that no list names.
+    "evals/test_dedup_pipeline.py",
+    "evals/test_candidate_generation.py",
+    "evals/test_executor_e2e.py",
+    "evals/test_retention.py",
+    "evals/test_scanner_perf.py",
+    "evals/test_assistant_planner_eval.py",
+    "evals/test_ai_document_similarity_gate.py",
+    "evals/test_ai_image_similarity.py",
+    "evals/test_ai_screenshot_ocr_degradation_gate.py",
+    "evals/test_ai_version_chain_gate.py",
 )
 
 _STEPS: tuple[tuple[str, Sequence[str]], ...] = (

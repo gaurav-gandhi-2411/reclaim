@@ -14,6 +14,7 @@ from reclaim.dedup import find_duplicate_clusters, generate_duplicate_candidates
 from reclaim.index import ScanIndex
 from reclaim.models import Candidate, DuplicateCluster, Mode, Tier
 from reclaim.safety import SafetyValidator
+from reclaim.safety_env import register_sandbox_root
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,6 +29,8 @@ def dedup_root() -> Iterator[Path]:
     """
     root = _REPO_ROOT / "data" / "_test_scratch" / f"dedup_{uuid.uuid4().hex}"
     root.mkdir(parents=True, exist_ok=True)
+    # A checkout below the user's profile is refused otherwise; this one folder is the test's own.
+    register_sandbox_root(root)
     try:
         yield root
     finally:
