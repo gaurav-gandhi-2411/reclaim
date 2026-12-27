@@ -99,9 +99,10 @@ An exclusion written as a folder path now covers the folder, not only that spell
   too: a move to another drive would have copied what is behind it.
 - **The vault.** Before a folder in the vault is deleted for good, what is in it is checked against
   today's list, under its old path, as recorded and as it really is now. Where the vault itself lies
-  plays no part. Before, only the old path of the folder itself was checked, so something in it that
-  was excluded later was lost. As with every other refusal, that purge deletes nothing. A copy that
-  cannot be read completely is kept and reported as failed, and the others go.
+  plays no part, nor does what is at the old path today. Links in the copy are matched by name and
+  not gone through: only the link goes. Before, only the old path of the folder itself was checked, so
+  something in it that was excluded later was lost. As with every other refusal, that purge deletes
+  nothing. A copy that cannot be read completely is kept and reported as failed, and the others go.
 - **The assistant's model search** no longer enters an excluded folder through a junction.
 - **What it touches.** Finding where an entry leads opens that folder to ask for its path. Nothing in
   it is listed or read. Entries that are only a name (`project_names`) are never looked up.

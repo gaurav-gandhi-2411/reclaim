@@ -513,13 +513,16 @@ def subtree_exclusion_match(
     limit). An abandoned walk has no answer, so nothing may be deleted on the strength of it.
 
     `known_as`: match the tree under these paths and never under its own, for a folder that is kept
-    somewhere else for a while (the vault)."""
+    somewhere else for a while (the vault). Links in it are matched by name only and never gone
+    through: deleting the copy removes the link, and what it leads to is not in the copy."""
     if not patterns:
         return None
     ordered = tuple(patterns)
     if known_as:
         hits = (_first_hit_any_form(ordered, name, name + "/") for name in known_as)
         hit = next(filter(None, hits), None)
+        if hit is None and _is_link(_io_path(str(root))):
+            return None
     else:
         hit = first_matching_pattern(root, patterns, is_dir=True)
     if hit is not None:
@@ -585,7 +588,7 @@ def subtree_exclusion_match(
                     if not is_dir:
                         # A symlink to a folder is not a directory to scandir. It is not gone
                         # through, but it can carry an exclusion as a junction does.
-                        if entry.is_symlink():
+                        if entry.is_symlink() and not known_as:
                             links = [prefix + entry.name for prefix in prefixes]
                             hit = _junction_text_hit(entry.path, ordered) or _junction_carries(
                                 entry.path, links, ordered
@@ -597,6 +600,8 @@ def subtree_exclusion_match(
                     child_io = os.path.join(current_io, entry.name)  # noqa: PTH118
                     child_entered = entered
                     if entry.is_junction():
+                        if known_as:
+                            continue
                         # Where it leads is matched as text first: a junction into an excluded
                         # folder is a match, and nothing behind it is looked at (ADR-0058).
                         # So is one that an exclusion is written through, or that leads to a
@@ -664,7 +669,7 @@ def subtree_exclusion_match(
 def _link_target(path: str) -> str:
     """The stored target of a link as POSIX text; a relative one (symlinks only) is made whole."""
     target = os.readlink(path)  # noqa: PTH115 -- the extended-length str scandir gave
-    if not os.path.isabs(target):  # noqa: PTH117
+    if not os.path.splitdrive(target)[0]:  # `..\x`, or `\x` on the same drive
         whole = os.path.join(os.path.dirname(path), target)  # noqa: PTH118, PTH120
         target = os.path.normpath(whole)
     return _posix(target).rstrip("/")
@@ -924,6 +929,7 @@ class SafetyValidator:
         is_dir: bool = False,
         lexical: bool = False,
         match_junction_targets: bool = False,
+        removes_links: bool = False,
     ) -> str | None:
         """The user deny/exclusion pattern `path` matches, as written or canonicalised like in
         `evaluate`, or -- for a directory -- one matched by anything beneath it; else None.
@@ -937,7 +943,11 @@ class SafetyValidator:
 
         `match_junction_targets=True` also matches the real path of every junction met on the
         walk (see `subtree_exclusion_match`): for callers about to run git there, because git for
-        Windows lists a junction's content as the repository's own. Default off."""
+        Windows lists a junction's content as the repository's own. Default off.
+
+        `removes_links=True`: `path` is about to be removed, so if it is a link itself, an exclusion
+        that is written through it, or that lies behind it, counts too, also when nothing is there
+        now. Default off: after a relocation the old place is a link that stays."""
         patterns = self._user_exclusions.recent()
         if not patterns:
             return None
@@ -951,8 +961,7 @@ class SafetyValidator:
         resolved = None if lexical else _also_resolved(path)
         if hit is None and resolved is not None:
             hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
-        if hit is None and is_dir and not lexical and _is_link(_io_path(str(path))):
-            # The link itself is the item: an exclusion can be written through it, or lie behind it.
+        if hit is None and is_dir and removes_links and _is_link(_io_path(str(path))):
             own = [str(path), str(_canonical_path(path.parent) / path.name)]
             hit = _junction_carries(_io_path(str(path)), own, patterns)
         if hit is None and is_dir:
@@ -966,13 +975,19 @@ class SafetyValidator:
                 hit = subtree_exclusion_match(
                     path, patterns, match_junction_targets=match_junction_targets
                 )
-            if hit is None and resolved is not None and str(resolved) != str(canonical):
+            if (
+                hit is None
+                and resolved is not None
+                and str(resolved) not in (str(canonical), str(path))
+            ):
                 hit = subtree_exclusion_match(
                     resolved, patterns, match_junction_targets=match_junction_targets
                 )
         return hit
 
-    def evaluate(self, record: FileRecord) -> SafetyResult:
+    def evaluate(self, record: FileRecord, *, look_inside: bool = True) -> SafetyResult:
+        """`look_inside=False`: judge a folder by its path alone, for one that is no longer there;
+        whatever is at that path now is something else."""
         # D13 second pass: resolved ONCE per record (not once per pattern -- `_canonical_path`
         # is a real OS call, and every pattern-based check below, built-in and user-configured
         # alike, shares this single canonical form) so an alias of `record.path` (subst'd drive,
@@ -997,7 +1012,11 @@ class SafetyValidator:
 
         # ADR-0039: `[exclusions] project_names` (and, for a directory candidate, a user pattern
         # matched by anything INSIDE it -- deleting the directory would delete that content).
-        exclusion_hit = self.exclusion_match(record.path, is_dir=record.is_dir)
+        exclusion_hit = (
+            self.exclusion_match(record.path, is_dir=record.is_dir, removes_links=True)
+            if look_inside
+            else self.path_exclusion(record.path, is_dir=record.is_dir)
+        )
         if exclusion_hit is not None and exclusion_hit.startswith(UNREADABLE_PREFIX):
             return SafetyResult(
                 record=record,

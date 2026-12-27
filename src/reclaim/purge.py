@@ -276,12 +276,13 @@ def purge_expired(
     blocked: list[str] = []
     unchecked: dict[Path, str] = {}
     for entry, _stale in eligible:
-        result = safety.evaluate(_fresh_record_for_purge(entry))
+        # Not what is at the old path now, if anything: that is not what is about to be deleted.
+        result = safety.evaluate(_fresh_record_for_purge(entry), look_inside=False)
         if result.verdict == Verdict.BLOCKED:
             blocked.append(f"{entry.original_path} ({result.reason_code})")
         elif entry.is_dir and entry.vault_path is not None:
-            # The original is gone, so the check above saw only its name. What is about to go for
-            # good is the vault copy: something in it may have been excluded since.
+            # What is about to go for good is the vault copy: something in it may have been
+            # excluded since.
             hit = safety.held_tree_exclusion(entry.vault_path, entry.original_path)
             if hit is not None and hit.startswith(UNREADABLE_PREFIX):
                 # No match was found, but not everything could be looked at: this copy stays, and

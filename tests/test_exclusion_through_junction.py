@@ -781,11 +781,64 @@ def test_a_link_that_is_itself_the_item_is_kept(place: Path, away: str) -> None:
     gone = place / ("real/secret" if away == "the folder" else "real")
     gone.rename(place / "away")
     validator = SafetyValidator(config)
-    assert validator.exclusion_match(place / "link", is_dir=True)
     make_junction(place / "alias", place)
-    assert validator.exclusion_match(place / "alias/link", is_dir=True)
     unrelated = SafetyValidator(_config(_deny(place / "linked/secret")))
-    assert unrelated.exclusion_match(place / "link", is_dir=True) is None
+    for link in (place / "link", place / "alias/link"):
+        assert validator.exclusion_match(link, is_dir=True, removes_links=True)
+        assert unrelated.exclusion_match(link, is_dir=True, removes_links=True) is None
+        # a link that stays, as after a relocation, is judged by what is there
+        assert validator.exclusion_match(link, is_dir=True) is None
+    assert _verdict_of_folder(validator, place / "link") is Verdict.BLOCKED
+    assert _verdict_of_folder(unrelated, place / "link") is not Verdict.BLOCKED
+
+
+def _verdict_of_folder(validator: SafetyValidator, path: Path) -> Verdict:
+    record = FileRecord(
+        path=path, is_dir=True, size_bytes=1, attributes=0, ext="",
+        git_repo_root=None, git_repo_clean=False, mtime=1.0, ctime=1.0,
+    )  # fmt: skip
+    return validator.evaluate(record).verdict
+
+
+def test_a_link_in_a_vault_copy_goes_and_what_it_leads_to_is_not_looked_at(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = place / "vault/batch/work"
+    _hold(place, place / "work", held)
+    make_junction(held / "to_excluded", place / "real/secret")
+    make_junction(held / "to_above", place / "real")
+    _hold(place, place / "lnk", place / "vault/batch/other")
+    entry_link = place / "vault/batch/other"
+    (entry_link / "sub/s.txt").unlink()
+    (entry_link / "sub").rmdir()
+    entry_link.rmdir()
+    make_junction(entry_link, place / "real/secret")
+    listed: list[str] = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda p: listed.append(str(p)) or real_scandir(p))
+
+    report = _purge(place, _config(_deny(place / "real/secret")), apply=False)
+    assert (report.files_succeeded, report.files_failed) == (2, 0)
+    assert not [p for p in listed if "to_" in p or "other" in p or "secret" in p]
+    assert _purge(place, _config(_deny(place / "real/secret"))).files_succeeded == 2
+    assert not held.exists()
+    assert (place / "real/secret/a.bin").exists()
+
+
+def test_a_link_in_a_vault_copy_that_is_excluded_by_name_is_kept(place: Path) -> None:
+    held = place / "vault/batch/work"
+    _hold(place, place / "work", held)
+    make_junction(held / "myproj", place / "other")
+    with pytest.raises(SafetyInvariantError):
+        _purge(place, _named("myproj"))
+    assert held.exists()
+
+
+def test_what_is_at_the_old_path_now_does_not_stop_the_purge(place: Path) -> None:
+    held = place / "vault/batch/work"
+    _hold(place, place / "work", held)
+    make_junction(place / "work", place / "other")  # an exclusion is written through it
+    assert _purge(place, _config(_deny(place / "work/secret"))).files_succeeded == 1
 
 
 class _Symlink:
@@ -802,7 +855,7 @@ class _Symlink:
         return True
 
 
-@pytest.mark.parametrize("target", ["../real", "{place}/real"])
+@pytest.mark.parametrize("target", ["../real", "{place}/real", "{rooted}/real"])
 def test_a_symlink_in_a_folder_is_treated_like_a_junction(
     place: Path, target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -813,7 +866,8 @@ def test_a_symlink_in_a_folder_is_treated_like_a_junction(
         yield [_Symlink(path)]
 
     monkeypatch.setattr(os, "scandir", scandir)
-    monkeypatch.setattr(os, "readlink", lambda _p: target.format(place=place).replace("/", "\\"))
+    stored = target.format(place=place, rooted=str(place)[2:]).replace("/", "\\")
+    monkeypatch.setattr(os, "readlink", lambda _p: stored)
 
     def held_by(folder: str) -> str | None:
         return safety.subtree_exclusion_match(place / "holder", [_deny(place / folder)])
