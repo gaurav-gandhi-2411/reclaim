@@ -59,6 +59,7 @@ EVENTS: frozenset[str] = frozenset(
         "mcp.approval_decision_refused_non_browser",
         "mode.log_newer_schema_version_detected",
         "purge.item_failed",
+        "purge.item_not_checked",
         "purge.vault_entry_missing_retention_until",
         "regenerable.audit_write_failed",
         "regenerable.entry_failed",

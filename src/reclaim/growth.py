@@ -723,6 +723,7 @@ class GrowthStore:
         """A run killed in the middle of a save leaves a journal that only a writable connection
         may undo; until then every read fails. So it is undone here: that restores the file to
         the last finished save and changes nothing else."""
+        assert_not_real_profile_under_pytest(self._path, operation="open the growth store at")
         uri = f"{self._path.resolve().as_uri()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=0)  # a lock is for the caller to wait for
         try:
