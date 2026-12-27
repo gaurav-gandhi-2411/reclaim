@@ -92,19 +92,31 @@ the only step without a limit, but the run left no record.
 
 **Decision.**
 
-1. The snapshot is saved as it goes along: the drives' used and total bytes first, then the folders at
-   least every 20 seconds, then the rest. A run that is killed leaves an incomplete snapshot.
+1. The snapshot is saved as it goes along: the drives' used and total bytes first, then the folders
+   (after a folder is done, when the last save is 20 seconds old), then the rest. A run that is killed
+   leaves an incomplete snapshot. A folder that was being measured is lost, however large it is. An
+   early save that fails because another program holds the file is skipped; the last one waits 30
+   seconds.
 2. `snapshots.stopped` says in words what is missing. While the snapshot is being taken it names the
    step in progress, so a killed run has already said where it was. An older build ignores the column.
+   No page shows it yet.
 3. The index step may take 240 seconds, then the query is interrupted and the snapshot goes on without
    the dependency folders. The run is reported as "partial" in the task health line.
 4. A partial index over the dependency folders alone answers the query in 0.03 s, uncached. Building it
-   took 15 s, once, on a copy of that index (uncached), at the first start of the new build.
+   took 15 s, once, on a copy of that index (uncached). It is built when the app first uses the index;
+   other requests wait for it for up to a minute. Until then a snapshot uses the slow query, with the
+   240-second limit.
+5. A run killed in the middle of a save leaves a journal, and a read-only connection cannot undo it (21 of
+   60 processes killed in a loop that did nothing but save). The next reader now undoes it. That puts the
+   file back to the last finished save.
+6. The walk may take at most 8 minutes, whatever `budget_seconds` says.
 
-**What a reader may rely on.** `sizes.partial = 0` means that figure is exact, whatever the snapshot
-lacks. The drive figures are exact in every snapshot, and they are all the forecast reads. A new folder
+**What a reader may rely on.** `sizes.partial = 0` means that the figure was measured to its end,
+whatever the snapshot lacks. As before, a subfolder that may not be read counts as 0 in it, and the
+figures from the index are as old as the last scan. The drive figures are exact in every snapshot, and they are all the forecast reads. A new folder
 is only inferred from snapshots with `complete = 1`, so a cut-off one never makes a folder look new.
 `complete = 0` alone is ordinary: a large profile uses up the walk budget in every run.
 
 **Not covered.** One call into Windows that never returns (a dying disk) still ends at the 15-minute
-limit, now with what was saved before it.
+limit, now with what was saved before it. If it is the very first one, the question how full the drives
+are, that is nothing.

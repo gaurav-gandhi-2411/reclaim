@@ -1646,7 +1646,7 @@ def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStor
     partial = sum(1 for m in snap.sizes if m.partial)
     print(  # noqa: T201
         f"reclaim growth snapshot: keys={len(snap.sizes)} partial={partial} "
-        f"complete={snap.complete}"
+        f"complete={snap.complete}" + (f" missing={snap.stopped!r}" if snap.stopped else "")
     )
     return 0
 

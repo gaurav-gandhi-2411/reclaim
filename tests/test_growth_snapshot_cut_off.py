@@ -3,6 +3,9 @@ from __future__ import annotations
 # A growth snapshot on a busy PC (ADR-0046 addendum). On 27 Dec 2026 one index query had no time
 # limit: Windows stopped the task after 15 minutes and nothing at all had been saved.
 import sqlite3
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -228,3 +231,159 @@ def test_a_store_from_an_older_build_gains_the_reason_and_keeps_its_rows(tmp_pat
             "INSERT INTO snapshots(taken_at, budget_s, complete) VALUES (2.0, 120, 0)"
         )
         assert store.last_snapshot_time() == 2.0
+
+
+# ------------------------------------------------------------------ found by the review
+
+
+def test_an_early_save_that_meets_a_lock_does_not_end_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _env(tmp_path)
+    real_write = GrowthStore.write
+    calls: list[str] = []
+
+    def write(self: GrowthStore, snap: Snapshot, *, replaces: int | None = None) -> int:
+        calls.append(snap.stopped)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real_write(self, snap, replaces=replaces)
+
+    monkeypatch.setattr(GrowthStore, "write", write)
+
+    def collect(e: Environment, **kw: object) -> Snapshot:
+        return growth.collect_snapshot(e, disk_usage=_usage, list_fn=_listing(env), **kw)  # type: ignore[arg-type]
+
+    assert _run(tmp_path, env, collect) == "taken"
+    assert calls == [growth.STOPPED_WALK, ""]
+    assert _store_state(tmp_path / "growth.sqlite3") == [(1, "", 5)]
+
+
+def test_a_store_left_by_a_kill_in_the_middle_of_a_save_can_be_read(tmp_path: Path) -> None:
+    db = tmp_path / "growth.sqlite3"
+    snap = Snapshot(taken_at=1000.0, budget_s=1.0, complete=True)
+    snap.sizes.append(growth.Measurement(growth.Root(VOLUME, "volume", VOLUME), 600))
+    with GrowthStore(db) as store:
+        store.write(snap)
+    # A real process that dies inside a transaction whose pages are already in the file.
+    script = tmp_path / "die.py"
+    script.write_text(
+        "import os, sqlite3, sys\n"
+        "c = sqlite3.connect(sys.argv[1])\n"
+        "c.execute('PRAGMA cache_size=1')\n"
+        "c.execute('BEGIN IMMEDIATE')\n"
+        "for i in range(3000):\n"
+        "    c.execute('INSERT INTO keys(path, kind, label) VALUES (?, ?, ?)',"
+        " (f'p{i}', 'x' * 200, 'l'))\n"
+        "os._exit(1)\n",
+        encoding="utf-8",
+    )
+    subprocess.run([sys.executable, str(script), str(db)], check=False, timeout=60)  # noqa: S603
+    assert db.with_name(db.name + "-journal").exists()
+
+    with GrowthStore(db, read_only=True) as store:
+        assert [ks.points for ks in store.load_series().values()] == [[(1000.0, 600)]]
+
+
+def test_a_read_only_open_does_not_touch_a_foreign_file(tmp_path: Path) -> None:
+    db = tmp_path / "growth.sqlite3"
+    for content in (b"", b"not a database, but long enough to be looked at" * 20):
+        db.write_bytes(content)
+        with GrowthStore(db, read_only=True) as store, pytest.raises(sqlite3.Error):
+            store.load_series()
+        assert db.read_bytes() == content
+
+
+def test_an_excluded_total_that_was_cut_off_is_named(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+
+    class SlowTotal:
+        def stop_queries_after(self, _: float) -> None: ...
+
+        def opaque_aggregates(self, *_: object, **__: object) -> list[object]:
+            return []
+
+        def last_completed_scan_at(self) -> float:
+            raise sqlite3.OperationalError("interrupted")
+
+    def collect(e: Environment, **kw: object) -> Snapshot:
+        kw["index"] = SlowTotal()
+        return growth.collect_snapshot(e, disk_usage=_usage, list_fn=_listing(env), **kw)  # type: ignore[arg-type]
+
+    assert _run(tmp_path, env, collect) == "partial"
+    with GrowthStore(tmp_path / "growth.sqlite3") as store:
+        assert store.last_cut_off() == growth.STOPPED_INDEX
+
+
+def test_an_index_that_cannot_be_opened_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _env(tmp_path)
+    index = tmp_path / "index.sqlite3"
+    index.write_bytes(b"x")
+    monkeypatch.setattr(growth_alerts, "open_index_read_only", lambda _: None)
+
+    def collect(e: Environment, **kw: object) -> Snapshot:
+        return growth.collect_snapshot(e, disk_usage=_usage, list_fn=_listing(env), **kw)  # type: ignore[arg-type]
+
+    db = tmp_path / "growth.sqlite3"
+    growth_alerts.scheduled_snapshot(
+        Config(), db, index_path=index, collect=collect, env_factory=lambda _: env
+    )
+    with GrowthStore(db) as store:
+        assert store.last_cut_off() == growth.INDEX_UNREADABLE
+
+
+def test_the_steps_fit_in_the_fifteen_minutes_whatever_the_settings_say(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    seen: list[float] = []
+
+    def collect(e: Environment, **kw: object) -> Snapshot:
+        seen.append(kw["budget_s"])  # type: ignore[arg-type]
+        return growth.collect_snapshot(e, disk_usage=_usage, list_fn=_listing(env), **kw)  # type: ignore[arg-type]
+
+    config = Config.model_validate({"growth": {"budget_seconds": 3000}})
+    growth_alerts.scheduled_snapshot(
+        config, tmp_path / "growth.sqlite3", collect=collect, env_factory=lambda _: env
+    )
+    assert seen[0] + growth.INDEX_BUDGET_S < 15 * 60 - 120
+
+
+def test_two_programs_may_add_the_new_column_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "growth.sqlite3"
+    with GrowthStore(db):
+        pass
+    # The other program added the column between our look and our change.
+    real = sqlite3.connect
+
+    class Stale(sqlite3.Connection):
+        def execute(self, sql: str, *a: object) -> sqlite3.Cursor:  # type: ignore[override]
+            if sql.startswith("PRAGMA table_info"):
+                sql = "SELECT 0, 'id'"
+            return super().execute(sql, *a)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, **k, factory=Stale))
+    with GrowthStore(db) as store:
+        assert store.last_cut_off() == ""
+
+
+def test_a_second_program_waits_while_the_first_builds_the_new_index(tmp_path: Path) -> None:
+    db = tmp_path / "index.sqlite3"
+    _index(db, 10)
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP INDEX idx_files_opaque")
+    builder = sqlite3.connect(db, check_same_thread=False)
+    builder.execute("BEGIN IMMEDIATE")  # the first program, in the middle of its build
+    release = threading.Timer(1.0, builder.rollback)
+    release.start()
+    try:
+        # its own patience is far shorter than the build
+        with ScanIndex(db, busy_timeout_ms=50) as index:
+            names = {r[0] for r in index._conn.execute("SELECT name FROM sqlite_master")}
+            assert "idx_files_opaque" in names
+            assert index._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 50
+    finally:
+        release.join()
+        builder.close()

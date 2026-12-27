@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import bisect
+import contextlib
 import dataclasses
 import hashlib
 import math
@@ -58,7 +59,7 @@ _OPAQUE_KEYS_MAX = 40  # biggest index opaque roots kept per snapshot: bounds th
 # task's 15-minute limit; on 27 Dec 2026 the query had no limit and took the whole snapshot
 # with it.
 INDEX_BUDGET_S = 240.0
-_SAVE_EVERY_S = 20.0  # how much of a walk a killed run can lose
+_SAVE_EVERY_S = 20.0  # looked at after each folder; one huge folder is saved when it is done
 STOPPED_WALK = "folder sizes"
 STOPPED_INDEX = "dependency folders"
 INDEX_UNREADABLE = "scan index unreadable"
@@ -516,13 +517,23 @@ def collect_snapshot(
             # need it); the excluded aggregate is then a lower bound
             logger.warning("growth.index_unreadable", exc_info=True)
             index_ok = False
-            too_slow = str(exc) == "interrupted"  # `stop_queries_after`
-            stopped.append(STOPPED_INDEX if too_slow else INDEX_UNREADABLE)
+            stopped.append(_what_the_index_cost(exc))
     if env.exclusions:
         key = excluded_key(env.exclusions)
-        snap.sizes.append(_excluded_measurement(walker, index if index_ok else None, key))
+        try:
+            row = _excluded_measurement(walker, index if index_ok else None, key)
+        except sqlite3.Error as exc:
+            logger.warning("growth.index_unreadable", exc_info=True)
+            stopped.append(_what_the_index_cost(exc))
+            row = _excluded_measurement(walker, None, key)
+        snap.sizes.append(row)
     snap.stopped = ", ".join(stopped)
     return snap
+
+
+def _what_the_index_cost(exc: sqlite3.Error) -> str:
+    interrupted = str(exc) == "interrupted"  # by `stop_queries_after`
+    return STOPPED_INDEX if interrupted else INDEX_UNREADABLE
 
 
 def _excluded_measurement(walker: Walker, index: ScanIndex | None, key: str) -> Measurement:
@@ -535,17 +546,13 @@ def _excluded_measurement(walker: Walker, index: ScanIndex | None, key: str) -> 
     for key in sorted(walker.excluded, key=len):
         if not any(is_within(key, o) for o in outer):
             outer.append(key)
-    try:
-        total = sum(index.subtree_size_bytes(Path(walker.excluded[k])) for k in outer)
-        scanned = index.last_completed_scan_at()  # the sizes are as old as the index, say so
-        # ADR-0058: once a scan stops looking inside, they are as old as the last measurement.
-        measured = index.excluded_measured_at([walker.excluded[k] for k in outer])
-        if measured == 0.0:  # one was never measured: the total is a lower bound, not a fact
-            return Measurement(root, total, partial=True)
-        scanned = measured if measured is not None else scanned
-    except sqlite3.Error:
-        logger.warning("growth.index_unreadable", exc_info=True)
-        return Measurement(root, 0, partial=True)
+    total = sum(index.subtree_size_bytes(Path(walker.excluded[k])) for k in outer)
+    scanned = index.last_completed_scan_at()  # the sizes are as old as the index, say so
+    # ADR-0058: once a scan stops looking inside, they are as old as the last measurement.
+    measured = index.excluded_measured_at([walker.excluded[k] for k in outer])
+    if measured == 0.0:  # one was never measured: the total is a lower bound, not a fact
+        return Measurement(root, total, partial=True)
+    scanned = measured if measured is not None else scanned
     return Measurement(root, total, partial=False, observed_at=scanned)
 
 
@@ -669,7 +676,7 @@ class GrowthStore:
         assert_not_real_profile_under_pytest(path, operation="open the growth store at")
         self._path = path
         if read_only:
-            self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            self._conn = self._open_read_only()
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path)
@@ -677,8 +684,39 @@ class GrowthStore:
         self._conn.executescript(_SCHEMA)
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(snapshots)")}
         if "stopped" not in columns:  # added 27 Dec 2026; an older build ignores it
-            self._conn.execute("ALTER TABLE snapshots ADD COLUMN stopped TEXT NOT NULL DEFAULT ''")
+            try:
+                self._conn.execute(
+                    "ALTER TABLE snapshots ADD COLUMN stopped TEXT NOT NULL DEFAULT ''"
+                )
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc):  # another process was first
+                    raise
             self._conn.commit()
+
+    def _open_read_only(self) -> sqlite3.Connection:
+        """A run killed in the middle of a save leaves a journal that only a writable connection
+        may undo; until then every read fails. So it is undone here: that restores the file to
+        the last finished save and changes nothing else."""
+        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        except sqlite3.OperationalError as exc:
+            if "readonly" not in str(exc):
+                return conn  # the caller's first query says what is wrong
+        except sqlite3.DatabaseError:
+            return conn
+        else:
+            return conn
+        conn.close()
+        writable = sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=rw", uri=True)
+        with contextlib.closing(writable), contextlib.suppress(sqlite3.Error):
+            writable.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        return sqlite3.connect(uri, uri=True)
+
+    def wait_for_others(self, seconds: float) -> None:
+        """How long a write waits while another program holds the file."""
+        self._conn.execute(f"PRAGMA busy_timeout = {int(seconds * 1000)}")
 
     def close(self) -> None:
         self._conn.close()

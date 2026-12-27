@@ -127,6 +127,7 @@ _OPAQUE_COLUMN_DDL = (
 # brief's "at least an index on path" asks for — a second explicit index on the same column
 # would be a dead duplicate, so it's deliberately omitted here.
 _OPAQUE_INDEX = "idx_files_opaque"
+_INDEX_BUILD_WAIT_MS = 60_000
 _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_files_dev_ino ON files(dev, ino);",
     "CREATE INDEX IF NOT EXISTS idx_files_is_cloud_placeholder ON files(is_cloud_placeholder);",
@@ -536,9 +537,23 @@ class ScanIndex:
         self._conn.execute(_COMPLETED_ROOTS_SCHEMA)
         self._ensure_name_and_path_lower_columns()
         self._ensure_opaque_columns()
-        for statement in _INDEXES:
-            self._conn.execute(statement)
+        self._build_indexes(busy_timeout_ms)
         self._conn.commit()
+
+    def _build_indexes(self, busy_timeout_ms: int | None) -> None:
+        """The first program to open an index from an older build adds the new ones (15 s for 1.9M
+        rows). The others wait for that instead of failing with `database is locked`."""
+        have = {r[0] for r in self._conn.execute("SELECT name FROM sqlite_master")}
+        missing = [s for s in _INDEXES if s.split(" ON ")[0].split()[-1] not in have]
+        if not missing:
+            return
+        usual = 5000 if busy_timeout_ms is None else busy_timeout_ms
+        self._conn.execute(f"PRAGMA busy_timeout = {max(usual, _INDEX_BUILD_WAIT_MS)}")
+        try:
+            for statement in missing:
+                self._conn.execute(statement)
+        finally:
+            self._conn.execute(f"PRAGMA busy_timeout = {usual}")
 
     def _ensure_name_and_path_lower_columns(self) -> None:
         """Migration for an index created before `name`/`path_lower` existed: `_SCHEMA`'s
