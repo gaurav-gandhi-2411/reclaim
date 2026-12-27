@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 from reclaim.config import AgentArtifactsConfig, Config, written_exclusion_patterns
 from reclaim.exclusion_guard import require_exclusions
-from reclaim.exclusion_locations import CurrentPatterns
+from reclaim.exclusion_locations import CurrentPatterns, is_remote_drive
 from reclaim.models import FileRecord, SafetyResult, Verdict
 
 REASON_PROTECTED_SYSTEM_ROOT = "PROTECTED_SYSTEM_ROOT"
@@ -73,7 +73,8 @@ def _fold(text: str) -> str:
     return os.path.normcase(text.lower())
 
 
-@functools.lru_cache(maxsize=512)
+# Larger than any list: one entry over the size makes every match compile the whole list again.
+@functools.lru_cache(maxsize=16_384)
 def _compile_pattern(pattern: str) -> _CompiledPattern:
     if pattern.startswith("re:"):
         return _CompiledPattern(re.compile(pattern[3:], flags=re.IGNORECASE), None, None)
@@ -143,7 +144,7 @@ def _first_hit_any_form(patterns: Sequence[str], text: str, other: str | None = 
     return None
 
 
-@functools.lru_cache(maxsize=1024)
+@functools.lru_cache(maxsize=16_384)
 def _composed_pattern(pattern: str) -> str | None:
     """The pattern in composed form; None when that is no longer a valid pattern (composing can
     turn a character range around)."""
@@ -197,7 +198,7 @@ class RootedPatterns(tuple[str, ...]):
     def for_root(cls, patterns: Sequence[str], root: Path) -> Sequence[str]:
         """`patterns` unchanged when `root` is already its own real path."""
         typed = _plain_posix(root.as_posix()).rstrip("/")
-        real = _real_path_text(str(root)).replace("\\", "/").rstrip("/")
+        real = _real_path_text(_io_path(str(root))).replace("\\", "/").rstrip("/")
         if typed.lower() == real.lower():
             return patterns
         rooted = cls(patterns)
@@ -231,6 +232,7 @@ class RealFolders:
     def __init__(self, patterns: Sequence[str]) -> None:
         self._patterns = tuple(patterns)
         self._real: dict[str, str | None] = {}  # None: excluded
+        self._remote: dict[str, bool] = {}
 
     def excluded(self, posix_folder: str) -> bool:
         return self._locate(posix_folder) is None
@@ -261,8 +263,13 @@ class RealFolders:
         if directory_is_excluded(path, self._patterns):
             return None
         parent, _, name = path.rpartition("/")
-        if path.startswith("//") or not name:
-            return path  # a share: matched by its network path only (ADR-0058)
+        if path.startswith("//") or not name or path[1:2] != ":":
+            return path  # a share: matched by its network path only (ADR-0058); or not a path
+        drive = path[:2]
+        if drive not in self._remote:
+            self._remote[drive] = is_remote_drive(drive)
+        if self._remote[drive]:  # a server that is gone: each question can take a minute
+            return path if not parent or self._real[parent] is not None else None
         if not parent:  # `S:` may stand for a folder
             place = path + "/"
         else:
@@ -675,6 +682,11 @@ def _real_path_text(path: str) -> str:
     return real
 
 
+def real_path_text(path: str) -> str:
+    """Where `path` really is, also past 260 characters."""
+    return _real_path_text(_io_path(path))
+
+
 def _child_text_prefix(directory: str) -> str:
     """The text `pathlib` gives a child of `directory`, minus the child's name. Taken from
     pathlib itself with a placeholder name (one `Path` per DIRECTORY, not per entry) because its
@@ -687,6 +699,12 @@ def _child_text_prefix(directory: str) -> str:
 
 
 _LONG_PATH_CHARS = 240  # Windows' limits are 248 for a folder and 260 for a file
+
+
+def _either_matches(written: Path, canonical: Path, patterns: Sequence[str]) -> bool:
+    """A system folder stays protected under the name it is listed by, wherever a junction in it
+    leads, and under its real name."""
+    return _any_pattern_matches(canonical, patterns) or _any_pattern_matches(written, patterns)
 
 
 def _canonical_path(path: Path) -> Path:
@@ -1003,8 +1021,8 @@ class SafetyValidator:
         canonical_path = _canonical_path(path)
         return (
             _is_unc_network_path(canonical_path)
-            or _any_pattern_matches(canonical_path, cfg.protected_roots)
-            or _any_pattern_matches(canonical_path, cfg.docker_wsl_roots)
+            or _either_matches(path, canonical_path, cfg.protected_roots)
+            or _either_matches(path, canonical_path, cfg.docker_wsl_roots)
         )
 
     def _builtin_deny(
@@ -1039,7 +1057,7 @@ class SafetyValidator:
                 "file, so no legitimate scan/apply/restore target ever requires UNC form.",
             ), None
 
-        if _any_pattern_matches(canonical_path, cfg.protected_roots):
+        if _either_matches(record.path, canonical_path, cfg.protected_roots):
             return self._blocked(
                 record,
                 REASON_PROTECTED_SYSTEM_ROOT,
@@ -1108,7 +1126,7 @@ class SafetyValidator:
                 "prevent data loss.",
             ), None
 
-        if _any_pattern_matches(canonical_path, cfg.docker_wsl_roots):
+        if _either_matches(record.path, canonical_path, cfg.docker_wsl_roots):
             return self._blocked(
                 record,
                 REASON_DOCKER_WSL_ROOT,

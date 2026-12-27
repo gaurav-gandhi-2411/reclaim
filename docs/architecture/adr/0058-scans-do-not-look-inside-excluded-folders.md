@@ -90,9 +90,15 @@ An exclusion written as a folder path now covers the folder, not only that spell
 - **The folders.** Temp folders, tool caches, browser caches, growth roots and stored index rows are
   also matched by where they really are. The path as written is always matched first. For index rows
   the lookup goes down from the drive and stops at the first excluded folder.
-- **Browser and tool caches.** A browser cache with an excluded name anywhere below it is kept whole;
-  only the cache folder itself was checked before. A tool's cache is left alone when the list names
-  a place inside it. A mere name (`project_names`) inside a tool's cache does not stop the tool.
+- **Growth.** A folder stored through a junction before its target was excluded is not named any more:
+  it counts in "Excluded projects".
+- **Browser and tool caches.** A cache with anything excluded in it, by place or by name, is kept
+  whole; only the cache folder itself was checked before. So is a cache with a folder that cannot be
+  read, and the result says so. The price is one more walk through each cache: 23 s for
+  the uv, pip and npm caches of one PC (40,000 folders).
+- **Links.** The temp clean keeps a junction that an exclusion is written through. Removing it would
+  have ended the exclusion.
+- **System folders** are protected by the path as written and by the real one.
 - **The assistant's model search** no longer enters an excluded folder through a junction.
 - **What it touches.** Finding where an entry leads opens that folder to ask for its path. Nothing in
   it is listed or read. Entries that are only a name (`project_names`) are never looked up.
@@ -110,6 +116,7 @@ Limits that remain:
 - A junction to a whole drive makes the entry cover that drive.
 - Mapped network drives are not looked up, because a server that is gone can take a minute.
 - Index rows stored through a junction before its target was excluded stay in the index until the
-  junction is scanned again. They are not probed, hashed or offered.
+  junction is scanned again. They are not listed, hashed or offered. The check of a candidate asks
+  Windows once for its real path, also for one of these.
 - An exclusion written through a junction whose target changes gets a new "Excluded projects" growth
   series, as for any change of the list.

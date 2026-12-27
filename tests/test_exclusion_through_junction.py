@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from reclaim import exclusion_locations, growth, regenerable
+from reclaim import exclusion_locations, growth, regenerable, safety
 from reclaim.config import Config, exclusion_patterns
 from reclaim.dedup import find_duplicate_clusters
 from reclaim.excluded_rows import collapse_excluded_rows
@@ -21,7 +21,13 @@ from reclaim.index import ScanIndex
 from reclaim.index_prune import prune_dead_rows
 from reclaim.mcp.unused_models import find_unused_models
 from reclaim.models import FileRecord, Verdict
-from reclaim.safety import RealFolders, SafetyValidator, first_matching_pattern
+from reclaim.safety import (
+    UNREADABLE_PREFIX,
+    RealFolders,
+    SafetyValidator,
+    first_matching_pattern,
+    root_exclusion,
+)
 from reclaim.scanner import ExcludedScanRootError, scan_tree
 from tests.agent_fixtures import make_junction
 
@@ -131,7 +137,7 @@ def test_network_drives_are_never_asked(place: Path, monkeypatch: pytest.MonkeyP
     def asked(path: str) -> str:
         raise AssertionError(path)
 
-    monkeypatch.setattr(exclusion_locations, "_is_remote_drive", lambda drive: True)
+    monkeypatch.setattr(exclusion_locations, "is_remote_drive", lambda drive: True)
     monkeypatch.setattr(os.path, "realpath", asked)
 
     assert with_real_locations([_deny(place / "link")]) == [_deny(place / "link")]
@@ -349,9 +355,13 @@ def test_junctions_at_long_paths_count_both_ways(place: Path) -> None:
     assert target.exclusion_match(deep / "lk/open/c.bin") is None
 
 
-def test_an_entry_that_leads_to_a_drive_root_covers_the_root(place: Path) -> None:
+def test_an_entry_that_leads_to_a_drive_root_covers_the_root(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No real link: the test home is shared, and a later test that walks it followed one to the
+    # drive and read 50,000 files there.
     root = Path(place.anchor)
-    make_junction(place / "whole", root)
+    monkeypatch.setattr(os.path, "realpath", lambda _: f"\\\\?\\{root}")
     with_star = with_real_locations([_deny(place / "whole")])
     plain = with_real_locations([(place / "whole").as_posix()])
 
@@ -439,3 +449,146 @@ def test_a_place_inside_a_tool_cache_is_seen_without_a_look(place: Path) -> None
     assert place_below(f"{base}/cache", [f"{base}/cache/sub/*"])
     assert place_below(f"{base}/CACHE/", [f"{base}/cache/sub"])
     assert place_below(f"{base}/cache", [f"{base}/cache-two/*", "*cache*", f"{base}/*"]) is None
+
+
+# ------------------------------------------------------------------ found by the second review
+
+
+def test_growth_does_not_name_a_folder_stored_through_a_junction(place: Path) -> None:
+    link = place / "link"
+    patterns = with_real_locations([_deny(place / "real/secret")])
+
+    def series(path: Path) -> growth.KeySeries:
+        return growth.KeySeries(
+            growth.Root(path.as_posix(), "opaque", path.name), [(1.0, 5), (2.0, 9)]
+        )
+
+    stored = {p.as_posix(): series(p) for p in (link / "secret/node_modules", link / "open/x")}
+    assert list(growth.hide_excluded(stored, patterns)) == [(link / "open/x").as_posix()]
+
+    class Index:
+        def opaque_aggregates(self, *_: object, **__: object) -> list[tuple[str, int, float]]:
+            return [(p, 5, 1.0) for p in stored]
+
+    env = growth.Environment(
+        profile=place, temp=place, volumes=[], project_roots=[], cache_paths=[], exclusions=patterns
+    )
+    walker = growth.Walker(
+        growth.make_default_lister(), growth.Budget(60, 1000, time.monotonic), patterns
+    )
+    found = growth._index_aggregates(Index(), env, walker)  # type: ignore[arg-type]
+    assert [m.root.path for m in found] == [(link / "open/x").as_posix()]
+    assert len(walker.excluded) == 1  # still counted, without a name
+
+
+def _env(place: Path, entry: str, running: frozenset[str] = frozenset()) -> object:
+    return regenerable.RegenerableEnv(
+        home=place / "home",
+        local_appdata=place / "local",
+        temp_roots=(),
+        crash_dump_roots=(),
+        running_process_names=lambda: running,
+        run_command=_refuses,  # type: ignore[arg-type]
+        which=lambda name: name,
+        has_open_handle=lambda _p: False,
+        excluded_patterns=tuple(with_real_locations([entry])),
+    )
+
+
+def test_a_tool_does_not_run_on_a_cache_with_anything_excluded_in_it(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = place / "toolcache"
+    (cache / "keepme").mkdir(parents=True)
+    (cache / "keepme/x.bin").write_bytes(b"x")
+    monkeypatch.setattr(regenerable, "_tool_cache_root", lambda *_: cache)
+    base = place.as_posix()
+    spec = next(s for s in regenerable.NATIVE_TOOLS if s.own_lock)
+    for entry in (
+        f"{base}/toolcache/keepme/*",
+        f"{base}/*/keepme/*",
+        "*/keepme/*",
+        "re:/keepme/",
+        "*keepme*",
+    ):
+        result = regenerable._run_native_tool(spec, _env(place, entry), apply=True)  # type: ignore[arg-type]
+        assert result.status == "skipped_excluded", entry
+
+
+def test_a_running_browser_is_reported_as_running(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = next(s for s in regenerable.BROWSERS if s.key != "firefox")
+    cache = place / "local" / spec.profile_roots[0] / "Default" / spec.cache_dir_names[0]
+    cache.mkdir(parents=True)
+    (cache / "x.bin").write_bytes(b"x")
+    monkeypatch.setattr(
+        regenerable, "subtree_exclusion_match", lambda *_a, **_k: f"{UNREADABLE_PREFIX}: x>"
+    )
+    name = next(iter(spec.process_names))
+    busy = regenerable._run_browser(spec, _env(place, "*zz*", frozenset({name})), apply=True)  # type: ignore[arg-type]
+    assert (busy.status, busy.excluded) == ("skipped_browser_running", [])
+
+    shut = regenerable._run_browser(spec, _env(place, "*zz*"), apply=True)  # type: ignore[arg-type]
+    assert shut.status == "skipped_excluded"
+    assert "could not be read" in shut.detail
+    assert (cache / "x.bin").exists()
+
+
+def test_a_long_list_stays_fast(place: Path) -> None:
+    patterns = [f"{place.as_posix()}/folder-{i}/*" for i in range(3000)]
+    first_matching_pattern(place / "x.bin", patterns)
+    started = time.perf_counter()
+    for i in range(20):
+        first_matching_pattern(place / f"{i}.bin", patterns)
+    assert time.perf_counter() - started < 1.0  # it was 5 s and more
+
+
+def test_a_junction_in_a_system_folder_stays_protected(place: Path) -> None:
+    config = Config.model_validate(
+        {"safety": {"protected_roots": [f"{(place / 'sys').as_posix()}/*"]}}
+    )
+    (place / "sys").mkdir()
+    make_junction(place / "sys/out", place / "real")
+    validator = SafetyValidator(config)
+
+    assert _verdict(validator, place / "sys/out/open/c.bin") is Verdict.BLOCKED
+    assert validator.path_is_protected_root(place / "sys/out/open/c.bin")
+
+
+def test_a_mapped_drive_is_not_asked_about_folders(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(safety, "is_remote_drive", lambda _: True)
+    monkeypatch.setattr(os.path, "isjunction", _refuses)
+    monkeypatch.setattr(os.path, "realpath", _refuses)
+    folders = RealFolders(["Z:/work", "*private*"])
+
+    assert folders.excluded("Z:/work/a/b")
+    assert folders.excluded("Z:/x/private/b")
+    assert not folders.excluded("Z:/x/open/b")
+
+
+def test_growth_measures_nothing_below_a_long_root_that_leads_into_an_excluded_folder(
+    place: Path,
+) -> None:
+    deep = place
+    while len(str(deep)) < 300:
+        deep = deep / ("d" * 40)
+        Path(f"\\\\?\\{deep}").mkdir()
+    _winapi.CreateJunction(str(place / "real"), f"\\\\?\\{deep / 'lk'}")
+    walker = growth.Walker(
+        _refuses, growth.Budget(60, 1000, time.monotonic), [_deny(place / "real")]
+    )  # type: ignore[arg-type]
+
+    assert not walker.begin(str(deep / "lk"))
+    assert root_exclusion(deep / "lk/secret", [_deny(place / "real/secret")])[0] is not None
+
+
+def test_the_temp_clean_keeps_a_link_that_an_exclusion_is_written_through(place: Path) -> None:
+    temp = place / "temp"
+    temp.mkdir()
+    make_junction(temp / "lnk", place / "real")
+    entry = f"{temp.as_posix()}/lnk/secret/*"
+    env = dataclasses.replace(_env(place, entry), temp_roots=(temp,), min_age_seconds=-1.0)  # type: ignore[type-var]
+    result = regenerable._aged_children(temp, env, "aged_temp", "t", "t", apply=True)
+    assert (temp / "lnk").is_junction()
+    assert result.excluded

@@ -24,7 +24,13 @@ from reclaim.dirlist import ListingUnsupported, list_directory
 from reclaim.exclusion_guard import require_exclusions
 from reclaim.index import ScanIndex
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
-from reclaim.safety import RootedPatterns, first_matching_pattern, slug_excluded
+from reclaim.safety import (
+    RealFolders,
+    RootedPatterns,
+    first_matching_pattern,
+    real_path_text,
+    slug_excluded,
+)
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.scanner import long_path
 
@@ -272,7 +278,7 @@ class Walker:
         # with a trailing separator. An excluded project's child there does not carry its path.
         self.slug_parents: tuple[str, ...] = ()
         self._is_reparse = reparse_fn or is_reparse_point
-        self._resolve = resolve_fn or os.path.realpath
+        self._resolve = resolve_fn or real_path_text
         self.marked: set[str] = set()  # norm paths of roots: their totals are memoised
         self.memo: dict[str, int] = {}
         self.excluded: dict[str, str] = {}  # norm path -> real path, internal only (never stored)
@@ -427,9 +433,13 @@ def _index_aggregates(index: ScanIndex, env: Environment, walker: Walker) -> lis
     a key of its own: it is remembered for the "Excluded projects" aggregate (spec 1.3)."""
     out: list[Measurement] = []
     seen: set[str] = set()
+    folders = RealFolders(env.exclusions)  # a stored path can lead through a junction
     for base in [env.profile, *env.project_roots]:
         for path, agg, scanned in index.opaque_aggregates(base, limit=_OPAQUE_KEYS_MAX):
             if walker.note_if_excluded(path):
+                continue
+            if env.exclusions and folders.excluded(Path(path).as_posix()):
+                walker.excluded[norm(path)] = path
                 continue
             if norm(path) not in seen:
                 seen.add(norm(path))
@@ -563,6 +573,7 @@ def hide_excluded(series: Mapping[str, KeySeries], patterns: Sequence[str]) -> d
     if not patterns:
         return dict(series)
     aggregate = excluded_key(patterns)
+    folders = RealFolders(patterns)  # stored through a junction, before its target was excluded
 
     def visible(path: str, root: Root) -> bool:
         if root.kind == "excluded":
@@ -571,7 +582,7 @@ def hide_excluded(series: Mapping[str, KeySeries], patterns: Sequence[str]) -> d
             return True
         if first_matching_pattern(path, patterns, is_dir=True) is not None:
             return False
-        return not names_excluded(root, patterns)
+        return not names_excluded(root, patterns) and not folders.excluded(Path(path).as_posix())
 
     return {path: ks for path, ks in series.items() if visible(path, ks.root)}
 

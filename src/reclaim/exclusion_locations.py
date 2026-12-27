@@ -22,7 +22,7 @@ _AGE_PER_COST = 20.0
 _MAX_AGE_S = 1.0
 
 
-def _is_remote_drive(drive: str) -> bool:
+def is_remote_drive(drive: str) -> bool:
     if sys.platform != "win32":
         return False
     return bool(ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == _DRIVE_REMOTE)
@@ -97,7 +97,7 @@ def with_real_locations(patterns: Iterable[str]) -> list[str]:
         for folder, rest in _places(pattern):
             drive = folder[:2].upper()
             if drive not in remote:
-                remote[drive] = _is_remote_drive(drive)
+                remote[drive] = is_remote_drive(drive)
             if remote[drive]:
                 continue  # asking a server that is gone can take a minute
             if folder not in known:

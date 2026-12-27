@@ -46,7 +46,7 @@ from reclaim.fsverify import (
     to_extended,
 )
 from reclaim.safety import (
-    RootedPatterns,
+    UNREADABLE_PREFIX,
     first_matching_pattern,
     root_exclusion,
     subtree_exclusion_match,
@@ -1037,9 +1037,13 @@ def _run_native_tool(
 
     root_hit, patterns = root_exclusion(cache_root, env.excluded_patterns)
     if root_hit is None:
-        # The tool empties its whole folder, so a place the user named inside it counts too.
-        real_root = patterns.real if isinstance(patterns, RootedPatterns) else cache_root.as_posix()
-        root_hit = place_below(cache_root.as_posix(), patterns) or place_below(real_root, patterns)
+        # The tool decides what goes, so an excluded name anywhere in its cache keeps all of it.
+        root_hit = subtree_exclusion_match(cache_root, patterns, tick=env.check_time)
+    if root_hit is not None and root_hit.startswith(UNREADABLE_PREFIX):
+        result.status = "skipped_excluded"
+        result.excluded.append(f"{cache_root} :: {root_hit}")
+        result.detail = f"{_UNREADABLE_CACHE}; left alone"
+        return result
     if root_hit is not None:
         result.status = "skipped_excluded"
         result.excluded.append(f"{cache_root} :: {root_hit}")
@@ -1312,8 +1316,10 @@ def _aged_children(
         if not is_link and _guarded_near_top(child, patterns):
             guarded.append(child_path.name)
             return
+        # Removing a link that an exclusion is written through would end that exclusion.
         exclusion_hit = (
             first_matching_pattern(child, patterns, is_dir=True)
+            or place_below(child_path.as_posix(), patterns)
             if is_link
             else subtree_exclusion_match(child, patterns, tick=env.check_time)
         )
@@ -1590,6 +1596,9 @@ def _is_reparse_or_missing(path: str) -> bool:
         return True
 
 
+_UNREADABLE_CACHE = "part of the cache could not be read, so not checked against your exclusions"
+
+
 def _browser_profile_dirs(
     local: Path, spec: BrowserSpec, patterns: Sequence[str], excluded: list[str]
 ) -> list[Path]:
@@ -1636,9 +1645,7 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
             refused.append(str(target))
             targets.remove(target)
             continue
-        hit, patterns = root_exclusion(target, env.excluded_patterns)
-        if hit is None:  # everything in it goes, so an excluded name anywhere below keeps it
-            hit = subtree_exclusion_match(target, patterns, tick=env.check_time)
+        hit, _ = root_exclusion(target, env.excluded_patterns)
         if hit is None:
             kept.append(target)
         else:
@@ -1670,6 +1677,28 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
         result.status = "skipped_browser_running"
         result.detail = f"{spec.label} is running; its cache is left alone"
         return result
+    # Only now: a running browser's cache changes while it is read. Everything in the folder goes,
+    # so an excluded name anywhere below keeps it.
+    kept = []
+    unreadable = 0
+    for target in targets:
+        _, patterns = root_exclusion(target, env.excluded_patterns)
+        hit = subtree_exclusion_match(target, patterns, tick=env.check_time)
+        if hit is None:
+            kept.append(target)
+        else:
+            unreadable += hit.startswith(UNREADABLE_PREFIX)
+            result.excluded.append(f"{target} :: {hit}")
+    if unreadable:
+        note = f"{_UNREADABLE_CACHE}; left {unreadable} of {len(targets)} alone"
+        result.detail = f"{result.detail}; {note}" if result.detail else note
+    if not kept:
+        result.status = "skipped_excluded"
+        result.detail = (
+            result.detail or f"every {spec.label} cache directory matches a user exclusion"
+        )
+        return result
+    targets = kept
     for target in targets:
         if not apply:
             result.bytes_removed += dir_size_bytes(target)
