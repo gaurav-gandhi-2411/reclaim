@@ -45,7 +45,9 @@ def scheduled_snapshot(
     env_factory: EnvFactory = growth.environment_from_config,
 ) -> str:
     """Takes one snapshot when `[growth] enabled` and the last one is at least
-    `min_interval_hours` old. Returns "disabled" | "not_due" | "taken" | "failed". The snapshot
+    `min_interval_hours` old. Returns "disabled" | "not_due" | "taken" | "partial" (the
+    dependency folders could not be read in time) | "failed". The snapshot is saved as it goes
+    along, so a run that is killed leaves what it had, with the step it was in. It
     is bounded by `[growth] budget_seconds` / `budget_entries` (default 120 s / 3M entries).
     `collect`/`env_factory` are the seams tests replace with fakes."""
     if not config.growth.enabled:
@@ -62,15 +64,24 @@ def scheduled_snapshot(
             env = env_factory(config)
             if index_path is not None and index_path.is_file():
                 index = open_index_read_only(index_path)
+            saved: list[int] = []
+
+            def save(part: growth.Snapshot) -> None:
+                saved[:] = [store.write(part, replaces=saved[0] if saved else None)]
+
             snap = collect(
                 env,
                 last_seen=store.last_seen(),
                 index=index,
                 budget_s=config.growth.budget_seconds,
                 budget_entries=config.growth.budget_entries,
+                save=save,
             )
-            store.write(snap)
-            return "taken"
+            save(snap)
+            if growth.STOPPED_INDEX not in snap.stopped:
+                return "taken"  # a walk that used up its budget is ordinary: see ADR-0046
+            logger.warning("growth.snapshot_partial", missing=snap.stopped)
+            return "partial"
     except Exception:  # a growth failure must never break the disk-space check
         logger.warning("growth.scheduled_snapshot_failed", exc_info=True)
         return "failed"

@@ -77,3 +77,34 @@ very noisy drive can still alert on noise. The 80% notification remains the back
 Revisit trigger: around early December 2026, with about 4 weeks of real snapshot history,
 measure precision, recall and the false-alarm rate against the logged events. Only then
 propose default-on; until then the default stays off.
+
+## Addendum 2026-12-27: a busy PC must not lose the snapshot
+
+On 27 Dec 2026 the 12:30 snapshot was stopped by Windows at its 15-minute limit and had saved nothing.
+
+**Cause.** The 120-second budget covered the folder walk only. The list of dependency folders came
+from the scan index with a query that read every row under the profile (1.9 million), without a time
+limit, and the store was written once, at the very end. Measured on that index: 3 s with the file
+cached, 33 to 40 s uncached on a quiet PC, and still running after 172 s uncached with six processes
+writing small files to the same drive. During the lost run a full test suite, more tests and a build
+of test copies ran on that drive. That this query was what the lost run was in is an inference: it is
+the only step without a limit, but the run left no record.
+
+**Decision.**
+
+1. The snapshot is saved as it goes along: the drives' used and total bytes first, then the folders at
+   least every 20 seconds, then the rest. A run that is killed leaves an incomplete snapshot.
+2. `snapshots.stopped` says in words what is missing. While the snapshot is being taken it names the
+   step in progress, so a killed run has already said where it was. An older build ignores the column.
+3. The index step may take 240 seconds, then the query is interrupted and the snapshot goes on without
+   the dependency folders. The run is reported as "partial" in the task health line.
+4. A partial index over the dependency folders alone answers the query in 0.03 s, uncached. Building it
+   took 15 s, once, on a copy of that index (uncached), at the first start of the new build.
+
+**What a reader may rely on.** `sizes.partial = 0` means that figure is exact, whatever the snapshot
+lacks. The drive figures are exact in every snapshot, and they are all the forecast reads. A new folder
+is only inferred from snapshots with `complete = 1`, so a cut-off one never makes a folder look new.
+`complete = 0` alone is ordinary: a large profile uses up the walk budget in every run.
+
+**Not covered.** One call into Windows that never returns (a dying disk) still ends at the 15-minute
+limit, now with what was saved before it.
