@@ -108,8 +108,8 @@ EVENT_MIN_SIDE = 3  # snapshots needed on each side before a jump is called one
 EVENT_SIDE = 12  # and at most this many are averaged: two days of four-hourly snapshots
 EVENT_PACE_DAYS = 2.0  # the pace a jump is measured against comes from pairs this close
 EVENT_MIN_Z = 6.0  # the jump in standard errors of those two averages
-# Of the disk. On 40 development seeds and four patterns, false alerts were 8.8% without this rule and
-# 8.5%, 8.5% and 8.0% with 1%, 3% and 5%; missed: 157, then 147, 146, 146 of 800 (ADR-0056).
+# Of the disk. On 40 development seeds and four patterns, false alerts were 8.8% without this rule,
+# and 8.5%, 8.5% and 8.0% with 1%, 3% and 5%; missed: 157, then 147, 146, 146 of 800 (ADR-0056).
 EVENT_MIN_FRAC = 0.05
 HABIT_EVENTS = 2  # as many jumps the same way are a habit (a weekly cleanup): part of the pace
 
