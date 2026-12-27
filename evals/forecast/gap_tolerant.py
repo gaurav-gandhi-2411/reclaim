@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 
 # The gap-tolerant candidate. A laptop sleeps, is switched off at night and stays in a bag at the
 # weekend, so a rule that wants 7-14 days without a hole means most people never get a forecast.
@@ -78,14 +79,15 @@ class Fit:
     level: float  # bytes at the newest snapshot, robust to one odd snapshot
 
 
-def _slope(td: list[float], used: list[float]) -> float:
+def _slope(td: list[float], used: list[float], within: float = math.inf) -> float:
+    """Over the pairs at most `within` days apart; over all of them when there is none."""
     rates = [
         ((used[b] - used[a]) / (td[b] - td[a]), td[b] - td[a])
         for a in range(len(td))
         for b in range(a + 1, len(td))
         if td[b] > td[a]
     ]
-    return weighted_median(rates)
+    return weighted_median([r for r in rates if r[1] <= within] or rates)
 
 
 def _level(td: list[float], used: list[float], slope: float) -> float:
@@ -104,8 +106,11 @@ def fit(history: History) -> Fit:
 # A one-time jump (a big download, a cleanup) is an event, not a pace.
 EVENT_MIN_SIDE = 3  # snapshots needed on each side before a jump is called one
 EVENT_SIDE = 12  # and at most this many are averaged: two days of four-hourly snapshots
+EVENT_PACE_DAYS = 2.0  # the pace a jump is measured against comes from pairs this close
 EVENT_MIN_Z = 6.0  # the jump in standard errors of those two averages
-EVENT_MIN_FRAC = 0.01  # of the disk: smaller ones hardly move the pace
+# Of the disk. At 1% the first weekly cleanup was taken for an event, and more alerts were missed
+# and false; 3% and 5% gave the same result on the development seeds (ADR-0056, third round).
+EVENT_MIN_FRAC = 0.03
 HABIT_EVENTS = 2  # as many jumps the same way are a habit (a weekly cleanup): part of the pace
 
 
@@ -119,7 +124,9 @@ def find_events(td: list[float], used: list[float], total: float) -> list[Event]
     """The jumps in a series, largest first. Each is taken out before the next is looked for."""
     if len(td) < 2 * EVENT_MIN_SIDE:
         return []
-    slope = _slope(td, used)
+    # From short pairs only: a jump is in few of them, but in half of the long ones, and a pace
+    # that holds part of the jump would hide that part.
+    slope = _slope(td, used, EVENT_PACE_DAYS)
     flat = [u - slope * x for x, u in zip(td, used, strict=True)]
     steps = [abs(b - a) for a, b in itertools.pairwise(flat)]
     noise = statistics.median(steps) / 0.6745 / 2**0.5
@@ -164,7 +171,6 @@ def fit_without_events(history: History) -> Fit:
 
 class GapTolerantTheilSen:
     name = "theil_sen_gaps"
-    fit = staticmethod(fit)
 
     def __init__(
         self,
@@ -172,6 +178,7 @@ class GapTolerantTheilSen:
         hi_ratio: float = 1.0,
         threshold_frac: float = THRESHOLD_FRAC,
         alert_ratio: float = 1.0,
+        events: bool = True,
     ) -> None:
         # the interval must contain its own point whatever the calibration said
         self.lo_ratio, self.hi_ratio = min(lo_ratio, 1.0), max(hi_ratio, 1.0)
@@ -179,6 +186,8 @@ class GapTolerantTheilSen:
         # A low quantile of truth / point from the calibration seeds: the alert goes by "it could
         # be this soon", the dashboard by the point. Never later than the point.
         self.alert_ratio = min(alert_ratio, 1.0)
+        # False is the second round's rule, kept to measure what leaving events out changes
+        self.fit = fit_without_events if events else fit
 
     def forecast(self, history: History) -> Forecast:
         if (why := not_ready(history)) is not None:
@@ -191,13 +200,6 @@ class GapTolerantTheilSen:
             return Estimate(0.0, 0.0, 0.0, 0.0)
         p = gap / f.slope
         return Estimate(p, p * self.lo_ratio, p * self.hi_ratio, p * self.alert_ratio)
-
-
-class GapTolerantEvents(GapTolerantTheilSen):
-    """The same rule, with one-time jumps kept out of the pace."""
-
-    name = "theil_sen_gaps_events"
-    fit = staticmethod(fit_without_events)
 
 
 def _extrapolate(history: History, slope: float, frac: float) -> Forecast:

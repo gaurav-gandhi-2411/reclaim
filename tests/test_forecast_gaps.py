@@ -69,6 +69,45 @@ def test_one_snapshot_a_day_gets_a_forecast_once_there_are_enough() -> None:
         assert answer.point_days == pytest.approx((900 - 500 - 2 * (days - 1)) / 2)
 
 
+def _with_jumps(jumps: dict[float, float], days: int = 14) -> History:
+    """Four-hourly snapshots, 2 a day of growth with a little noise, plus `{day: size}` jumps."""
+    h = _history([4.0 * i for i in range(6 * days)])
+    used = tuple(
+        u + 0.3 * GB * (-1) ** i + sum(size * GB for day, size in jumps.items() if t >= day * DAY_S)
+        for i, (t, u) in enumerate(zip(h.t, h.used, strict=True))
+    )
+    return History(h.key, h.as_of, h.t, used, h.total)
+
+
+@pytest.mark.parametrize("size", [120.0, -120.0])
+def test_a_one_time_jump_is_an_event_and_not_a_pace(size: float) -> None:
+    h = _with_jumps({7: size})
+    out = gt.fit_without_events(h)
+    assert out.slope / GB == pytest.approx(2.0, abs=0.1)
+    # what the jump added is still there: only the pace forgets it
+    assert out.level == pytest.approx(h.used[-1], abs=GB)
+    assert abs(gt.fit(h).slope / GB - 2.0) > 1.0  # the second round's rule took it for a pace
+
+
+def test_a_jump_that_keeps_coming_back_is_part_of_the_pace() -> None:
+    h = _with_jumps({4: -40.0, 11: -40.0})
+    assert gt.fit_without_events(h) == gt.fit(h)
+
+
+def test_growth_without_a_jump_is_untouched() -> None:
+    small = _with_jumps({7: 20.0})  # 2% of the disk
+    for h in (_with_jumps({}), small, _history([24.0 * d for d in range(20)])):
+        assert gt.fit_without_events(h) == gt.fit(h)
+
+
+def test_one_odd_newest_snapshot_is_not_an_event() -> None:
+    def seen(n_after: int) -> bool:
+        day = 13 + (6 - n_after) * 4 / 24
+        return gt.fit_without_events(_with_jumps({day: 120.0})) != gt.fit(_with_jumps({day: 120.0}))
+
+    assert (seen(1), seen(2)) == (False, True)
+
+
 def test_a_window_with_enough_snapshots_still_stops_at_fourteen_days() -> None:
     h = _history([4.0 * i for i in range(6 * 30)])
     assert gt.observed_days(h.t[gt.window_start(h.t) :]) == pytest.approx(14)
