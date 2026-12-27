@@ -3,11 +3,13 @@ from __future__ import annotations
 # ADR-0058 addendum: an exclusion covers the folder it leads to, and a folder is excluded however
 # it is reached. Real junctions throughout.
 import _winapi
+import contextlib
 import dataclasses
 import os
 import sys
 import time
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,7 @@ from reclaim.index import ScanIndex
 from reclaim.index_prune import prune_dead_rows
 from reclaim.mcp.unused_models import find_unused_models
 from reclaim.models import FileRecord, Tier, Verdict
-from reclaim.purge import purge_expired
+from reclaim.purge import PurgeReport, purge_expired
 from reclaim.safety import (
     UNREADABLE_PREFIX,
     RealFolders,
@@ -681,14 +683,13 @@ def test_a_link_to_an_unrelated_folder_blocks_nothing(place: Path) -> None:
     assert validator.exclusion_match(place / "holder", is_dir=True) is None
 
 
-@pytest.mark.parametrize("by_name", [False, True])
-def test_the_vault_keeps_a_folder_with_something_excluded_since(place: Path, by_name: bool) -> None:
-    held = place / "vault/batch/work"
-    (held / "myproj").mkdir(parents=True)
-    (held / "myproj/s.txt").write_bytes(b"v")
+def _hold(place: Path, original: Path, held: Path) -> None:
+    """A folder `held` in the vault that came from `original` and is due to go."""
+    (held / "sub").mkdir(parents=True)
+    (held / "sub/s.txt").write_bytes(b"v")
     entry = QuarantineManifestEntry(
         batch_id="batch_t",
-        original_path=place / "work",
+        original_path=original,
         size_bytes=1,
         is_dir=True,
         category="old_installer",
@@ -702,25 +703,141 @@ def test_the_vault_keeps_a_folder_with_something_excluded_since(place: Path, by_
         quarantined_at=1.0,
         retention_until=2.0,
     )
-    manifest = place / "vault/m.jsonl"
-    append_manifest_entries(manifest, [entry])
+    append_manifest_entries(place / "vault/m.jsonl", [entry])
 
-    def purge(config: Config) -> None:
-        purge_expired(
-            apply=True,
-            manifest_path=manifest,
-            vault_dir=place / "vault",
-            safety=SafetyValidator(config),
-            now=100.0,
-        )
 
-    excluded = (
-        Config.model_validate({"exclusions": {"project_names": ["myproj"]}})
-        if by_name
-        else _config(_deny(place / "work/myproj"))
+def _purge(place: Path, config: Config, *, apply: bool = True) -> PurgeReport:
+    return purge_expired(
+        apply=apply,
+        manifest_path=place / "vault/m.jsonl",
+        vault_dir=place / "vault",
+        safety=SafetyValidator(config),
+        now=100.0,
     )
-    with pytest.raises(SafetyInvariantError):
-        purge(excluded)
-    assert (held / "myproj/s.txt").exists()
-    purge(_config(_deny(place / "work/another")))
+
+
+def _named(name: str) -> Config:
+    return Config.model_validate({"exclusions": {"project_names": [name]}})
+
+
+def test_the_vault_keeps_what_was_excluded_since(place: Path) -> None:
+    held = place / "vault/batch/work"
+    _hold(place, place / "work", held)
+    for config in (_named("sub"), _config(_deny(place / "work/sub"))):
+        with pytest.raises(SafetyInvariantError):
+            _purge(place, config)
+        assert (held / "sub/s.txt").exists()
+    _purge(place, _config(_deny(place / "work/another")))
     assert not held.exists()
+
+
+@pytest.mark.parametrize(("came_from", "excluded"), [("link", "real"), ("real", "link")])
+def test_the_vault_check_knows_both_places_of_a_junction(
+    place: Path, came_from: str, excluded: str
+) -> None:
+    held = place / "vault/batch/work"
+    _hold(place, place / came_from / "work", held)
+    with pytest.raises(SafetyInvariantError):
+        _purge(place, _config(_deny(place / excluded / "work/sub")))
+    assert (held / "sub/s.txt").exists()
+
+
+def test_where_the_vault_lies_does_not_stop_it_from_being_emptied(place: Path) -> None:
+    for n, config in enumerate((_config(_deny(place / "vault")), _named("myapp"), _named("12ada"))):
+        held = place / f"vault/myapp/12ada{n}_work"
+        _hold(place, place / "work", held)
+        assert _purge(place, config, apply=False).files_succeeded == 1
+        assert _purge(place, config).files_succeeded == 1
+        assert not held.exists()
+
+
+def test_a_vault_copy_that_cannot_be_read_stays_and_the_others_go(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("one", "two", "three"):
+        _hold(place, place / name, place / f"vault/batch/{name}")
+    real_scandir = os.scandir
+
+    def scandir(path: object) -> object:
+        if str(path).replace("\\", "/").endswith("two/sub"):
+            raise PermissionError(5, "Access is denied")
+        return real_scandir(path)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    config = _config(_deny(place / "elsewhere"))
+    dry = _purge(place, config, apply=False)
+    assert (dry.files_succeeded, dry.files_failed) == (2, 1)
+    report = _purge(place, config)
+    assert (report.files_succeeded, report.files_failed) == (2, 1)
+    assert (place / "vault/batch/two/sub/s.txt").exists()
+    assert not (place / "vault/batch/one").exists()
+    monkeypatch.undo()
+    assert _purge(place, config).files_succeeded == 1  # still due once it can be read
+
+
+@pytest.mark.parametrize("away", ["the folder", "the target"])
+def test_a_link_that_is_itself_the_item_is_kept(place: Path, away: str) -> None:
+    config = _config(_deny(place / "link/secret"))
+    gone = place / ("real/secret" if away == "the folder" else "real")
+    gone.rename(place / "away")
+    validator = SafetyValidator(config)
+    assert validator.exclusion_match(place / "link", is_dir=True)
+    make_junction(place / "alias", place)
+    assert validator.exclusion_match(place / "alias/link", is_dir=True)
+    unrelated = SafetyValidator(_config(_deny(place / "linked/secret")))
+    assert unrelated.exclusion_match(place / "link", is_dir=True) is None
+
+
+class _Symlink:
+    """What scandir gives for a symlink to a folder; making a real one needs a right."""
+
+    def __init__(self, folder: str) -> None:
+        self.name = "sym"
+        self.path = folder + "\\sym"
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return follow_symlinks
+
+    def is_symlink(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("target", ["../real", "{place}/real"])
+def test_a_symlink_in_a_folder_is_treated_like_a_junction(
+    place: Path, target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (place / "holder").mkdir()
+
+    @contextlib.contextmanager
+    def scandir(path: str) -> Iterator[list[_Symlink]]:
+        yield [_Symlink(path)]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "readlink", lambda _p: target.format(place=place).replace("/", "\\"))
+
+    def held_by(folder: str) -> str | None:
+        return safety.subtree_exclusion_match(place / "holder", [_deny(place / folder)])
+
+    assert held_by("real/secret")  # leads to above it
+    assert held_by("real")
+    assert held_by("holder/sym/secret")  # is written through it
+    assert held_by("other") is None
+
+
+def test_a_link_to_a_network_drive_is_not_followed_step_by_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(exclusion_locations, "is_remote_drive", lambda d: d.upper() == "Z:")
+    monkeypatch.setattr(os.path, "isjunction", lambda p: asked.append(p) or p.endswith("lnk"))
+    monkeypatch.setattr(os.path, "islink", lambda _p: False)
+    monkeypatch.setattr(os, "readlink", lambda _p: "Z:\\a\\b")
+    assert exclusion_locations._steps("C:/lnk/secret") == ["Z:/a/b/secret"]
+    assert not [p for p in asked if "Z:" in p]
+
+
+def test_a_long_dotted_path_still_has_its_contents_checked(place: Path) -> None:
+    deep = _deep(place)
+    Path(f"\\\\?\\{deep}\\myproj").mkdir()
+    dotted = Path(str(deep).replace("d" * 40, "d" * 40 + ".", 1))
+    assert SafetyValidator(_named("myproj")).exclusion_match(dotted, is_dir=True)

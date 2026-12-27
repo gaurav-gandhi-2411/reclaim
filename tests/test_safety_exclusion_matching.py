@@ -510,6 +510,9 @@ class _FakeEntry:
             raise OSError("is_dir failed")
         return self._link and follow_symlinks
 
+    def is_symlink(self) -> bool:
+        return self._link
+
 
 def _plain(path: object) -> str:
     """The walk lists through the extended-length form of each path; the fakes key on the plain

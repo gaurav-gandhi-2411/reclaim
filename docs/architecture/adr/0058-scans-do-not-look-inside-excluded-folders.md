@@ -98,8 +98,10 @@ An exclusion written as a folder path now covers the folder, not only that spell
   the exclusion. A folder that holds a junction to a folder *above* an excluded place is left alone
   too: a move to another drive would have copied what is behind it.
 - **The vault.** Before a folder in the vault is deleted for good, what is in it is checked against
-  today's list, by its old path and by name. Before, only its own old path was checked, so something
-  in it that was excluded later was lost. As with every other refusal, that purge deletes nothing.
+  today's list, under its old path, as recorded and as it really is now. Where the vault itself lies
+  plays no part. Before, only the old path of the folder itself was checked, so something in it that
+  was excluded later was lost. As with every other refusal, that purge deletes nothing. A copy that
+  cannot be read completely is kept and reported as failed, and the others go.
 - **The assistant's model search** no longer enters an excluded folder through a junction.
 - **What it touches.** Finding where an entry leads opens that folder to ask for its path. Nothing in
   it is listed or read. Entries that are only a name (`project_names`) are never looked up.
@@ -120,7 +122,8 @@ Limits that remain:
   old path. An exclusion of the target does not keep it there.
 - The list is read when the app starts. A new entry in `config.toml` needs a restart.
 - A junction to a whole drive makes the entry cover that drive.
-- Mapped network drives are not looked up, because a server that is gone can take a minute.
+- An entry on a mapped network drive is not looked up, because a server that is gone can take a
+  minute. A link on a local drive that leads to one is.
 - Index rows stored through a junction before its target was excluded stay in the index until the
   junction is scanned again. They are not listed, hashed or offered. The check of a candidate asks
   Windows once for its real path, also for one of these.

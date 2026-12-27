@@ -454,6 +454,7 @@ def subtree_exclusion_match(
     *,
     match_junction_targets: bool = False,
     tick: Callable[[], None] | None = None,
+    known_as: Sequence[str] = (),
 ) -> str | None:
     """First pattern matched by `root` or by ANY entry (file or directory, by full path) beneath
     it, else None. Name-only `os.scandir` walk (no stat). Used before deleting a whole directory:
@@ -509,16 +510,23 @@ def subtree_exclusion_match(
     of the default mode.
 
     `tick` is called once per directory; it may raise to abandon the walk (the caller's time
-    limit). An abandoned walk has no answer, so nothing may be deleted on the strength of it."""
+    limit). An abandoned walk has no answer, so nothing may be deleted on the strength of it.
+
+    `known_as`: match the tree under these paths and never under its own, for a folder that is kept
+    somewhere else for a while (the vault)."""
     if not patterns:
         return None
-    hit = first_matching_pattern(root, patterns, is_dir=True)
+    ordered = tuple(patterns)
+    if known_as:
+        hits = (_first_hit_any_form(ordered, name, name + "/") for name in known_as)
+        hit = next(filter(None, hits), None)
+    else:
+        hit = first_matching_pattern(root, patterns, is_dir=True)
     if hit is not None:
         return hit
-    ordered = tuple(patterns)
     root_text = str(root)
-    root_texts: tuple[str, ...] = (root_text,)
-    if isinstance(patterns, RootedPatterns):
+    root_texts: tuple[str, ...] = tuple(known_as) or (root_text,)
+    if isinstance(patterns, RootedPatterns) and not known_as:
         real_root = patterns.real_spelling(_strip_candidate(Path(root_text)))
         if real_root is not None:
             # every entry is matched under both; `D:` alone would read as "the current
@@ -575,6 +583,15 @@ def subtree_exclusion_match(
                     if unknown_type is not None:
                         raise unknown_type  # fails closed below
                     if not is_dir:
+                        # A symlink to a folder is not a directory to scandir. It is not gone
+                        # through, but it can carry an exclusion as a junction does.
+                        if entry.is_symlink():
+                            links = [prefix + entry.name for prefix in prefixes]
+                            hit = _junction_text_hit(entry.path, ordered) or _junction_carries(
+                                entry.path, links, ordered
+                            )
+                            if hit is not None:
+                                return hit
                         continue
                     child_texts = [os.path.join(t, entry.name) for t in texts]  # noqa: PTH118
                     child_io = os.path.join(current_io, entry.name)  # noqa: PTH118
@@ -636,7 +653,7 @@ def subtree_exclusion_match(
         except (FileNotFoundError, NotADirectoryError):
             # The ROOT missing or being a file (callers pass top-level temp/crash-dump FILES
             # too): nothing below it, its own path was already matched above, as before.
-            if current == root_text:
+            if current == root_texts[0]:
                 return None
             unreadable = unreadable or f"{UNREADABLE_PREFIX}{current}>"
         except OSError:
@@ -644,13 +661,25 @@ def subtree_exclusion_match(
     return unreadable
 
 
+def _link_target(path: str) -> str:
+    """The stored target of a link as POSIX text; a relative one (symlinks only) is made whole."""
+    target = os.readlink(path)  # noqa: PTH115 -- the extended-length str scandir gave
+    if not os.path.isabs(target):  # noqa: PTH117
+        whole = os.path.join(os.path.dirname(path), target)  # noqa: PTH118, PTH120
+        target = os.path.normpath(whole)
+    return _posix(target).rstrip("/")
+
+
+def _is_link(path: str) -> bool:
+    return os.path.isjunction(path) or os.path.islink(path)  # noqa: PTH114 -- the exact path
+
+
 def _junction_text_hit(path: str, patterns: Sequence[str]) -> str | None:
     """The first pattern the junction's stored target matches; the target is not touched."""
     try:
-        target = os.readlink(path)  # noqa: PTH115 -- the extended-length str scandir gave
+        plain = _link_target(path)
     except OSError:
         return None  # the checks that follow fail closed
-    plain = _posix(target).rstrip("/")
     return _first_hit_any_form(patterns, plain, plain + "/")
 
 
@@ -659,7 +688,7 @@ def _junction_carries(path: str, texts: Sequence[str], patterns: Sequence[str]) 
     `texts`) or names a place below its stored target. Nothing is looked at behind it."""
     places = [_posix(text) for text in texts]
     with contextlib.suppress(OSError):  # the checks that follow fail closed
-        places.append(_posix(os.readlink(path)))  # noqa: PTH115 -- the extended-length str
+        places.append(_link_target(path))
     return next(filter(None, (place_below(p, patterns) for p in places)), None)
 
 
@@ -876,11 +905,13 @@ class SafetyValidator:
 
     def held_tree_exclusion(self, held: Path, original: Path) -> str | None:
         """The user pattern matched by anything in `held`, a folder that was moved here from
-        `original`, under either name: something in it can have been excluded since."""
-        patterns = RootedPatterns(self._user_exclusions.recent())
-        patterns.typed = _posix(str(held)).rstrip("/")
-        patterns.real = _posix(str(original)).rstrip("/")
-        return subtree_exclusion_match(held, patterns)
+        `original`: something in it can have been excluded since. Matched under the old path, as
+        recorded and as it really is; where the copy is kept says nothing about what it is."""
+        forms = (original, _canonical_path(original), _also_resolved(original))
+        names = [_posix(str(_strip_candidate(f))).rstrip("/") for f in forms if f is not None]
+        return subtree_exclusion_match(
+            held, self._user_exclusions.recent(), known_as=tuple(dict.fromkeys(names))
+        )
 
     def text_exclusion(self, path: Path) -> str | None:
         """The user pattern that the text of `path` matches; the disk is not asked about it."""
@@ -917,8 +948,13 @@ class SafetyValidator:
             return hit
         canonical = path if lexical else _canonical_path(path)
         hit = first_matching_pattern(canonical, patterns, is_dir=is_dir)
-        if hit is None and not lexical and (resolved := _also_resolved(path)) is not None:
+        resolved = None if lexical else _also_resolved(path)
+        if hit is None and resolved is not None:
             hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
+        if hit is None and is_dir and not lexical and _is_link(_io_path(str(path))):
+            # The link itself is the item: an exclusion can be written through it, or lie behind it.
+            own = [str(path), str(_canonical_path(path.parent) / path.name)]
+            hit = _junction_carries(_io_path(str(path)), own, patterns)
         if hit is None and is_dir:
             hit = subtree_exclusion_match(
                 canonical, patterns, match_junction_targets=match_junction_targets
@@ -929,6 +965,10 @@ class SafetyValidator:
             if hit is None and str(path) != str(canonical):
                 hit = subtree_exclusion_match(
                     path, patterns, match_junction_targets=match_junction_targets
+                )
+            if hit is None and resolved is not None and str(resolved) != str(canonical):
+                hit = subtree_exclusion_match(
+                    resolved, patterns, match_junction_targets=match_junction_targets
                 )
         return hit
 

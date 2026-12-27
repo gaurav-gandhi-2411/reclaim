@@ -74,6 +74,8 @@ def _steps(folder: str) -> list[str]:
                 return out  # a share
             current = "/".join([target.rstrip("/"), *parts[n:]])
             out.append(current)
+            if is_remote_drive(target[:2]):
+                return out  # not asked again: a server that is gone can take a minute
             break
         else:
             return out
