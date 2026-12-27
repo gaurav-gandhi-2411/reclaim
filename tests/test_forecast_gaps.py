@@ -90,8 +90,10 @@ def test_a_one_time_jump_is_an_event_and_not_a_pace(size: float) -> None:
 
 
 def test_a_jump_that_keeps_coming_back_is_part_of_the_pace() -> None:
-    h = _with_jumps({4: -40.0, 11: -40.0})
+    h = _with_jumps({4: -70.0, 11: -70.0})
     assert gt.fit_without_events(h) == gt.fit(h)
+    once = _with_jumps({11: -70.0})  # the same jump alone does count
+    assert gt.fit_without_events(once) != gt.fit(once)
 
 
 def test_growth_without_a_jump_is_untouched() -> None:
