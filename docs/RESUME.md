@@ -448,6 +448,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     3. The hand tests still owed (tray menu, tray memory, new alert text, digest button) and the time of a real weekly clean.
     4. Naming is with GG; no design or rename work until then.
     5. End the growth-alert evaluation on 15 Jan 2027.
+- 27 Dec checkpoint 36 (GG's fourth brief: build 18, exclusions through junctions, lost snapshot, one-time jumps, beta readiness).
+  - **MERGE LOG since checkpoint 35:** #305 weekly release (`0e45843`, GG, 27 Dec, a merge commit; carries #300 and #301). Main CI green on it: ci (5 jobs), eval, scale-nightly, pages.
+  - **Build 18** compiles from `0e45843` (job `build18-0e45843`). Build 17 stays installed until rows 1 to 7 pass. No scheduled task of build 17 writes scan rows, so none was switched off.
+  - **Name:** the check of the last candidate ended with a trademark risk, so the identity and rename work is stopped until GG chooses. The details are private and not in this repo.
+  - **Exclusions through a junction** (`fix/exclusion-through-junction`, ADR-0058 addendum). Two data-safety reviews found faults, the third is running. The worst was already in every earlier build: a file reached through a junction with an excluded name was offered, and could be moved to the vault.
+  - **Lost snapshot** (`fix/snapshot-saves-partial`, ADR-0046 addendum). The likely cause is one index query without a time limit (33 to 40 s uncached, over 172 s on a busy disk). The run now saves as it goes. A review found that my first fix kept the scan index from opening on a full disk; fixed.
+  - **One-time jumps** (`feat/forecast-level-shifts`, not pushed): 40 development seeds, false alerts 8.8% to 8.0%, on the disk with one jump 19.1% to 14.9%, missed 157 to 146 of 800. Slightly worse on weekly cleanup and very noisy disks. The run on unseen seeds is still to do.
+  - **Incident (sixth slip, read only, no change to any file):** a new test of mine made a junction to the root of D: in the test home that all tests of a worker share. A later test, the assistant's model search, followed it and read text files on the real drive until its limit of 50,000. By the order it takes and the counts, it stopped inside old `tracegauge-w*` folders, before the secrets folder and before any folder with an excluded name. Nothing was printed or stored. The test now uses no link, the nine leftover links are removed, and the test helper refuses a link to a drive root.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
