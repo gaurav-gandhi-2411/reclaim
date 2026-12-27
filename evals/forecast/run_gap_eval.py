@@ -45,7 +45,7 @@ CANDIDATE = gt.GapTolerantTheilSen.name
 # The alert goes by this quantile of truth / point, picked by `lowest_allowed` on --development
 # seeds; a test compares it with the committed development report. The rule was fixed before that
 # run. It stays a tenth under the gate's 25% cap, because the rate has to hold on other disks too.
-ALERT_QUANTILE = 0.35
+ALERT_QUANTILE = 0.50
 MAX_WORST_FALSE_ALERT_RATE = 0.225
 CURVE_QUANTILES = (0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05)
 

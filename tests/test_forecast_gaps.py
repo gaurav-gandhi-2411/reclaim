@@ -223,6 +223,14 @@ def test_the_lowest_allowed_quantile_stops_at_the_first_one_over() -> None:
     assert run_gap_eval.lowest_allowed([fine, over]) == "q0.35"
 
 
+def test_the_alert_quantile_is_the_one_the_development_report_gives() -> None:
+    path = Path(__file__).parents[1] / "reports" / "forecast" / "alert-rule-development.json"
+    rep = json.loads(path.read_text(encoding="utf-8"))
+    assert (rep["seed_label"], set(rep["settings"])) == ("development", set(run_gap_eval.SETTINGS))
+    allowed = run_gap_eval.lowest_allowed([s["alert_curve"] for s in rep["settings"].values()])
+    assert allowed == f"q{run_gap_eval.ALERT_QUANTILE:.2f}"
+
+
 def test_development_seeds_are_other_seeds() -> None:
     label, dev = run_gap_eval.seeds_for(7, 5, True)
     held_label, held = run_gap_eval.seeds_for(7, 5, False)
