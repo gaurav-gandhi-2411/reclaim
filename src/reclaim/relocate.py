@@ -43,6 +43,10 @@ from reclaim.config import Config
 from reclaim.exclusion_guard import require_loaded
 from reclaim.executor import rmtree_reparse_point_safe
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
+from reclaim.rename_hold import ERROR_ACCESS_DENIED as _ERROR_ACCESS_DENIED
+from reclaim.rename_hold import ERROR_SHARING_VIOLATION as _ERROR_SHARING_VIOLATION
+from reclaim.rename_hold import RENAME_HOLD_WAITS_S as _RENAME_HOLD_WAITS_S
+from reclaim.rename_hold import is_hold as _is_hold
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.scanner import long_path
@@ -663,15 +667,6 @@ def _named_streams(path: str) -> list[str]:
     return sorted(names)
 
 
-_ERROR_ACCESS_DENIED = 5
-_ERROR_SHARING_VIOLATION = 32
-# Windows refuses to rename a folder (ERROR_ACCESS_DENIED) or a file (ERROR_SHARING_VIOLATION)
-# while another handle is open under it. A virus scanner or indexer opens what was just written
-# for a few ms to a few hundred ms; a rename that fails in that window succeeds moments later.
-# Seconds of waiting in total, so a program that really holds the folder is still reported.
-_RENAME_HOLD_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8)
-
-
 def _rename_once(src: str, dst: str) -> None:
     assert_not_real_profile_under_pytest(src, operation="rename")
     assert_not_real_profile_under_pytest(dst, operation="rename onto")
@@ -711,11 +706,6 @@ def _replace_file(tmp: str, path: str) -> None:
         else:
             return
     os.replace(tmp, path)  # noqa: PTH105
-
-
-def _is_hold(exc: OSError) -> bool:
-    """A Windows access-denied / sharing-violation: what a brief third-party hold looks like."""
-    return getattr(exc, "winerror", None) in (_ERROR_ACCESS_DENIED, _ERROR_SHARING_VIOLATION)
 
 
 # ------------------------------------------------------------------ trees

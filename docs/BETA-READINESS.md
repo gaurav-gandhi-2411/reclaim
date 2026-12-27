@@ -19,7 +19,7 @@ owner; three more need the weekly release merged. The first blocker is the name.
 | 4 | The interface takes its name from one place | OPEN | `branding.PRODUCT_NAME` exists. 54 lines of Python still have the old name inside a string, and some of those are identifiers that belong to 5 | No |
 | 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Not started. Scheduled tasks, notification identity, link handler, uninstall entry, folders; restore must work for every earlier clean. Needs the third data-safety review and a proven way back | No |
 | 6 | The GitHub repository has the new name | OPEN | Waits for 1 and 5. GitHub forwards old links | Yes: rename |
-| 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Proposal: keep it, and put a note with the new link in its text | Yes: agree |
+| 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Decided 27 Dec 2026: it stays, with an "outdated" note in its text. The note is not up yet | No |
 
 ## 2. Safety
 
@@ -38,7 +38,7 @@ owner; three more need the weekly release merged. The first blocker is the name.
 |---|---|---|---|---|
 | 14 | The current code is built, installed and passes rows 1 to 12 | OPEN | Build 18 from `0e45843` is compiling. Build 17 passed all twelve. The beta needs one more build, with the weekly release in it | No |
 | 15 | Clean-profile install, first run and uninstall pass (row 13) | OPEN | Put off to the renamed beta build, by decision. Steps exist: `RELEASE-1.4.0-ROW13.md` | Yes: about 45 minutes |
-| 16 | It was tried on a second PC with other hardware | OPEN | Never done. All measurements are from one PC with 32 GB and SSDs. A PC with 8 GB or a hard disk could behave differently: one candidate run peaked at 1,010 MB | Yes: a second PC, or accept the first testers as this check |
+| 16 | It was tried on a second PC with other hardware | OPEN | Never done. All measurements are from one PC with 32 GB and SSDs. A PC with 8 GB or a hard disk could behave differently: one candidate run peaked at 1,010 MB. **Known limit (27 Dec 2026): there is no second test PC.** The clean-profile install on this PC (row 15) is the only install test before the beta, so the first testers are the first other hardware | No |
 | 17 | The weekly clean ends well inside its time limit | OPEN | Build 17 took 2,437 s of 2,700 s. #298 stops at 38 minutes and reads far less. First real run on build 18: 3 Jan, 10:00 | No |
 | 18 | A growth snapshot on a busy PC is not lost | OPEN | Written, tested and reviewed; in the weekly release `release/2027-01-31` | Merge, in the weekly release |
 | 19 | The tray uses little memory and starts at sign-in | OPEN | In the code (ADR-0052). To be measured on build 18 against its limit of 50 MB | No |
@@ -53,9 +53,9 @@ owner; three more need the weekly release merged. The first blocker is the name.
 | 23 | Every feature is unlocked, with no license needed | DONE | `BETA_ALL_UNLOCKED`, ADR-0051. No module reads a license | |
 | 24 | The forecast is shown only if it passes its own test | DONE | It does not pass on every kind of PC, so it is hidden (ADR-0056). The beta does not need it | |
 | 25 | Whether the growth alert is on by default is decided | OPEN | Its four weeks end on 15 Jan 2027. It is off until then | Yes: decide on the numbers |
-| 26 | Testers know which mode to use | OPEN | Every install starts in safe mode, where some features are off. Proposal: keep that, and let the guide say how to switch | Yes: agree |
+| 26 | Testers know which mode to use | OPEN | Decided 27 Dec 2026: testers start in safe mode, as every install does. The guide still has to say what is off there and how to switch | No |
 | 27 | The license is clear | DONE | Apache-2.0, ADR-0049, #283 | |
-| 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link | Yes: approve the wording |
+| 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link. Decided 27 Dec 2026: the text says plainly that Windows will warn, and why | No |
 | 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | None exists. The repository has bug and feature forms only | No |
 | 30 | Recruitment texts | OPEN | Not drafted, on purpose | Yes: approve each text, and post it |
 

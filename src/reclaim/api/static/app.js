@@ -3064,6 +3064,33 @@ function renderBatchList(batches) {
   }
 }
 
+// A restore can finish with some items still in the vault: say which and why, above the list.
+export function renderRestoreFailures(report) {
+  const failed = (report?.items ?? []).filter((item) => !item.succeeded && !item.restore_unsupported);
+  if (failed.length === 0) return;
+  const box = document.createElement("div");
+  box.className = "rc-restore-blocked";
+  box.setAttribute("role", "alert");
+  const title = document.createElement("p");
+  title.textContent =
+    failed.length === 1
+      ? "1 item could not be restored:"
+      : `${failed.length.toLocaleString()} items could not be restored:`;
+  const list = document.createElement("ul");
+  for (const item of failed.slice(0, 10)) {
+    const row = document.createElement("li");
+    row.textContent = `${item.path ?? item.original_path}: ${item.error}`;
+    list.appendChild(row);
+  }
+  box.append(title, list);
+  if (failed.length > 10) {
+    const more = document.createElement("p");
+    more.textContent = `and ${(failed.length - 10).toLocaleString()} more.`;
+    box.appendChild(more);
+  }
+  document.getElementById("batch-list").prepend(box); // the next loading of the list clears it
+}
+
 async function restoreBatch(batchId) {
   const stateEl = document.getElementById("quarantine-state");
   const contentEl = document.getElementById("quarantine-content");
@@ -3077,7 +3104,8 @@ async function restoreBatch(batchId) {
     if (status.status === "failed") {
       throw new ApiError(status.error || "restore failed", 500);
     }
-    loadQuarantineView();
+    await loadQuarantineView();
+    renderRestoreFailures(status.result);
   } catch (err) {
     renderState(stateEl, "error", {
       title: `Restore failed for ${batchId}`,

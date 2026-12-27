@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import Literal, TextIO, TypedDict
 
 import send2trash
 import structlog
@@ -50,6 +50,7 @@ from reclaim.preflight import (
     check_within_allowed_scope,
     enumerate_directory_identity,
 )
+from reclaim.rename_hold import RENAME_HOLD_WAITS_S, is_hold
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import RealProfileAccessError, assert_not_real_profile_under_pytest
 from reclaim.scanner import GitRepoCache, aggregate_tree, build_record_for_path
@@ -753,7 +754,19 @@ def _remove_source_after_copy(src: Path, dst: Path, long_src: str, *, is_dir: bo
         )
 
 
-def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: bool = True) -> None:
+# What one restore call may wait in all for folders that stay held: the ones after that get one
+# try each, so a batch of thousands behind one busy program still ends.
+_RESTORE_HOLD_BUDGET_S = 30.0
+
+
+def _atomic_move(
+    src: Path,
+    dst: Path,
+    *,
+    is_dir: bool,
+    allow_copy_fallback: bool = True,
+    hold_waits: Sequence[float] | None = None,
+) -> None:
     r"""Moves `src` to `dst` with an "either fully succeeds, or `src` is left completely
     untouched with zero orphaned debris at `dst`" guarantee — never a partial state, and never
     even an empty leftover directory shell (ADR-0004).
@@ -774,6 +787,10 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
     fails, the empty parent is removed too — a batch subdirectory made just for one item
     shouldn't outlive that item's failure as debris, but a parent shared with other already-
     vaulted siblings in the same batch is left alone (only removed if it's actually empty).
+
+    `hold_waits` (a restore passes it): a rename that Windows refuses because something under `src`
+    is open is tried again after each of these waits (ADR-0048). If it is still refused, the error
+    is raised and nothing is copied: `src` stays whole where it is.
     """
     require_loaded("move a folder")
     assert_not_real_profile_under_pytest(src, operation="move away")
@@ -813,10 +830,22 @@ def _atomic_move(src: Path, dst: Path, *, is_dir: bool, allow_copy_fallback: boo
                 "executor.vault_cleanup_incomplete", path=long_dst, error=str(cleanup_exc)
             )
 
+    for wait in hold_waits or ():
+        try:
+            os.rename(long_src, long_dst)  # noqa: PTH104
+        except OSError as held_exc:
+            if not is_hold(held_exc):
+                break  # the try below meets it again and decides
+            time.sleep(wait)
+        else:
+            return
     try:
         os.rename(long_src, long_dst)  # noqa: PTH104
     except OSError as rename_exc:
         rename_error = rename_exc  # the `as` name is unbound after this block
+        if hold_waits is not None and is_hold(rename_exc):
+            _cleanup_dst_and_empty_parent()
+            raise
         if not allow_copy_fallback:
             # Agent artifacts (docs/specs/agent-artifacts.md): a refused rename is the OS
             # telling us something still holds the directory. Never copy-then-delete a tree
@@ -969,7 +998,11 @@ def _settle_vault_residue(
     )
 
 
-def _rename_only(category_group: str, category: str = "") -> dict[str, bool]:
+class _MoveOptions(TypedDict, total=False):
+    allow_copy_fallback: bool
+
+
+def _rename_only(category_group: str, category: str = "") -> _MoveOptions:
     """Extra `_atomic_move` keywords: agent artifacts (docs/specs/agent-artifacts.md) are only
     ever MOVED by a rename; every other category keeps the copy-verify-delete fallback. Keyed on the
     group OR the category, so a candidate that lies about one still gets the strict treatment."""
@@ -2748,6 +2781,7 @@ def restore_batch(
     manifest_fh = _open_manifest_for_sync(resolved_manifest_path) if vault_entries else None
     total_vault_entries = len(vault_entries)
     last_heartbeat = time.monotonic()
+    waited_for_holds = 0.0
     try:
         for index, entry in enumerate(vault_entries, start=1):
             # fix/apply-progress-feedback: interval-gated, not per-item (see `ProgressCallback`).
@@ -2840,9 +2874,20 @@ def restore_batch(
                     entry.vault_path,
                     entry.original_path,
                     is_dir=entry.is_dir,
+                    hold_waits=(
+                        RENAME_HOLD_WAITS_S if waited_for_holds < _RESTORE_HOLD_BUDGET_S else ()
+                    ),
                     **_rename_only(entry.category_group, entry.category),
                 )
             except (OSError, VaultIntegrityError) as exc:
+                error_text = str(exc)
+                if isinstance(exc, OSError) and is_hold(exc):
+                    waited_for_holds += sum(RENAME_HOLD_WAITS_S)
+                    error_text = (
+                        "Windows did not let it be moved back: a program has it open, or its old "
+                        "folder may not be written to. It is still safe in the vault. Close the "
+                        f"programs that use it and restore again (Windows error {exc.winerror})."
+                    )
                 logger.warning(
                     "executor.restore_item_failed",
                     path=str(entry.original_path),
@@ -2855,7 +2900,7 @@ def restore_batch(
                         size_bytes=entry.size_bytes,
                         succeeded=False,
                         already_restored=False,
-                        error=str(exc),
+                        error=error_text,
                     )
                 )
                 continue
