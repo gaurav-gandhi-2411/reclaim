@@ -35,41 +35,40 @@ from evals.forecast.forecaster import (  # noqa: E402
 )
 from evals.forecast.gate import ship_gate  # noqa: E402
 from evals.forecast.heldout import Results  # noqa: E402
-from evals.forecast.series import DAY_S, Series, load_real_series  # noqa: E402
+from evals.forecast.series import Series, load_real_series  # noqa: E402
 
 ALWAYS_ON = "always_on"
 SETTINGS = (ALWAYS_ON, *(p.name for p in gaps.PATTERNS))
 ORIGINAL = ("baseline_linear_7d", "baseline_delta_7d")
 RELAXED = ("baseline_linear_7d_gaps", "baseline_delta_7d_gaps")
 CANDIDATE = gt.GapTolerantTheilSen.name
-# The alert goes by this quantile of truth / point: the lowest one that keeps false alerts under
-# the gate's 25% in every usage pattern, pooled and on its worst disk scenario. Picked with
-# --development (other seeds), before the seeds of the held-out report were drawn.
+# The alert goes by this quantile of truth / point, picked by `lowest_allowed` on --development
+# seeds; a test compares it with the committed development report. The rule was fixed before that
+# run. It stays a tenth under the gate's 25% cap, because the rate has to hold on other disks too.
 ALERT_QUANTILE = 0.35
+MAX_WORST_FALSE_ALERT_RATE = 0.225
 CURVE_QUANTILES = (0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05)
 
 
-def _series(setting: str, seed: int, catch_up: bool) -> list[tuple[Series, gaps.GapSeries | None]]:
+def _series(setting: str, seed: int, catch_up: bool) -> list[Series]:
     if setting == ALWAYS_ON:
-        return [(s, None) for s in synthetic.all_synthetic(seed)]
+        return synthetic.all_synthetic(seed)
     pattern = next(p for p in gaps.PATTERNS if p.name == setting)
-    made = [gaps.generate(spec, seed, pattern, catch_up) for spec in synthetic.SPECS]
-    return [(g.series, g) for g in made]
+    return [gaps.generate(spec, seed, pattern, catch_up).series for spec in synthetic.SPECS]
 
 
 def one_seed(
     setting: str, seed: int, base_seed: int, forecasters: Sequence[Forecaster], catch_up: bool
 ) -> Results:
-    """Every forecaster on one seed's six disks. Origins at which the PC is off are dropped for all
-    of them: nobody can ask for a forecast then."""
+    """Every forecaster on one seed's six disks. With gaps, the question is asked at a snapshot."""
     out: Results = {f.name: {} for f in forecasters}
-    for s, g in _series(setting, seed, catch_up):
+    gapped = setting != ALWAYS_ON
+    for s in _series(setting, seed, catch_up):
         name = heldout.series_name(s.name, seed)
         s = replace(s, name=name)
         key = heldout.history_key(base_seed, f"{setting}/{name}")
         for f in forecasters:
-            rs = bt.backtest(s, f, history_key=key)
-            out[f.name][name] = [r for r in rs if g is None or g.is_on(r.origin_t)]
+            out[f.name][name] = bt.backtest(s, f, history_key=key, after_snapshot=gapped)
     return out
 
 
@@ -105,12 +104,12 @@ def ratios(rs: list[OriginResult]) -> list[float]:
 
 
 def first_answer_days(rs_by_series: dict[str, list[OriginResult]]) -> list[float]:
-    """Per disk: days from its first origin (7 days of history) to the first forecast."""
+    """Per disk: days from its first snapshot to the first forecast."""
     out = []
     for rs in rs_by_series.values():
-        first = next((r.origin_t for r in rs if isinstance(r.forecast, Estimate)), None)
+        first = next((r.history_days for r in rs if isinstance(r.forecast, Estimate)), None)
         if first is not None:
-            out.append(7.0 + (first - rs[0].origin_t) / DAY_S)
+            out.append(first)
     return out
 
 
@@ -223,6 +222,25 @@ def alert_curve(rs: list[OriginResult], ratio: dict[str, float]) -> dict[str, di
     return out
 
 
+def lowest_allowed(curves: Sequence[dict[str, dict[str, object]]]) -> str:
+    """The lowest quantile that, with every quantile above it, stays within the allowed rate of
+    false alerts in every usage pattern, pooled and on its worst disk scenario."""
+    best = "point"
+    for name in (f"q{q:.2f}" for q in CURVE_QUANTILES):
+        for m in (c[name] for c in curves):
+            pooled = float(m["false_alerts"]) / max(int(m["alerts"]), 1)  # type: ignore[arg-type,call-overload]
+            worst = float(m["worst_false_alert_rate"])  # type: ignore[arg-type]
+            if max(pooled, worst) > MAX_WORST_FALSE_ALERT_RATE:
+                return best
+        best = name
+    return best
+
+
+def seeds_for(base_seed: int, n: int, development: bool) -> tuple[str, list[int]]:
+    label = "development" if development else "held-out"
+    return label, list(synthetic.derive_seeds(base_seed, n, label))
+
+
 def fmt(x: object, nd: int = 1) -> str:
     return "n/a" if x is None else f"{x:.{nd}f}" if isinstance(x, float) else str(x)
 
@@ -233,7 +251,9 @@ def markdown(rep: dict[str, object]) -> str:
         "",
         f"Code `{rep['git_sha']}`, base seed {rep['base_seed']}, {rep['n_seeds']} "
         f"{rep['seed_label']} seeds"
-        " x 6 disks per setting. Origins at which the PC is off are left out. MAE is over each "
+        " x 6 disks per setting. With gaps, a forecast is asked for at a snapshot, about once a "
+        f"day. Lowest alert quantile within {MAX_WORST_FALSE_ALERT_RATE:.1%} false alerts here: "
+        f"{rep['lowest_allowed_quantile']}. MAE is over each "
         "forecaster's own answers; the common-support line compares them on the same origins. "
         "Baselines have no interval, so coverage is n/a.",
     ]
@@ -266,7 +286,7 @@ def markdown(rep: dict[str, object]) -> str:
                 f"| {m['missed']}/{m['crossings']} ({m['missed'] / max(m['crossings'], 1):.0%}) "
                 f"| {m['false_alerts']}/{m['alerts']} "
                 f"({m['false_alerts'] / max(m['alerts'], 1):.0%}) "
-                f"| {m['worst_false_alert_rate']:.0%} `{m['worst_scenario']}` "
+                f"| {m['worst_false_alert_rate']:.1%} `{m['worst_scenario']}` "
                 f"| {fmt(m['median_lead_days'])} |"
             )
         c = sec["common"]
@@ -307,8 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("refusing to write a report: git SHA unknown or tree dirty\n")
         return 2
     base_seed = args.base_seed if args.base_seed is not None else secrets.randbits(63)
-    label = "development" if args.development else "held-out"
-    seeds = synthetic.derive_seeds(base_seed, args.n_seeds, label)
+    label, seeds = seeds_for(base_seed, args.n_seeds, args.development)
     if why := heldout.check_disjoint(seeds, synthetic.CALIBRATION_SEEDS):
         sys.stderr.write(why + "\n")
         return 2
@@ -356,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
                 },
                 "gate": gates,
             }
+    curves = [sec["alert_curve"] for sec in rep["settings"].values()]  # type: ignore[attr-defined]
+    rep["lowest_allowed_quantile"] = lowest_allowed(curves)
     if args.real:
         rep["real"] = real(args.real, cand)
     args.out.parent.mkdir(parents=True, exist_ok=True)

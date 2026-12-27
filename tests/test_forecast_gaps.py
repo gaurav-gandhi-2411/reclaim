@@ -13,7 +13,7 @@ import pytest
 from evals.forecast import gap_tolerant as gt
 from evals.forecast import gaps, heldout, run_gap_eval, synthetic
 from evals.forecast import metrics as mx
-from evals.forecast.backtest import OriginResult
+from evals.forecast.backtest import OriginResult, backtest
 from evals.forecast.evaluate import forbidden_import
 from evals.forecast.forecaster import Estimate, LastWeekDelta, LinearTrend7d, Unclear
 from evals.forecast.series import DAY_S, History
@@ -135,13 +135,17 @@ def test_one_a_day_is_one_snapshot_a_day() -> None:
     assert min(steps) > 23.5 and max(steps) < gt.MAX_OBSERVED_GAP_S / HOUR
 
 
-def test_a_forecast_is_asked_for_only_after_the_catch_up_snapshot() -> None:
-    g = gaps.generate(synthetic.SPECS[0], 5, gaps.PATTERNS[4])
-    a, b = g.on[10]
-    assert not g.is_on(a - 1)
-    assert not g.is_on(a + 60)
-    assert g.is_on(a + 11 * 60)
-    assert not g.is_on(b)
+@pytest.mark.parametrize("pattern", gaps.PATTERNS, ids=lambda p: p.name)
+def test_a_forecast_is_asked_for_at_a_snapshot_about_once_a_day(pattern: gaps.Pattern) -> None:
+    s = gaps.generate(synthetic.SPECS[1], 5, pattern).series
+    rs = backtest(s, gt.GapTolerantTheilSen(), after_snapshot=True)
+    asked = [r.origin_t for r in rs]
+    assert set(asked) <= set(s.t)
+    assert min(b - a for a, b in pairwise(asked)) >= 23 * HOUR
+    assert all(r.history_days == (r.origin_t - s.t[0]) / DAY_S >= 7 for r in rs)
+    # no snapshot is skipped unless a forecast was asked for in the 23 hours before it
+    inside = [t for t in s.t if asked[0] <= t <= asked[-1]]
+    assert all(any(0 <= t - a < 23 * HOUR for a in asked) for t in inside)
 
 
 def test_the_disk_stands_still_while_the_pc_is_off() -> None:
@@ -186,7 +190,7 @@ def test_on_periods_are_ordered_and_apart() -> None:
         assert all(x[1] < y[0] for x, y in pairwise(on))
 
 
-def test_origins_while_the_pc_is_off_are_left_out() -> None:
+def test_every_disk_is_asked_about_and_never_while_the_pc_is_off() -> None:
     res = run_gap_eval.one_seed("weekends_off", 11, 0, [gt.GapTolerantTheilSen()], True)
     per = res["theil_sen_gaps"]
     assert set(per) == {heldout.series_name(f"{s.name}+weekends_off", 11) for s in synthetic.SPECS}
@@ -194,7 +198,36 @@ def test_origins_while_the_pc_is_off_are_left_out() -> None:
     for spec in synthetic.SPECS:
         g = gaps.generate(spec, 11, pattern)
         rs = per[heldout.series_name(g.series.name, 11)]
-        assert rs and all(g.is_on(r.origin_t) for r in rs)
+        assert rs and all(any(a <= r.origin_t < b for a, b in g.on) for r in rs)
+
+
+def test_the_worst_scenario_is_the_one_with_the_most_false_alerts() -> None:
+    soon = Estimate(5.0, 1.0, 9.0)
+    good = [OriginResult("a+x@1", d * DAY_S, soon, 5.0, 90.0) for d in range(4)]
+    bad = [OriginResult("b+x@1", d * DAY_S, soon, None, 90.0) for d in range(4)]
+    m = run_gap_eval.alert_curve(good + bad, {"q0.35": 0.8})["q0.35"]
+    assert (m["false_alerts"], m["alerts"]) == (4, 8)
+    assert (m["worst_scenario"], m["worst_false_alert_rate"]) == ("b", 1.0)
+
+
+def test_the_lowest_allowed_quantile_stops_at_the_first_one_over() -> None:
+    def curve(rates: dict[str, float]) -> dict[str, dict[str, object]]:
+        names = [f"q{q:.2f}" for q in run_gap_eval.CURVE_QUANTILES]
+        return {
+            n: {"false_alerts": 0, "alerts": 1, "worst_false_alert_rate": rates.get(n, 0.1)}
+            for n in names
+        }
+
+    fine, over = curve({"q0.10": 0.3}), curve({"q0.30": 0.2251, "q0.25": 0.2})
+    assert run_gap_eval.lowest_allowed([fine]) == "q0.15"
+    assert run_gap_eval.lowest_allowed([fine, over]) == "q0.35"
+
+
+def test_development_seeds_are_other_seeds() -> None:
+    label, dev = run_gap_eval.seeds_for(7, 5, True)
+    held_label, held = run_gap_eval.seeds_for(7, 5, False)
+    assert (label, held_label) == ("development", "held-out")
+    assert not set(dev) & set(held)
 
 
 def test_the_report_names_the_gate_verdict_for_every_setting(tmp_path: Path) -> None:

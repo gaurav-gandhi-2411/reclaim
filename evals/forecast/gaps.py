@@ -7,7 +7,6 @@ from __future__ import annotations
 # disks themselves are the ones the gap-free harness scores.
 import math
 import random
-from bisect import bisect_right
 from dataclasses import dataclass
 
 from evals.forecast import synthetic as syn
@@ -75,12 +74,6 @@ def on_periods(p: Pattern, days: int, rng: random.Random) -> list[tuple[float, f
 class GapSeries:
     series: Series
     on: tuple[tuple[float, float], ...]  # epoch seconds
-
-    def is_on(self, t: float) -> bool:
-        """Switched on, and past the minutes in which the catch-up snapshot is taken: the app
-        makes a forecast after a snapshot, never in the moments before the first one."""
-        i = bisect_right(self.on, (t, math.inf)) - 1
-        return i >= 0 and self.on[i][0] + CATCH_UP_DELAY_H[1] * HOUR <= t < self.on[i][1]
 
 
 def generate(spec: syn.Spec, seed: int, p: Pattern, catch_up: bool = True) -> GapSeries:
