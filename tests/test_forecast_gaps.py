@@ -16,7 +16,7 @@ from evals.forecast import metrics as mx
 from evals.forecast.backtest import OriginResult, backtest
 from evals.forecast.evaluate import forbidden_import
 from evals.forecast.forecaster import Estimate, LastWeekDelta, LinearTrend7d, Unclear
-from evals.forecast.series import DAY_S, History
+from evals.forecast.series import DAY_S, History, Series
 
 HOUR = 3600.0
 GB = 1e9
@@ -129,6 +129,21 @@ def test_no_snapshot_is_taken_while_the_pc_is_off(pattern: gaps.Pattern) -> None
     assert longest >= floor[pattern.name]
 
 
+def test_the_snapshot_that_finds_the_disk_full_is_not_a_question() -> None:
+    t = tuple(d * DAY_S for d in range(12))
+    used = tuple(50.0 + 5 * d for d in range(12))  # 90 on day 8, asked on day 7 only
+    s = Series("s", t, used, (100.0,) * 12, "synthetic", {})
+    rs = backtest(s, gt.GapTolerantTheilSen(), after_snapshot=True)
+    assert [(r.origin_t / DAY_S, r.truth_days) for r in rs] == [(7.0, 1.0)]
+
+
+def test_a_pc_that_is_always_on_is_asked_as_before() -> None:
+    res = run_gap_eval.one_seed("always_on", 11, 0, [LinearTrend7d()], True)
+    for s in synthetic.all_synthetic(11):
+        rs = res["baseline_linear_7d"][heldout.series_name(s.name, 11)]
+        assert [r.origin_t for r in rs] == [r.origin_t for r in backtest(s, LinearTrend7d())]
+
+
 def test_one_a_day_is_one_snapshot_a_day() -> None:
     s = gaps.generate(synthetic.SPECS[0], 5, gaps.PATTERNS[4]).series
     steps = [(b - a) / HOUR for a, b in pairwise(s.t)]
@@ -218,6 +233,9 @@ def test_the_lowest_allowed_quantile_stops_at_the_first_one_over() -> None:
             for n in names
         }
 
+    pooled = curve({})
+    pooled["q0.45"] = {"false_alerts": 23, "alerts": 100, "worst_false_alert_rate": 0.1}
+    assert run_gap_eval.lowest_allowed([pooled]) == "q0.50"
     fine, over = curve({"q0.10": 0.3}), curve({"q0.30": 0.2251, "q0.25": 0.2})
     assert run_gap_eval.lowest_allowed([fine]) == "q0.15"
     assert run_gap_eval.lowest_allowed([fine, over]) == "q0.35"
@@ -238,12 +256,23 @@ def test_development_seeds_are_other_seeds() -> None:
     assert not set(dev) & set(held)
 
 
-def test_the_report_names_the_gate_verdict_for_every_setting(tmp_path: Path) -> None:
+def test_the_report_names_the_gate_verdict_for_every_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     out = tmp_path / "gaps.json"
     argv = ["--out", str(out), "--base-seed", "3", "--n-seeds", "1", "--jobs", "1"]
     argv += ["--settings", "laptop", "--allow-dirty"]
+    drawn: list[tuple[int, ...]] = []
+    real = run_gap_eval.heldout.check_disjoint
+    monkeypatch.setattr(
+        heldout, "check_disjoint", lambda a, b: drawn.append(tuple(a)) or real(a, b)
+    )
+    assert run_gap_eval.main([*argv, "--development"]) == 0
+    assert drawn == [tuple(run_gap_eval.seeds_for(3, 1, True)[1])]
+    assert json.loads(out.read_text(encoding="utf-8"))["seed_label"] == "development"
     assert run_gap_eval.main(argv) == 0
     rep = json.loads(out.read_text(encoding="utf-8"))
+    assert rep["seed_label"] == "held-out"
     sec = rep["settings"]["laptop"]
     assert sec["table"]["baseline_linear_7d"]["disks_answered"] == 0
     assert sec["table"]["theil_sen_gaps"]["disks_answered"] >= 5

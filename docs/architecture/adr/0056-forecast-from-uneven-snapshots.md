@@ -80,21 +80,29 @@ the worst kind of disk.
 | Laptop (all three) | 23% / 19% | 9% / 22.2% | 9.6 | 0.75 | fail |
 | One snapshot a day | 12% / 9% | 11% / 22.2% | 7.1 | 0.80 | ship |
 
-- **Missed alerts fall by 3 to 6 points.** The share of false alerts rises by less than 1 point, but
-  their number by 16% to 24%, because there are more alerts.
-- **All three failures are false crossings on the disk whose use jumps once:** the forecast says it will
-  be full, and it never is, on 27 of 40, 104 of 136 and 47 of 180 dates. The 5-day hole also misses too
-  many alerts. That jump is the next thing to work on.
+- **Missed alerts fall by 3 to 6 points.** The share of false alerts rises by less than 1 point, and
+  by 1.1 to 1.9 points on the worst disk. Their number rises by 16% to 24%, because there are more
+  alerts.
+- **All three failures include false crossings on the disk whose use jumps once:** the forecast says it
+  will be full, and it never is, on 27 of 40, 104 of 136 and 47 of 180 dates. The 5-day hole also misses
+  too many alerts (25%, over the 20% ceiling). Always on is inconclusive because of another disk, the
+  steady one with bursts, which is also over the false-crossing cap in three patterns, though not
+  surely. Both disks are the next thing to work on.
+- **The two that ship are not settled.** On the 400 development seeds weekends off is inconclusive with
+  the same forecast, on false crossings.
 - **A bolder alert, the 30% quantile, misses 6% to 15%.** It is the lowest under the bare 25% on the
   development seeds, but on these seeds the worst laptop disk has 25.2% false alerts.
 - With one snapshot a day the first forecast comes after 19 days (median), and every disk gets one. The
-  slope is then a median over 20 days or more, so it follows a change of pace late.
+  slope is then a median over 19 days or more, so it follows a change of pace late.
 - **The question is now asked at a snapshot, about once a day, as the app would.** It used to be asked at
   a fixed hour, which on most patterns could be a time the PC was off. With one snapshot a day most dates
   were lost, and a review found that 48 of 50 disks without an answer had never been asked. The figures
   are therefore not comparable with the table above.
-- **100 seeds are too few to choose from.** The same rule gives the 20% quantile on 100 development seeds
-  and the 50% one on 400 (`reports/forecast/alert-rule-development.md`). A first version of this section
+- **The choice of 50% is a close call.** The rule was first run on 100 development seeds and gave 20%
+  (`alert-rule-development-100-seeds.md`). The rates differed so much from an earlier set of 100 that it
+  was run again on 400, which gave 50% (`alert-rule-development.md`) and was used. There the 45% quantile
+  is over the limit by 0.05 points, while such a rate is known to about 2.3. A limit of 23% would give
+  40%, one of 22% the best guess. A first version of this section
   gave the 35% quantile with a reason that was not true.
 
 ## Consequences

@@ -173,7 +173,7 @@ def real(path: Path, candidate: Forecaster) -> dict[str, object]:
         h = s.upto(s.t[-1])
         t = h.t[gt.window_start(h.t) :]
         f = candidate.forecast(h)
-        rs = bt.backtest(s, candidate)
+        rs = bt.backtest(s, candidate, after_snapshot=True)
         out[drive] = {
             "snapshots": len(s),
             "span_days": round(s.span_days(), 2),
