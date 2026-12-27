@@ -432,6 +432,22 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     2. Build 18 from main, rows 1 to 12, upgrade with a running tray, rollback kept.
     3. Beta report, second part: record alerts shown and "useful / not useful" (ADR-0057).
     4. End the growth-alert evaluation on 15 Jan 2027.
+- 27 Dec checkpoint 35 (GG's third brief: exclusions in scans, forecast, eval files that ran nowhere, beta report, cleanup).
+  - **MERGE LOG since checkpoint 34:** #299 weekly release (`4412f6e`, GG, 27 Dec, a merge commit; carries #295, #297, #298), #302 duplicate finder memory (`8c9edbb`, self-merged under the gate after an independent review, merge commit). Squash merging is switched off on the repo.
+  - **Waiting for GG: the weekly release PR from `release/2027-01-24`**, in order of risk:
+    1. #301 a scan does not look inside an excluded folder (ADR-0058). One row per folder with its last known size and date. Several reviews each found faults in it; the worst was a scan that failed for good after a change of letter case plus a new exclusion.
+    2. #300 beta report, and a record of the alerts shown with "useful / not useful" (ADR-0057). Nothing is sent.
+  - **Duplicate finder memory:** 119 MB before #125, 234 MB with it, 507 MB since `dfcd5db` (8 Oct), 122 MB now. Build 17 has the fault.
+  - **Evals:** 19 files ran nowhere. 11 are wired into CI, 8 stay by hand with a reason per file, and a test refuses a new one that no list names (#303).
+  - **Forecast (ADR-0056, second round, #304):** one snapshot a day now gives a forecast, and the alert goes by a cautious figure. On 400 unseen seeds missed alerts fall by 3 to 6 points. Two of six patterns ship, one is inconclusive, three fail on false crossings after a one-time jump. Still hidden. Real data: 3.59 of 7 observed days on 27 Dec.
+  - **Incidents:** a push was refused because an unpushed commit named real files from the owner's PC; made-up names were used instead and nothing was published. The first version of the forecast's second round gave a reason for its alert rule that was not true; the review found it before merge.
+  - **Known gaps:** a growth snapshot that Task Scheduler stops at 15 minutes saves nothing (27 Dec 12:30, under heavy test load). The page header is wider than the window below about 500 px.
+  - **Next:**
+    1. GG merges the release PR; then build 18, rows 1 to 12, upgrade with a running tray, rollback kept.
+    2. Take the old rows inside excluded folders out of the real index, with the app closed.
+    3. The hand tests still owed (tray menu, tray memory, new alert text, digest button) and the time of a real weekly clean.
+    4. Naming is with GG; no design or rename work until then.
+    5. End the growth-alert evaluation on 15 Jan 2027.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
