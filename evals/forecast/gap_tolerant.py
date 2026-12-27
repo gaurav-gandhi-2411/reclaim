@@ -78,23 +78,93 @@ class Fit:
     level: float  # bytes at the newest snapshot, robust to one odd snapshot
 
 
-def fit(history: History) -> Fit:
-    i = window_start(history.t)
-    end = history.t[-1]
-    td = [(x - end) / DAY_S for x in history.t[i:]]
-    used = history.used[i:]
+def _slope(td: list[float], used: list[float]) -> float:
     rates = [
         ((used[b] - used[a]) / (td[b] - td[a]), td[b] - td[a])
         for a in range(len(td))
         for b in range(a + 1, len(td))
         if td[b] > td[a]
     ]
-    slope = weighted_median(rates)
-    return Fit(slope, statistics.median(u - slope * x for x, u in zip(td, used, strict=True)))
+    return weighted_median(rates)
+
+
+def _level(td: list[float], used: list[float], slope: float) -> float:
+    return statistics.median(u - slope * x for x, u in zip(td, used, strict=True))
+
+
+def fit(history: History) -> Fit:
+    i = window_start(history.t)
+    end = history.t[-1]
+    td = [(x - end) / DAY_S for x in history.t[i:]]
+    used = list(history.used[i:])
+    slope = _slope(td, used)
+    return Fit(slope, _level(td, used, slope))
+
+
+# A one-time jump (a big download, a cleanup) is an event, not a pace.
+EVENT_MIN_SIDE = 3  # snapshots needed on each side before a jump is called one
+EVENT_SIDE = 12  # and at most this many are averaged: two days of four-hourly snapshots
+EVENT_MIN_Z = 6.0  # the jump in standard errors of those two averages
+EVENT_MIN_FRAC = 0.01  # of the disk: smaller ones hardly move the pace
+HABIT_EVENTS = 2  # as many jumps the same way are a habit (a weekly cleanup): part of the pace
+
+
+@dataclass(frozen=True)
+class Event:
+    index: int  # first snapshot after the jump
+    size: float  # bytes, signed
+
+
+def find_events(td: list[float], used: list[float], total: float) -> list[Event]:
+    """The jumps in a series, largest first. Each is taken out before the next is looked for."""
+    if len(td) < 2 * EVENT_MIN_SIDE:
+        return []
+    slope = _slope(td, used)
+    flat = [u - slope * x for x, u in zip(td, used, strict=True)]
+    steps = [abs(b - a) for a, b in itertools.pairwise(flat)]
+    noise = statistics.median(steps) / 0.6745 / 2**0.5
+    out: list[Event] = []
+    while len(out) < len(td) // EVENT_SIDE + 1:
+        best = Event(0, 0.0)
+        best_z = 0.0
+        for k in range(EVENT_MIN_SIDE, len(flat) - EVENT_MIN_SIDE + 1):
+            before, after = flat[max(0, k - EVENT_SIDE) : k], flat[k : k + EVENT_SIDE]
+            size = statistics.median(after) - statistics.median(before)
+            error = noise * (1 / len(before) + 1 / len(after)) ** 0.5
+            z = abs(size) / error if error else abs(size)
+            if z > best_z:
+                best, best_z = Event(k, size), z
+        if best_z < EVENT_MIN_Z or abs(best.size) < EVENT_MIN_FRAC * total:
+            break
+        out.append(best)
+        flat = [u - best.size if j >= best.index else u for j, u in enumerate(flat)]
+    return out
+
+
+def fit_without_events(history: History) -> Fit:
+    """`fit`, with one-time jumps taken out of the pace. The level stays today's: what a download
+    added is still on the disk, it is only not expected again."""
+    i = window_start(history.t)
+    end = history.t[-1]
+    # Habits are looked for as far back as anything is used, not only in the window.
+    j = next(k for k, x in enumerate(history.t) if x >= end - MAX_WINDOW_DAYS * DAY_S)
+    td = [(x - end) / DAY_S for x in history.t[j:]]
+    used = list(history.used[j:])
+    events = find_events(td, used, history.total[-1])
+    for sign in (1, -1):
+        same_way = [e for e in events if e.size * sign > 0]
+        if len(same_way) >= HABIT_EVENTS:
+            continue
+        for e in same_way:
+            used = [u + e.size if k < e.index else u for k, u in enumerate(used)]
+    td, used = td[i - j :], used[i - j :]
+    slope = _slope(td, used)
+    return Fit(slope, _level(td, used, slope))
 
 
 class GapTolerantTheilSen:
     name = "theil_sen_gaps"
+    fit = staticmethod(fit)
 
     def __init__(
         self,
@@ -113,7 +183,7 @@ class GapTolerantTheilSen:
     def forecast(self, history: History) -> Forecast:
         if (why := not_ready(history)) is not None:
             return why
-        f = fit(history)
+        f = self.fit(history)
         if f.slope <= 0:
             return Unclear("non-positive slope")
         gap = history.total[-1] * self.frac - f.level
@@ -121,6 +191,13 @@ class GapTolerantTheilSen:
             return Estimate(0.0, 0.0, 0.0, 0.0)
         p = gap / f.slope
         return Estimate(p, p * self.lo_ratio, p * self.hi_ratio, p * self.alert_ratio)
+
+
+class GapTolerantEvents(GapTolerantTheilSen):
+    """The same rule, with one-time jumps kept out of the pace."""
+
+    name = "theil_sen_gaps_events"
+    fit = staticmethod(fit_without_events)
 
 
 def _extrapolate(history: History, slope: float, frac: float) -> Forecast:
