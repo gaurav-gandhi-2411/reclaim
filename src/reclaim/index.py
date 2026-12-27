@@ -438,7 +438,7 @@ def file_row(
 # 147-174 s wall (45 -> 120-144 s CPU) after ANALYZE, and 29 s -> 1,163 s (cold cache) for the
 # pre-#131 `GROUP BY size` form. Pinned, it is 39-63 s wall / 35-43 s CPU with or without stats.
 _DISTINCT_INODES_PER_SIZE_SQL = """
-    SELECT size FROM files NOT INDEXED
+    SELECT size, COUNT(*) AS names FROM files NOT INDEXED
     WHERE is_dir = 0 AND size > 0 AND is_cloud_placeholder = 0
     GROUP BY size, (ino = 0), CASE WHEN ino = 0 THEN 0 ELSE dev END,
              CASE WHEN ino = 0 THEN rowid ELSE ino END
@@ -454,10 +454,11 @@ _PHYSICAL_GROUP_BY = "GROUP BY dev, ino, CASE WHEN dev = 0 AND ino = 0 THEN rowi
 _PHYSICAL_BYTES_EXPR = "CASE WHEN opaque = 1 THEN agg_physical_bytes ELSE size END"
 # Sizes whose bucket clears the materiality floor at distinct-inode level (param: the floor).
 # S608: only module-level constants are interpolated, never a caller-supplied value.
-_QUALIFYING_SIZES_SQL = f"""
-    SELECT size FROM ({_DISTINCT_INODES_PER_SIZE_SQL})
+_QUALIFYING_SIZES_AND_ROWS_SQL = f"""
+    SELECT size, SUM(names) FROM ({_DISTINCT_INODES_PER_SIZE_SQL})
     GROUP BY size HAVING COUNT(*) >= 2 AND (COUNT(*) - 1) * size >= ?
 """  # noqa: S608
+_QUALIFYING_SIZES_SQL = _QUALIFYING_SIZES_AND_ROWS_SQL.replace("size, SUM(names)", "size", 1)
 
 
 class ScanIndex:
@@ -1453,14 +1454,13 @@ class ScanIndex:
         for row in self._conn.execute(sql, (min_reclaim_bytes,)):
             yield _row_to_record(row)
 
-    def duplicate_qualifying_sizes(self, *, min_reclaim_bytes: int) -> list[int]:
-        """The ascending list of sizes `duplicate_size_candidates()` would stream. Runs the
-        expensive qualifying-sizes subquery ONCE (15-60 s on a real index) and is fully consumed
-        before returning, so no read cursor stays open."""
-        sql = f"""
-            SELECT size FROM ({_QUALIFYING_SIZES_SQL}) ORDER BY size
-        """  # noqa: S608 -- constants only; floor is a bound parameter
-        return [int(row["size"]) for row in self._conn.execute(sql, (min_reclaim_bytes,))]
+    def duplicate_qualifying_sizes(self, *, min_reclaim_bytes: int) -> list[tuple[int, int]]:
+        """The ascending `(size, rows)` pairs `duplicate_size_candidates()` would stream; the row
+        counts let a caller fetch them in chunks of bounded length. Runs the expensive
+        qualifying-sizes subquery ONCE (15-60 s on a real index) and is fully consumed before
+        returning, so no read cursor stays open."""
+        sql = f"{_QUALIFYING_SIZES_AND_ROWS_SQL} ORDER BY size"
+        return [(int(size), int(n)) for size, n in self._conn.execute(sql, (min_reclaim_bytes,))]
 
     def duplicate_candidates_for_sizes(self, sizes: Sequence[int]) -> list[FileRecord]:
         """The same rows `duplicate_size_candidates()` yields, restricted to `sizes` and ordered
@@ -1479,7 +1479,7 @@ class ScanIndex:
             AND size IN ({placeholders})
             ORDER BY size, rowid
         """  # noqa: S608 -- placeholders are `?` markers only; every value is bound
-        return [_row_to_record(row) for row in self._conn.execute(sql, list(sizes)).fetchall()]
+        return [_row_to_record(row) for row in self._conn.execute(sql, list(sizes))]
 
     def duplicate_size_candidate_count(self, *, min_reclaim_bytes: int) -> int:
         """A cheap `COUNT(*)` over the same filter `duplicate_size_candidates()` streams —

@@ -4,7 +4,7 @@ import itertools
 import shutil
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import replace as _dataclass_replace
@@ -84,6 +84,12 @@ _DEFAULT_MIN_RECLAIM_BYTES = 1024 * 1024
 # per-chunk query overhead is negligible next to hashing; small enough that one chunk's rows stay a
 # few thousand `FileRecord`s on a real index (~19 files per size bucket on average).
 _SIZES_PER_FETCH = 256
+# ... and never more than this many rows, unless one single size holds more: a few very common
+# sizes in one chunk used to load every file that has them (525 MB in the 400,000-row eval).
+_ROWS_PER_FETCH = 4096
+# Hash tasks queued at a time. Queuing a whole 80,000-file bucket cost about as much memory as
+# its records; a slice this long still keeps the 16 workers busy.
+_TASKS_PER_SLICE = 2048
 # Above this the index WAL is TRUNCATE-checkpointed at the next flush (the 2026-10-08 incident:
 # 13.15 GB). 256 MB: far above one window's frames, far below a disk-fill.
 _WAL_CEILING_BYTES = 256 * 1024 * 1024
@@ -541,6 +547,21 @@ def _drain_on_cancel(
             pending_writes.append((first.path, first.size_bytes, first.mtime, digest))
 
 
+def _fetch_chunks(sizes: Sequence[tuple[int, int]]) -> Iterator[list[int]]:
+    """Groups `(size, rows)` pairs into the size lists to fetch together: at most
+    `_SIZES_PER_FETCH` sizes and about `_ROWS_PER_FETCH` rows, one oversized size on its own."""
+    chunk: list[int] = []
+    held = 0
+    for size, rows in sizes:
+        if chunk and (len(chunk) >= _SIZES_PER_FETCH or held + rows > _ROWS_PER_FETCH):
+            yield chunk
+            chunk, held = [], 0
+        chunk.append(size)
+        held += rows
+    if chunk:
+        yield chunk
+
+
 def _hash_stage(
     executor: ThreadPoolExecutor,
     records: Sequence[FileRecord],
@@ -576,6 +597,63 @@ def _hash_stage(
         key: object = (record.dev, record.ino) if record.ino and collapse_hardlinks else record.path
         by_identity.setdefault(key, []).append(record)
 
+    digests: dict[Path, str] = {}
+    fallback: list[FileRecord] = []
+    groups = list(by_identity.values())
+    by_identity.clear()
+    for start in range(0, len(groups), _TASKS_PER_SLICE):
+        _hash_slice(
+            executor,
+            groups[start : start + _TASKS_PER_SLICE],
+            digests,
+            fallback,
+            stage=stage,
+            hash_cache=hash_cache,
+            cached_lookup=cached_lookup,
+            compute=compute,
+            with_size_arg=with_size_arg,
+            pending_writes=pending_writes,
+            skips=skips,
+            checkpoint=checkpoint,
+            unreadable=unreadable,
+        )
+    if fallback:
+        digests.update(
+            _hash_stage(
+                executor,
+                fallback,
+                stage=stage,
+                hash_cache=hash_cache,
+                cached_lookup=cached_lookup,
+                compute=compute,
+                with_size_arg=with_size_arg,
+                pending_writes=pending_writes,
+                skips=skips,
+                collapse_hardlinks=False,
+                checkpoint=checkpoint,
+                unreadable=unreadable,
+            )
+        )
+    return digests
+
+
+def _hash_slice(
+    executor: ThreadPoolExecutor,
+    groups: Sequence[list[FileRecord]],
+    digests: dict[Path, str],
+    fallback: list[FileRecord],
+    *,
+    stage: str,
+    hash_cache: dict[str, HashCacheEntry],
+    cached_lookup: Callable[[HashCacheEntry | None, int, float], str | None],
+    compute: Callable[..., str],
+    with_size_arg: bool,
+    pending_writes: list[tuple[Path, int, float, str]],
+    skips: list[HashSkip] | None,
+    checkpoint: Callable[[], None] | None,
+    unreadable: _Tally | None,
+) -> None:
+    """One slice of `_hash_stage`: queue, collect, and add to `digests` / `fallback`."""
     submitted = [
         (
             group,
@@ -590,10 +668,8 @@ def _hash_stage(
             ),
             [executor.submit(_same_file_now, sibling) for sibling in group[1:]],
         )
-        for group in by_identity.values()
+        for group in groups
     ]
-    digests: dict[Path, str] = {}
-    fallback: list[FileRecord] = []
     for position, (group, future, sibling_checks) in enumerate(submitted):
         if checkpoint is not None:
             try:
@@ -636,24 +712,6 @@ def _hash_stage(
             own = hash_cache.get(sibling.path.as_posix())
             if cached_lookup(own, sibling.size_bytes, sibling.mtime) is None:
                 pending_writes.append((sibling.path, sibling.size_bytes, sibling.mtime, digest))
-    if fallback:
-        digests.update(
-            _hash_stage(
-                executor,
-                fallback,
-                stage=stage,
-                hash_cache=hash_cache,
-                cached_lookup=cached_lookup,
-                compute=compute,
-                with_size_arg=with_size_arg,
-                pending_writes=pending_writes,
-                skips=skips,
-                collapse_hardlinks=False,
-                checkpoint=checkpoint,
-                unreadable=unreadable,
-            )
-        )
-    return digests
 
 
 def _any_uncached(
@@ -941,10 +999,8 @@ def find_duplicate_clusters(
     # no cursor is ever open across a flush (and none can be left open by a cancel unwinding).
     qualifying_sizes = index.duplicate_qualifying_sizes(min_reclaim_bytes=min_reclaim_bytes)
     try:
-        for offset in range(0, len(qualifying_sizes), _SIZES_PER_FETCH):
-            rows = index.duplicate_candidates_for_sizes(
-                qualifying_sizes[offset : offset + _SIZES_PER_FETCH]
-            )
+        for sizes in _fetch_chunks(qualifying_sizes):
+            rows = index.duplicate_candidates_for_sizes(sizes)
             for size, members_iter in itertools.groupby(rows, key=lambda r: r.size_bytes):
                 counters["buckets"] += 1
                 # A file inside a dependency tree is neither removed nor the copy that is kept.
