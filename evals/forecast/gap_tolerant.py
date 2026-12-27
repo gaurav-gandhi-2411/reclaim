@@ -105,7 +105,11 @@ def fit(history: History) -> Fit:
 
 # A one-time jump (a big download, a cleanup) is an event, not a pace.
 EVENT_MIN_SIDE = 3  # snapshots needed on each side before a jump is called one
-EVENT_SIDE = 12  # and at most this many are averaged: two days of four-hourly snapshots
+EVENT_SIDE = 12  # and at most this many are averaged...
+# ...from at most this long: twelve daily snapshots are twelve days, in which a noisy disk drifts
+# enough to look like a jump. Twelve four-hourly ones span 1.83 days, three daily ones 2.0: with
+# one snapshot a day no jump is ever called.
+EVENT_SIDE_DAYS = 1.9
 EVENT_PACE_DAYS = 2.0  # the pace a jump is measured against comes from pairs this close
 EVENT_MIN_Z = 6.0  # the jump in standard errors of those two averages
 # Of the disk. On 40 development seeds and four patterns, false alerts were 8.8% without this rule,
@@ -120,6 +124,21 @@ class Event:
     size: float  # bytes, signed
 
 
+def _sides(td: list[float]) -> list[tuple[int, int, int]]:
+    """(a, k, b): a jump just before snapshot k is judged by snapshots a..k-1 against k..b-1."""
+    out = []
+    for k in range(EVENT_MIN_SIDE, len(td) - EVENT_MIN_SIDE + 1):
+        before = [
+            j for j in range(max(0, k - EVENT_SIDE), k) if td[k - 1] - td[j] <= EVENT_SIDE_DAYS
+        ]
+        after = [
+            j for j in range(k, min(len(td), k + EVENT_SIDE)) if td[j] - td[k] <= EVENT_SIDE_DAYS
+        ]
+        if min(len(before), len(after)) >= EVENT_MIN_SIDE:
+            out.append((before[0], k, after[-1] + 1))
+    return out
+
+
 def find_events(td: list[float], used: list[float], total: float) -> list[Event]:
     """The jumps in a series, largest first. Each is taken out before the next is looked for."""
     if len(td) < 2 * EVENT_MIN_SIDE:
@@ -130,12 +149,13 @@ def find_events(td: list[float], used: list[float], total: float) -> list[Event]
     flat = [u - slope * x for x, u in zip(td, used, strict=True)]
     steps = [abs(b - a) for a, b in itertools.pairwise(flat)]
     noise = statistics.median(steps) / 0.6745 / 2**0.5
+    sides = _sides(td)
     out: list[Event] = []
     while len(out) < len(td) // EVENT_SIDE + 1:
         best = Event(0, 0.0)
         best_z = 0.0
-        for k in range(EVENT_MIN_SIDE, len(flat) - EVENT_MIN_SIDE + 1):
-            before, after = flat[max(0, k - EVENT_SIDE) : k], flat[k : k + EVENT_SIDE]
+        for a, k, b in sides:
+            before, after = flat[a:k], flat[k:b]
             size = statistics.median(after) - statistics.median(before)
             error = noise * (1 / len(before) + 1 / len(after)) ** 0.5
             z = abs(size) / error if error else abs(size)

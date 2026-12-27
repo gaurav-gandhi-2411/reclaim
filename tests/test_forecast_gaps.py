@@ -102,6 +102,15 @@ def test_growth_without_a_jump_is_untouched() -> None:
         assert gt.fit_without_events(h) == gt.fit(h)
 
 
+def test_with_one_snapshot_a_day_no_jump_is_called() -> None:
+    """Three days a side is drift on a noisy disk, not a jump: such a PC keeps the plain rule."""
+    h = _with_jumps({21: 120.0}, days=28)
+    used = tuple(u + 0.6 * GB * (i % 2) for i, u in enumerate(h.used[::6]))
+    daily = History(h.key, h.as_of, h.t[::6], used, h.total[::6])
+    assert gt.fit_without_events(h) != gt.fit(h)
+    assert gt.fit_without_events(daily) == gt.fit(daily)
+
+
 def test_one_odd_newest_snapshot_is_not_an_event() -> None:
     def seen(n_after: int) -> bool:
         day = 13 + (6 - n_after) * 4 / 24
