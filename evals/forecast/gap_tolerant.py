@@ -104,16 +104,15 @@ def fit(history: History) -> Fit:
 
 
 # A one-time jump (a big download, a cleanup) is an event, not a pace.
-EVENT_MIN_SIDE = 3  # snapshots needed on each side before a jump is called one
+EVENT_MIN_SIDE = 3  # snapshots compared on each side; two after the jump already settle it
 EVENT_SIDE = 12  # and at most this many are averaged...
 # ...from at most this long: twelve daily snapshots are twelve days, in which a noisy disk drifts
 # enough to look like a jump. Twelve four-hourly ones span 1.83 days, three daily ones 2.0: with
-# one snapshot a day no jump is ever called.
+# one snapshot a day at a regular time no jump is called.
 EVENT_SIDE_DAYS = 1.9
 EVENT_PACE_DAYS = 2.0  # the pace a jump is measured against comes from pairs this close
 EVENT_MIN_Z = 6.0  # the jump in standard errors of those two averages
-# Of the disk. On 40 development seeds and four patterns, false alerts were 8.8% without this rule,
-# and 8.5%, 8.5% and 8.0% with 1%, 3% and 5%; missed: 157, then 147, 146, 146 of 800 (ADR-0056).
+# Of the disk. Chosen from 1%, 3% and 5% on 40 development seeds (ADR-0056, third round).
 EVENT_MIN_FRAC = 0.05
 HABIT_EVENTS = 2  # as many jumps the same way are a habit (a weekly cleanup): part of the pace
 

@@ -126,7 +126,11 @@ after is the new rule with the 45% alert that the same selection rule now gives.
 
 - **The rule itself does not lower the missed alerts.** With both alerts at 45% they go from 14.7% to 15.0%,
   and false alerts from 9.2% to 8.6%. The rule buys fewer false alerts, and the bolder alert spends part of
-  that on fewer missed ones.
+  that on fewer missed ones. On 110 other development seeds, paired per seed, the rule alone changes
+  false alerts by -0.60 points (95% interval -0.84 to -0.36) and missed ones by +0.15 (-0.06 to +0.39).
+- **The move from 50% to 45% is a coin flip, and the rule did not earn it.** One snapshot a day decides
+  it, where no jump is ever called: 22.44% now against 22.55% in the second round, with a limit of
+  22.5%. Such a rate is known to about 2.3 points. Only the shared calibration moved.
 - **It does not pass the gate, and the term this round was aimed at got worse.** False crossings on the disk
   whose use jumps once rose in four patterns: 17 to 22 of 42 dates (always on), 37 to 48 of 69 (nights off),
   137 to 152 of 195 (5-day hole), 58 to 64 of 204 (laptop).
@@ -136,11 +140,18 @@ after is the new rule with the 45% alert that the same selection rule now gives.
   (upper ratio 1.43 to 1.39), and a forecast whose upper end is past the horizon does not count as one.
   The gate is not changed for this; it is written down for whoever looks at the gate next.
 - **A first version was wrong with one snapshot a day.** It compared up to twelve snapshots on each side,
-  which is two days on a PC that is always on and twelve on this one. The noisy disk then looked like
-  jumps and its false alerts rose from 22% to 32%. The sweep that chose the 5% had left that pattern out;
+  which is two days on a PC that is always on and twelve on this one. Noise then looked like jumps,
+  and false alerts on the noisy disk rose from 14% to 32%. The sweep that chose the 5% had left that pattern out;
   the full development run found it. Each side is now also limited to 1.9 days, so with one snapshot a day
   no jump is called at all.
 - With the 5-day hole 22% of the alerts are missed, still over the 20% ceiling.
+- **Known limit:** a long hole on a disk that fills fast can look like a cleanup. At 12 GB a day on 1 TB, a
+  5-day hole is taken for a fall of 60 GB, and the pace comes out as 12 a day of use instead of 7.5
+  a calendar day: too early a date. It takes a pace times hole of 5% of the disk, which no simulated
+  disk reaches (BELIEVED), so these figures do not show it. To settle before the forecast is shown.
+- The 5% comes from 40 development seeds and four patterns, with 1%, 3% and 5% tried: false alerts 8.5%,
+  8.5% and 8.0% (8.8% without the rule), missed 147, 146 and 146 of 800 (157 without). That sweep was
+  made with the first version and is not in the reports.
 
 The round is closed, as agreed. The forecast stays hidden.
 
