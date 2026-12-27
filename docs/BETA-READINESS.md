@@ -6,8 +6,8 @@ What must be true before the first public beta under the new name. Written 27 De
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 10 done, 21 open.** Eleven of the open ones need a decision or an action by the
-owner; two more only need the weekly release merged. The first blocker is the name.
+**Today: 9 done, 22 open.** Eleven of the open ones need a decision or an action by the
+owner; three more need the weekly release merged. The first blocker is the name.
 
 ## 1. Name and identity
 
@@ -27,20 +27,20 @@ owner; two more only need the weekly release merged. The first blocker is the na
 |---|---|---|---|---|
 | 8 | Nothing runs without the exclusion list | DONE | ADR-0054, #295 in `4412f6e` | |
 | 9 | A scan does not look inside an excluded folder | DONE | ADR-0058, #301 in `0e45843` | |
-| 10 | An exclusion also covers a folder reached through a junction | OPEN | Written and tested on `fix/exclusion-through-junction`; in review | Merge, in the weekly release |
+| 10 | An exclusion also covers a folder reached through a junction | OPEN | Written, tested and reviewed; in the weekly release `release/2027-01-31` | Merge, in the weekly release |
 | 11 | Every cleanup records what it deleted, and a deletion is checked afterwards | DONE | ADR-0047 and #259, #255; on build 17 since 20 Dec | |
 | 12 | A vault restore works and leaves no orphans | DONE | #268, measured on build 17: up to 5 GiB and 20,000 files in under 1 s (`RELEASE-1.4.0-BUILD17.md`) | |
-| 13 | No known way to lose data | DONE | None open. Every change to a delete path had an independent review; the last faults found are listed in `RESUME.md`, checkpoints 34 and 35 | |
+| 13 | No known way to lose data | OPEN | Main and every build so far have five, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in the weekly release. DONE when that is merged and the build after it is installed | Merge, in the weekly release |
 
 ## 3. It works on other people's PCs
 
 | # | Must be true | State | Evidence, or what is missing | Owner needed |
 |---|---|---|---|---|
-| 14 | The current code is built, installed and passes rows 1 to 12 | OPEN | Build 18 from `0e45843` is compiling. Build 17 passed all twelve | No |
+| 14 | The current code is built, installed and passes rows 1 to 12 | OPEN | Build 18 from `0e45843` is compiling. Build 17 passed all twelve. The beta needs one more build, with the weekly release in it | No |
 | 15 | Clean-profile install, first run and uninstall pass (row 13) | OPEN | Put off to the renamed beta build, by decision. Steps exist: `RELEASE-1.4.0-ROW13.md` | Yes: about 45 minutes |
 | 16 | It was tried on a second PC with other hardware | OPEN | Never done. All measurements are from one PC with 32 GB and SSDs. A PC with 8 GB or a hard disk could behave differently: one candidate run peaked at 1,010 MB | Yes: a second PC, or accept the first testers as this check |
 | 17 | The weekly clean ends well inside its time limit | OPEN | Build 17 took 2,437 s of 2,700 s. #298 stops at 38 minutes and reads far less. First real run on build 18: 3 Jan, 10:00 | No |
-| 18 | A growth snapshot on a busy PC is not lost | OPEN | Written and tested on `fix/snapshot-saves-partial`; in review | Merge, in the weekly release |
+| 18 | A growth snapshot on a busy PC is not lost | OPEN | Written, tested and reviewed; in the weekly release `release/2027-01-31` | Merge, in the weekly release |
 | 19 | The tray uses little memory and starts at sign-in | OPEN | In the code (ADR-0052). To be measured on build 18 against its limit of 50 MB | No |
 | 20 | The dashboard is usable in a narrow window | OPEN | Below about 500 px the page header is wider than the window | No |
 
@@ -73,7 +73,7 @@ owner; two more only need the weekly release merged. The first blocker is the na
 
 ## Order
 
-1. Merge 10 and 18, finish 14, 17, 19.
+1. Merge 10, 13 and 18, build again, finish 14, 17, 19.
 2. While the name is open: 20, 22, 29, and 4 as far as it does not touch identifiers.
 3. With the name: 3 and 5 side by side, then 28, 6, 7.
 4. The renamed beta build: 14 again, then 15 and 16.
