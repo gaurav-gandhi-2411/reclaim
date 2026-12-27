@@ -2,10 +2,11 @@ from __future__ import annotations
 
 # A growth snapshot on a busy PC (ADR-0046 addendum). On 27 Dec 2026 one index query had no time
 # limit: Windows stopped the task after 15 minutes and nothing at all had been saved.
+import contextlib
 import sqlite3
+import stat
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -369,21 +370,63 @@ def test_two_programs_may_add_the_new_column_at_once(
         assert store.last_cut_off() == ""
 
 
-def test_a_second_program_waits_while_the_first_builds_the_new_index(tmp_path: Path) -> None:
+@pytest.mark.parametrize("trouble", ["writer", "read_only", "full"])
+def test_the_scan_index_opens_without_the_new_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trouble: str
+) -> None:
+    # The new index only makes one query fast. A cleanup tool has to work on a full disk.
     db = tmp_path / "index.sqlite3"
     _index(db, 10)
-    with sqlite3.connect(db) as conn:
+    with contextlib.closing(sqlite3.connect(db)) as conn:
         conn.execute("DROP INDEX idx_files_opaque")
-    builder = sqlite3.connect(db, check_same_thread=False)
-    builder.execute("BEGIN IMMEDIATE")  # the first program, in the middle of its build
-    release = threading.Timer(1.0, builder.rollback)
-    release.start()
+        conn.commit()
+        conn.execute("VACUUM")  # no free pages left in the file
+    writer = sqlite3.connect(db)
+    if trouble == "writer":
+        writer.execute("BEGIN IMMEDIATE")
+    elif trouble == "read_only":
+        writer.close()
+        db.chmod(stat.S_IREAD)
+    else:
+        real = sqlite3.connect
+
+        class Full(sqlite3.Connection):
+            def execute(self, sql: str, *a: object) -> sqlite3.Cursor:  # type: ignore[override]
+                if sql.startswith("CREATE INDEX") and "opaque" in sql:
+                    pages = super().execute("PRAGMA page_count").fetchone()[0]
+                    super().execute(f"PRAGMA max_page_count = {pages}")
+                return super().execute(sql, *a)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, **k, factory=Full))
     try:
-        # its own patience is far shorter than the build
-        with ScanIndex(db, busy_timeout_ms=50) as index:
-            names = {r[0] for r in index._conn.execute("SELECT name FROM sqlite_master")}
-            assert "idx_files_opaque" in names
-            assert index._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 50
+        started = time.monotonic()
+        # Not `with`: closing a read-only file fails on its checkpoint, before this change too.
+        index = ScanIndex(db)
+        with contextlib.closing(index._conn):
+            assert time.monotonic() - started < 3
+            assert not index._has_opaque_index()
+            assert len(index.opaque_aggregates(Path("C:/p"), limit=100)) == 10
+            assert index._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
     finally:
-        release.join()
-        builder.close()
+        writer.close()
+        db.chmod(stat.S_IREAD | stat.S_IWRITE)
+    monkeypatch.undo()
+    with ScanIndex(db) as index:  # the trouble is over: the next opening builds it
+        assert index._has_opaque_index()
+
+
+def test_a_run_killed_in_the_index_step_also_names_a_walk_that_was_cut_off(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+
+    class Hangs:
+        def stop_queries_after(self, _: float) -> None:
+            raise Killed
+
+    def collect(e: Environment, **kw: object) -> Snapshot:
+        kw |= {"index": Hangs(), "budget_entries": 1}
+        return growth.collect_snapshot(e, disk_usage=_usage, list_fn=_listing(env), **kw)  # type: ignore[arg-type]
+
+    with pytest.raises(Killed):
+        _run(tmp_path, env, collect)
+    with GrowthStore(tmp_path / "growth.sqlite3") as store:
+        assert store.last_cut_off() == f"{growth.STOPPED_WALK}, {growth.STOPPED_INDEX}"

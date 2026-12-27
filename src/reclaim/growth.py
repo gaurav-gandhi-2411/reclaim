@@ -473,7 +473,8 @@ def collect_snapshot(
 
     def save_so_far(step: str) -> None:
         if save is not None:
-            save(dataclasses.replace(snap, complete=False, stopped=step))
+            cut_off = [] if snap.complete or step == STOPPED_WALK else [STOPPED_WALK]
+            save(dataclasses.replace(snap, complete=False, stopped=", ".join([*cut_off, step])))
 
     save_so_far(STOPPED_WALK)
     saved_at = clock()
@@ -698,7 +699,7 @@ class GrowthStore:
         may undo; until then every read fails. So it is undone here: that restores the file to
         the last finished save and changes nothing else."""
         uri = f"{self._path.resolve().as_uri()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True)
+        conn = sqlite3.connect(uri, uri=True, timeout=0)  # a lock is for the caller to wait for
         try:
             conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
         except sqlite3.OperationalError as exc:
@@ -708,6 +709,8 @@ class GrowthStore:
             return conn
         else:
             return conn
+        finally:
+            conn.execute("PRAGMA busy_timeout = 5000")
         conn.close()
         writable = sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=rw", uri=True)
         with contextlib.closing(writable), contextlib.suppress(sqlite3.Error):

@@ -98,17 +98,20 @@ the only step without a limit, but the run left no record.
    early save that fails because another program holds the file is skipped; the last one waits 30
    seconds.
 2. `snapshots.stopped` says in words what is missing. While the snapshot is being taken it names the
-   step in progress, so a killed run has already said where it was. An older build ignores the column.
+   step in progress, so a killed run has already said where it was. If only the last
+   save fails, the text of the save before it stays: it names the step, not a fault. An older build ignores the column.
    No page shows it yet.
 3. The index step may take 240 seconds, then the query is interrupted and the snapshot goes on without
    the dependency folders. The run is reported as "partial" in the task health line.
 4. A partial index over the dependency folders alone answers the query in 0.03 s, uncached. Building it
-   took 15 s, once, on a copy of that index (uncached). It is built when the app first uses the index;
-   other requests wait for it for up to a minute. Until then a snapshot uses the slow query, with the
-   240-second limit.
+   took 15 s, once, on a copy of that index (uncached). It is built when the app first opens the index.
+   If it cannot be built (a full disk, a read-only file, another program writing), the app works without
+   it and tries again at the next opening. Until then a snapshot uses the slow query, with the 240-second
+   limit.
 5. A run killed in the middle of a save leaves a journal, and a read-only connection cannot undo it (21 of
-   60 processes killed in a loop that did nothing but save). The next reader now undoes it. That puts the
-   file back to the last finished save.
+   60 processes killed in a loop that did nothing but save). The next time the app's own store class opens
+   the file it is undone, which puts the file back to the last finished save. The tray reads the file by
+   itself and shows no growth until then.
 6. The walk may take at most 8 minutes, whatever `budget_seconds` says.
 
 **What a reader may rely on.** `sizes.partial = 0` means that the figure was measured to its end,

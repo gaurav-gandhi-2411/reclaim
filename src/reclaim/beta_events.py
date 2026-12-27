@@ -54,6 +54,7 @@ EVENTS: frozenset[str] = frozenset(
         "growth_schedule.diag_write_failed",
         "index.close_failed_while_handling_exception",
         "index.hash_flush_locked_retrying",
+        "index.optional_index_not_built",
         "index_location.configured_dir_has_no_index",
         "mcp.approval_decision_refused_non_browser",
         "mode.log_newer_schema_version_detected",

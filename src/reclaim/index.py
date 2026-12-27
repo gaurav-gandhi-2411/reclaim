@@ -127,7 +127,6 @@ _OPAQUE_COLUMN_DDL = (
 # brief's "at least an index on path" asks for — a second explicit index on the same column
 # would be a dead duplicate, so it's deliberately omitted here.
 _OPAQUE_INDEX = "idx_files_opaque"
-_INDEX_BUILD_WAIT_MS = 60_000
 _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_files_dev_ino ON files(dev, ino);",
     "CREATE INDEX IF NOT EXISTS idx_files_is_cloud_placeholder ON files(is_cloud_placeholder);",
@@ -142,10 +141,13 @@ _INDEXES = (
     # ADR-0058: a handful of rows out of millions, asked for by every dashboard summary.
     "CREATE INDEX IF NOT EXISTS idx_files_excluded ON files(excluded_measured_at) "
     "WHERE excluded_measured_at IS NOT NULL;",
-    # ADR-0046 addendum: the snapshot's list of dependency folders. Without it that query reads
-    # every row under the profile (1.9M rows: 40 s with a cold cache, minutes on a busy disk).
+)
+# ADR-0046 addendum: the snapshot's list of dependency folders. Without it that query reads every
+# row under the profile (1.9M rows: 40 s with a cold cache, minutes on a busy disk).
+# If its definition ever changes, change its name too: an existing one is not built again.
+_CREATE_OPAQUE_INDEX = (
     f"CREATE INDEX IF NOT EXISTS {_OPAQUE_INDEX} ON files(path, agg_bytes, last_scanned) "
-    "WHERE opaque = 1;",
+    "WHERE opaque = 1;"
 )
 
 # P0-5: directories/entries the scanner could not fully account for -- see `InaccessibleEntry`
@@ -537,23 +539,33 @@ class ScanIndex:
         self._conn.execute(_COMPLETED_ROOTS_SCHEMA)
         self._ensure_name_and_path_lower_columns()
         self._ensure_opaque_columns()
-        self._build_indexes(busy_timeout_ms)
+        for statement in _INDEXES:
+            self._conn.execute(statement)
         self._conn.commit()
+        self._build_optional_index(busy_timeout_ms)
 
-    def _build_indexes(self, busy_timeout_ms: int | None) -> None:
-        """The first program to open an index from an older build adds the new ones (15 s for 1.9M
-        rows). The others wait for that instead of failing with `database is locked`."""
-        have = {r[0] for r in self._conn.execute("SELECT name FROM sqlite_master")}
-        missing = [s for s in _INDEXES if s.split(" ON ")[0].split()[-1] not in have]
-        if not missing:
+    def _build_optional_index(self, busy_timeout_ms: int | None) -> None:
+        """Adds the dependency-folder index to an index file from an older build (15 s for 1.9M
+        rows). It only makes one query fast, so a full disk, a read-only file or another program
+        that is writing must not keep the file from opening: the next opening tries again."""
+        if self._has_opaque_index():
             return
         usual = 5000 if busy_timeout_ms is None else busy_timeout_ms
-        self._conn.execute(f"PRAGMA busy_timeout = {max(usual, _INDEX_BUILD_WAIT_MS)}")
+        self._conn.execute("PRAGMA busy_timeout = 0")
         try:
-            for statement in missing:
-                self._conn.execute(statement)
+            self._conn.execute(_CREATE_OPAQUE_INDEX)
+        except sqlite3.OperationalError as exc:
+            logger.warning("index.optional_index_not_built", error=str(exc))
         finally:
             self._conn.execute(f"PRAGMA busy_timeout = {usual}")
+
+    def _has_opaque_index(self) -> bool:
+        return (
+            self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (_OPAQUE_INDEX,)
+            ).fetchone()
+            is not None
+        )
 
     def _ensure_name_and_path_lower_columns(self) -> None:
         """Migration for an index created before `name`/`path_lower` existed: `_SCHEMA`'s
@@ -1109,10 +1121,7 @@ class ScanIndex:
         lower, upper = _prefix_range(prefix)
         # This reader may not add a missing index (`read_only`): an index file last opened by
         # an older build is still read, the slow way.
-        has_index = self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (_OPAQUE_INDEX,)
-        ).fetchone()
-        hint = f"INDEXED BY {_OPAQUE_INDEX} " if has_index else ""
+        hint = f"INDEXED BY {_OPAQUE_INDEX} " if self._has_opaque_index() else ""
         cursor = self._conn.execute(
             f"SELECT path, agg_bytes, last_scanned FROM files {hint}"  # noqa: S608 -- constant
             "WHERE opaque = 1 AND path >= ? AND path < ? AND (path = ? OR path >= ?) "
