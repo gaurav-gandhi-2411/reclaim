@@ -299,6 +299,17 @@ class Walker:
             return True
         return False
 
+    def begin(self, root: str) -> bool:
+        """Before the first listing at or below `root`: False when it is excluded as written or
+        where it really is. From here on what is found below it is matched both ways."""
+        if self.note_if_excluded(root):
+            return False
+        real = self._resolve(root)
+        if self.note_if_excluded(real):
+            return False
+        self._rooted = RootedPatterns.for_root(self._exclusions, Path(root))
+        return True
+
     def children(self, path: str) -> tuple[list[tuple[str, str]], list[Entry]]:
         """`(dirs as (name, full path), files)` of `path`; raises OSError if unreadable."""
         entries = self._list(path)
@@ -380,7 +391,7 @@ def _plan_roots(env: Environment, walker: Walker) -> tuple[list[Root], list[Meas
         add(Root(os.path.normpath(cache), "cache", cache_label(cache, env.temp)))
     claude = os.path.join(env.temp, "claude")  # noqa: PTH118 -- str paths
     try:
-        if walker.note_if_excluded(claude):
+        if not walker.begin(claude):
             raise FileNotFoundError(claude)  # same as an absent scratch dir: nothing to list
         projects, _ = walker.children(claude)
         for project, project_dir in projects:
@@ -394,7 +405,7 @@ def _plan_roots(env: Environment, walker: Walker) -> tuple[list[Root], list[Meas
         pass
     parents = [env.profile, *env.volumes, *env.project_roots]
     for parent in parents:
-        if walker.note_if_excluded(str(parent)):
+        if not walker.begin(str(parent)):
             continue  # e.g. a project root that is itself an excluded project
         try:
             dirs, files = walker.children(str(parent))

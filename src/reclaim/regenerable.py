@@ -38,13 +38,19 @@ import structlog
 from reclaim.app_paths import data_root
 from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest, ManifestSummary
 from reclaim.exclusion_guard import require_exclusions, require_loaded
+from reclaim.exclusion_locations import place_below
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
     still_present,
     to_display,
     to_extended,
 )
-from reclaim.safety import first_matching_pattern, root_exclusion, subtree_exclusion_match
+from reclaim.safety import (
+    RootedPatterns,
+    first_matching_pattern,
+    root_exclusion,
+    subtree_exclusion_match,
+)
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
     refuse_real_side_effect_under_pytest,
@@ -1029,7 +1035,11 @@ def _run_native_tool(
             result.detail = f"{', '.join(busy)} is running; the tool may hold its cache lock"
             return result
 
-    root_hit, _ = root_exclusion(cache_root, env.excluded_patterns)
+    root_hit, patterns = root_exclusion(cache_root, env.excluded_patterns)
+    if root_hit is None:
+        # The tool empties its whole folder, so a place the user named inside it counts too.
+        real_root = patterns.real if isinstance(patterns, RootedPatterns) else cache_root.as_posix()
+        root_hit = place_below(cache_root.as_posix(), patterns) or place_below(real_root, patterns)
     if root_hit is not None:
         result.status = "skipped_excluded"
         result.excluded.append(f"{cache_root} :: {root_hit}")
@@ -1580,21 +1590,32 @@ def _is_reparse_or_missing(path: str) -> bool:
         return True
 
 
-def _browser_profile_dirs(local: Path, spec: BrowserSpec) -> list[Path]:
+def _browser_profile_dirs(
+    local: Path, spec: BrowserSpec, patterns: Sequence[str], excluded: list[str]
+) -> list[Path]:
+    """The profile folders; a root the user excluded is noted in `excluded` and not listed."""
     require_loaded("list browser profiles")
     profiles: list[Path] = []
     for rel in spec.profile_roots:
         root = local / Path(rel)
+        hit, below = root_exclusion(root, patterns)
+        if hit is not None:
+            excluded.append(f"{root} :: {hit}")
+            continue
         if not root.is_dir():
             continue
         try:
             children = [Path(e.path) for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]
         except OSError:
             continue
-        if spec.key == "firefox":
-            profiles.extend(children)
-        else:
-            profiles.extend(c for c in children if c.name.startswith(_CHROMIUM_PROFILE_PREFIXES))
+        for child in children:
+            if spec.key != "firefox" and not child.name.startswith(_CHROMIUM_PROFILE_PREFIXES):
+                continue
+            hit = first_matching_pattern(child, below, is_dir=True)
+            if hit is None:
+                profiles.append(child)
+            else:
+                excluded.append(f"{child} :: {hit}")
     return profiles
 
 
@@ -1603,7 +1624,9 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
     result = RegenerableItemResult(
         "browser_cache", spec.key, f"{spec.label} cache", "nothing_to_clean"
     )
-    profiles = _browser_profile_dirs(env.local_appdata, spec)
+    profiles = _browser_profile_dirs(
+        env.local_appdata, spec, env.excluded_patterns, result.excluded
+    )
     targets = [p / name for p in profiles for name in spec.cache_dir_names if (p / name).is_dir()]
     kept: list[Path] = []
     refused: list[str] = []
@@ -1613,7 +1636,9 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
             refused.append(str(target))
             targets.remove(target)
             continue
-        hit, _ = root_exclusion(target, env.excluded_patterns)
+        hit, patterns = root_exclusion(target, env.excluded_patterns)
+        if hit is None:  # everything in it goes, so an excluded name anywhere below keeps it
+            hit = subtree_exclusion_match(target, patterns, tick=env.check_time)
         if hit is None:
             kept.append(target)
         else:
@@ -1631,7 +1656,7 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
         return result
     targets = kept
     if not targets:
-        result.status = "skipped_not_present"
+        result.status = "skipped_excluded" if result.excluded else "skipped_not_present"
         result.detail = refused_note or f"no {spec.label} cache directories found"
         return result
     result.detail = refused_note

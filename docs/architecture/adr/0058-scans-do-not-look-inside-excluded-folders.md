@@ -80,19 +80,34 @@ An exclusion written as a folder path now covers the folder, not only that spell
   of that place: through a junction, a symlink, a `subst` drive or a short name. For `C:/work*` that
   includes where `C:/work` itself leads. Entries are only ever added. Before this, a file in the
   target was not protected at all, because a candidate is compared by its real path.
-- **When.** At every use of the list, so a junction made after the program started counts. The
-  check that runs once per file keeps the answer for 20 times as long as the lookup took, and never
-  longer than one second.
+- **When.** At the start of every scan, clean and snapshot, and at every check of a file before it
+  is offered or deleted. A junction made after the program started counts. The check per file keeps
+  the answer for 20 times as long as the lookup took, normally at most one second. A lookup that
+  itself takes longer than a second (a link to a dead server) is repeated less often.
+- **Files, as written.** A file is matched by its path as written and by its real path. It was
+  matched by the real path only, so a file reached through a junction with an excluded name was
+  still offered, and could be moved to the vault (found in review; in every earlier build).
 - **The folders.** Temp folders, tool caches, browser caches, growth roots and stored index rows are
-  also matched by where they really are. The path as written is always matched first, and the lookup
-  goes down from the drive and stops at the first excluded folder.
+  also matched by where they really are. The path as written is always matched first. For index rows
+  the lookup goes down from the drive and stops at the first excluded folder.
+- **Browser and tool caches.** A browser cache with an excluded name anywhere below it is kept whole;
+  only the cache folder itself was checked before. A tool's cache is left alone when the list names
+  a place inside it. A mere name (`project_names`) inside a tool's cache does not stop the tool.
+- **The assistant's model search** no longer enters an excluded folder through a junction.
 - **What it touches.** Finding where an entry leads opens that folder to ask for its path. Nothing in
   it is listed or read. Entries that are only a name (`project_names`) are never looked up.
 
 Limits that remain:
 
 - An entry without a place (`*/work/*`, a name, a `re:` pattern) says nothing about where a junction
-  of that name leads. A folder reached through one is excluded only where the name is in its path.
+  of that name leads. Its target is covered when reached by that name, not by its own path. The same
+  goes for a wildcard in the middle (`C:/w?rk/*`, `C:/*/work/*`): only what stands before the first
+  wildcard is looked up.
+- A junction inside an excluded folder: its target is covered when reached through that folder, not
+  by its own path.
+- As before, an entry without `/*` (`C:/work`) names the folder. A single file in it is matched only
+  by `C:/work/*`.
+- A junction to a whole drive makes the entry cover that drive.
 - Mapped network drives are not looked up, because a server that is gone can take a minute.
 - Index rows stored through a junction before its target was excluded stay in the index until the
   junction is scanned again. They are not probed, hashed or offered.

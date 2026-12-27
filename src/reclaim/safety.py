@@ -686,6 +686,9 @@ def _child_text_prefix(directory: str) -> str:
     return probe[:-1]
 
 
+_LONG_PATH_CHARS = 240  # Windows' limits are 248 for a folder and 260 for a file
+
+
 def _canonical_path(path: Path) -> Path:
     r"""D13 second pass: resolves `path` to its OS-canonical real-path form BEFORE any
     pattern/UNC-form check, collapsing every "different string, same physical file" alias
@@ -731,6 +734,9 @@ def _canonical_path(path: Path) -> Path:
     if _is_unc_network_path(path):
         return path
     try:
+        if os.name == "nt" and path.is_absolute() and len(str(path)) >= _LONG_PATH_CHARS:
+            # `resolve()` follows no junction past 260 characters unless asked in this form
+            return Path(_real_path_text(_io_path(str(path))))
         return path.resolve()
     except OSError:
         return path
@@ -807,6 +813,19 @@ class SafetyValidator:
         the real location of every folder in it as it is at this call."""
         return self._user_exclusions.fresh()
 
+    def path_exclusion(self, path: Path, *, is_dir: bool = False) -> str | None:
+        """The user pattern that `path` itself matches, as written or as it really is. Says
+        nothing about what is below it. The text comes first: an excluded path is not looked at."""
+        patterns = self._user_exclusions.recent()
+        hit = first_matching_pattern(path, patterns, is_dir=is_dir)
+        if hit is None:
+            hit = first_matching_pattern(_canonical_path(path), patterns, is_dir=is_dir)
+        return hit
+
+    def text_exclusion(self, path: Path) -> str | None:
+        """The user pattern that the text of `path` matches; the disk is not asked about it."""
+        return first_matching_pattern(path, self._user_exclusions.recent())
+
     def exclusion_match(
         self,
         path: Path,
@@ -815,8 +834,8 @@ class SafetyValidator:
         lexical: bool = False,
         match_junction_targets: bool = False,
     ) -> str | None:
-        """The user deny/exclusion pattern `path` matches (canonicalised first, like
-        `evaluate`), or -- for a directory -- one matched by anything beneath it; else None.
+        """The user deny/exclusion pattern `path` matches, as written or canonicalised like in
+        `evaluate`, or -- for a directory -- one matched by anything beneath it; else None.
         Stat-free for files; a directory costs one name-only subtree walk, and only when any
         pattern is configured. Never consults the built-in deny list or the allow-list.
 
@@ -831,6 +850,11 @@ class SafetyValidator:
         patterns = self._user_exclusions.recent()
         if not patterns:
             return None
+        # As written first: a folder excluded by a name that is a junction keeps that protection
+        # for the files in it, whose real path no longer has the name.
+        hit = first_matching_pattern(path, patterns, is_dir=is_dir)
+        if hit is not None:
+            return hit
         canonical = path if lexical else _canonical_path(path)
         hit = first_matching_pattern(canonical, patterns, is_dir=is_dir)
         if hit is None and is_dir:

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 # ADR-0058 addendum: an exclusion covers the folder it leads to, and a folder is excluded however
 # it is reached. Real junctions throughout.
+import _winapi
+import dataclasses
 import os
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -13,11 +16,12 @@ from reclaim import exclusion_locations, growth, regenerable
 from reclaim.config import Config, exclusion_patterns
 from reclaim.dedup import find_duplicate_clusters
 from reclaim.excluded_rows import collapse_excluded_rows
-from reclaim.exclusion_locations import CurrentPatterns, with_real_locations
+from reclaim.exclusion_locations import CurrentPatterns, place_below, with_real_locations
 from reclaim.index import ScanIndex
 from reclaim.index_prune import prune_dead_rows
+from reclaim.mcp.unused_models import find_unused_models
 from reclaim.models import FileRecord, Verdict
-from reclaim.safety import RealFolders, SafetyValidator
+from reclaim.safety import RealFolders, SafetyValidator, first_matching_pattern
 from reclaim.scanner import ExcludedScanRootError, scan_tree
 from tests.agent_fixtures import make_junction
 
@@ -97,8 +101,6 @@ def test_rows_an_older_build_wrote_in_the_target_are_folded(place: Path) -> None
         ("{base}/link/*", "{base}/real/*"),
         ("{base}/link", "{base}/real"),
         ("{base}/link/secret/*", "{base}/real/secret/*"),
-        ("{base}/link/sec*", "{base}/real/sec*"),
-        ("{base}/link*", "{base}/real*"),
         ("{base}/link/not-there/*", "{base}/real/not-there/*"),
         ("{base}/real/*", None),
         ("*/link/*", None),
@@ -170,10 +172,11 @@ def test_the_location_is_never_older_than_a_second(
     now = [100.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     looked: list[int] = []
+    cost = [0.5]
 
     def slow(patterns: tuple[str, ...]) -> list[str]:
         looked.append(1)
-        now[0] += 10.0  # a very slow lookup
+        now[0] += cost[0]
         return list(patterns)
 
     monkeypatch.setattr(exclusion_locations, "with_real_locations", slow)
@@ -182,6 +185,10 @@ def test_the_location_is_never_older_than_a_second(
     current.recent()
     assert len(looked) == 1
     now[0] += 1.0
+    cost[0] = 10.0  # a link to a server that is gone: do not wait for it again every second
+    current.recent()
+    assert len(looked) == 2
+    now[0] += 100.0
     current.recent()
     assert len(looked) == 2
 
@@ -278,3 +285,157 @@ def test_a_growth_walk_below_a_junction_skips_the_excluded_target(place: Path) -
 
     assert (total, complete) == (0, True)
     assert not [p for p in listed if "secret" in p]
+
+
+# ------------------------------------------------------------------ found by the data-safety review
+
+
+@pytest.mark.parametrize(
+    ("deny", "names"),
+    [
+        (["{base}/projects/*"], ["zz-unused"]),
+        ([], ["myproj"]),
+        (["*/myproj/*"], ["zz-unused"]),
+        (["{base}/proj*"], ["zz-unused"]),
+    ],
+)
+def test_a_file_whose_path_as_written_is_excluded_is_blocked(
+    place: Path, deny: list[str], names: list[str]
+) -> None:
+    (place / "projects").mkdir()
+    make_junction(place / "projects/myproj", place / "real")
+    config = Config.model_validate(
+        {
+            "safety": {"deny": [d.format(base=place.as_posix()) for d in deny]},
+            "exclusions": {"project_names": names},
+        }
+    )
+    validator = SafetyValidator(config)
+
+    assert _verdict(validator, place / "projects/myproj/secret/a.bin") is Verdict.BLOCKED
+    assert validator.path_exclusion(place / "projects/myproj/secret/a.bin") is not None
+
+
+def test_a_prefix_entry_covers_the_target_and_not_its_namesakes(place: Path) -> None:
+    (place / "real-archive").mkdir()
+    (place / "real-archive/z.bin").write_bytes(b"x")
+    validator = SafetyValidator(_config((place / "link").as_posix() + "*"))
+
+    assert _verdict(validator, place / "real/secret/a.bin") is Verdict.BLOCKED
+    assert _verdict(validator, place / "real") is Verdict.BLOCKED
+    assert _verdict(validator, place / "real-archive/z.bin") is not Verdict.BLOCKED
+
+
+def test_odd_names_are_looked_up(place: Path) -> None:
+    make_junction(place / "p [1]", place / "real")
+    make_junction(place / unicodedata.normalize("NFD", "café"), place / "real")
+    for entry in ("p [[]1]/*", unicodedata.normalize("NFC", "café") + "/*"):
+        validator = SafetyValidator(_config(f"{place.as_posix()}/{entry}"))
+        assert _verdict(validator, place / "real/secret/a.bin") is Verdict.BLOCKED, ascii(entry)
+
+
+def test_junctions_at_long_paths_count_both_ways(place: Path) -> None:
+    deep = place
+    while len(str(deep)) < 300:
+        deep = deep / ("d" * 40)
+        Path(f"\\\\?\\{deep}").mkdir()
+    _winapi.CreateJunction(str(place / "real"), f"\\\\?\\{deep / 'lk'}")
+
+    through = SafetyValidator(_config(_deny(deep / "lk")))
+    assert _verdict(through, place / "real/secret/a.bin") is Verdict.BLOCKED
+    target = SafetyValidator(_config(_deny(place / "real/secret")))
+    assert target.exclusion_match(deep / "lk/secret/a.bin") is not None
+    assert target.exclusion_match(deep / "lk/secret", is_dir=True) is not None
+    assert target.exclusion_match(deep / "lk/open/c.bin") is None
+
+
+def test_an_entry_that_leads_to_a_drive_root_covers_the_root(place: Path) -> None:
+    root = Path(place.anchor)
+    make_junction(place / "whole", root)
+    with_star = with_real_locations([_deny(place / "whole")])
+    plain = with_real_locations([(place / "whole").as_posix()])
+
+    assert first_matching_pattern(root, with_star, is_dir=True) is not None
+    assert first_matching_pattern(root, plain, is_dir=True) is not None
+
+
+def test_growth_does_not_list_a_project_root_that_leads_into_an_excluded_folder(
+    place: Path,
+) -> None:
+    listed: list[str] = []
+    lister = growth.make_default_lister()
+
+    def spy(path: str) -> list[growth.Entry]:
+        listed.append(path)
+        return lister(path)
+
+    (place / "profile").mkdir()
+    env = growth.Environment(
+        profile=place / "profile",
+        temp=place / "temp",
+        volumes=[],
+        project_roots=[place / "link"],
+        cache_paths=[],
+        exclusions=[_deny(place / "real")],
+    )
+    growth.collect_snapshot(env, list_fn=spy)
+
+    assert str(place / "profile") in listed
+    assert not [p for p in listed if "link" in p or "real" in p]
+
+
+def test_the_model_search_does_not_read_an_excluded_project_through_a_junction(
+    place: Path,
+) -> None:
+    hub = place / "hub"
+    (hub / "models--org--model").mkdir(parents=True)
+    (place / "real/secret/use.py").write_text("org/model", encoding="utf-8")
+    home = place / "home"
+    home.mkdir()
+    make_junction(home / "myproj", place / "real")
+
+    def referenced(config: Config) -> list[str]:
+        validator = SafetyValidator(config)
+        report = find_unused_models(
+            hub, [home], lambda p: validator.path_exclusion(p, is_dir=True) is not None
+        )
+        return [r for m in report.models for r in m.referenced_by]
+
+    assert referenced(_config())
+    assert not referenced(_config(_deny(place / "real")))
+    assert not referenced(Config.model_validate({"exclusions": {"project_names": ["myproj"]}}))
+
+
+def _refuses(*_a: object, **_k: object) -> None:
+    raise AssertionError("must not run")
+
+
+def test_a_browser_cache_with_an_excluded_folder_in_it_is_kept(place: Path) -> None:
+    spec = next(s for s in regenerable.BROWSERS if s.key != "firefox")
+    cache = place / "local" / spec.profile_roots[0] / "Default" / spec.cache_dir_names[0]
+    (cache / "keepme").mkdir(parents=True)
+    (cache / "keepme/x.bin").write_bytes(b"x")
+    make_junction(place / "mine", cache / "keepme")
+    env = regenerable.RegenerableEnv(
+        home=place / "home",
+        local_appdata=place / "local",
+        temp_roots=(),
+        crash_dump_roots=(),
+        running_process_names=lambda: frozenset(),
+        run_command=_refuses,  # type: ignore[arg-type]
+        has_open_handle=lambda _p: False,
+    )
+    for entry in (_deny(place / "mine"), "*keepme*", "*/default/*"):
+        listed = tuple(with_real_locations([entry]))
+        result = regenerable._run_browser(
+            spec, dataclasses.replace(env, excluded_patterns=listed), apply=True
+        )
+        assert (cache / "keepme/x.bin").exists(), entry
+        assert result.status == "skipped_excluded"
+
+
+def test_a_place_inside_a_tool_cache_is_seen_without_a_look(place: Path) -> None:
+    base = place.as_posix()
+    assert place_below(f"{base}/cache", [f"{base}/cache/sub/*"])
+    assert place_below(f"{base}/CACHE/", [f"{base}/cache/sub"])
+    assert place_below(f"{base}/cache", [f"{base}/cache-two/*", "*cache*", f"{base}/*"]) is None

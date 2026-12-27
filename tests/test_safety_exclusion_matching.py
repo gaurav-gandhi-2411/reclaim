@@ -589,12 +589,10 @@ def test_lexical_exclusion_match_sees_the_junction_name_not_its_target(tmp_path:
 
     link, _target = _junction_pair(tmp_path)
     validator = SafetyValidator(Config(safety=SafetyConfig(deny=["*zzexcljunc*"])))
-    # Default: resolve() turns the junction into its target, whose path names nothing excluded.
-    # Without the subtree walk (is_dir=False) only the target's text is matched.
-    assert validator.exclusion_match(link) is None
+    # As written comes first (ADR-0058 addendum): a file reached by an excluded name is excluded,
+    # although its real path, after resolve(), no longer has the name.
+    assert validator.exclusion_match(link) == "*zzexcljunc*"
     assert validator.exclusion_match(link, lexical=True) == "*zzexcljunc*"
-    # A directory's default check also walks the exact path when it differs from the resolved
-    # one (#190), so it sees the junction's own name too; lexical=True must agree.
     assert validator.exclusion_match(link, is_dir=True) == "*zzexcljunc*"
     assert validator.exclusion_match(link, is_dir=True, lexical=True) == "*zzexcljunc*"
 
