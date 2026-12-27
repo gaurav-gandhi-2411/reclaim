@@ -4,6 +4,7 @@ import fnmatch
 import functools
 import os
 import re
+import socket
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -173,14 +174,20 @@ def first_matching_pattern(
     and the regenerable tier (ADR-0039)."""
     base = Path(path)
     # Joined as text: `Path("x/")` drops the slash again, so `*/proj/*` never matched `proj`.
-    other = _strip_candidate(base) + "/" if is_dir else None
-    return _first_hit_any_form(tuple(patterns), _strip_candidate(base), other)
+    text = _strip_candidate(base)
+    hit = _first_hit_any_form(tuple(patterns), text, text + "/" if is_dir else None)
+    if hit is None and isinstance(patterns, RootedPatterns):
+        real = patterns.real_spelling(text)
+        if real is not None:
+            hit = _first_hit_any_form(tuple(patterns), real, real + "/" if is_dir else None)
+    return hit
 
 
 class RootedPatterns(tuple[str, ...]):
     """Exclusion patterns for one walk, whose root may be written another way than the patterns
-    name it: through a junction, a `subst` drive, a relative or a short path. Passed around like
-    any other patterns; `directory_is_excluded` then also asks about the path's real spelling."""
+    name it: through a junction, a `subst` drive or a short path. Passed around like any other
+    patterns; the functions of this module then also ask about the path's real spelling. (A copy
+    made with `tuple()` loses that.) The root must be absolute."""
 
     typed: str
     real: str
@@ -198,8 +205,6 @@ class RootedPatterns(tuple[str, ...]):
         return rooted
 
     def real_spelling(self, posix_path: str) -> str | None:
-        if self.typed == "." and not Path(posix_path).is_absolute():
-            return self.real if posix_path == "." else f"{self.real}/{posix_path}"
         if posix_path == self.typed or posix_path.startswith(self.typed + "/"):
             return self.real + posix_path[len(self.typed) :]
         return None
@@ -209,6 +214,29 @@ def _plain_posix(posix_path: str) -> str:
     if not posix_path.startswith("//?/"):
         return posix_path
     return "//" + posix_path[8:] if posix_path[4:8].upper() == "UNC/" else posix_path[4:]
+
+
+_LOCAL_HOSTS = frozenset({"localhost", "::1", "0.0.0.0"})  # noqa: S104 -- compared, not bound
+
+
+def is_share_of_this_pc(posix_path: str) -> bool:
+    """`//localhost/C$/x` and the like: a folder of this PC under a network name."""
+    plain = _plain_posix(posix_path)
+    if not plain.startswith("//"):
+        return False
+    host = plain[2:].partition("/")[0].partition("@")[0].lower()
+    names = {os.environ.get("COMPUTERNAME", "").lower(), socket.gethostname().lower()}
+    if host in _LOCAL_HOSTS or host.startswith("127.") or host.partition(".")[0] in names - {""}:
+        return True
+    try:
+        return host in socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        return False
+
+
+def only_name_patterns(patterns: Sequence[str]) -> bool:
+    """True when every pattern is a plain `*name*`, which holds however a path is written."""
+    return all(_one_component_only(p) for p in patterns)
 
 
 def directory_is_excluded(posix_path: str, patterns: Sequence[str]) -> bool:
@@ -396,6 +424,11 @@ def subtree_exclusion_match(
         return hit
     ordered = tuple(patterns)
     root_text = str(root)
+    root_texts: tuple[str, ...] = (root_text,)
+    if isinstance(patterns, RootedPatterns):
+        real_root = patterns.real_spelling(_strip_candidate(Path(root_text)))
+        if real_root is not None:
+            root_texts = (root_text, real_root)  # every entry is matched under both
     root_io = _io_path(root_text)
     try:
         # From the exact (\\?\) form: Win32 parsing of the plain form strips a trailing
@@ -412,7 +445,7 @@ def subtree_exclusion_match(
     # directory below it does, because that lap's text names real content inside the candidate
     # (#190 verifier pass 7).
     stack: list[tuple[tuple[str, ...], str, str, frozenset[str]]] = [
-        ((root_text,), root_io, root_real, frozenset())
+        (root_texts, root_io, root_real, frozenset())
     ]
     budget = _JUNCTION_WALK_BUDGET
     # The rest of the tree is still walked after an unreadable directory, so a real match

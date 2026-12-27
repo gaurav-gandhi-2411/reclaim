@@ -15,16 +15,20 @@ per excluded folder.
    folder gets one row, built from its parent's listing. It is not listed or searched for a git
    repository, and nothing in it is opened or stat-ed.
 2. **Its size is the last one known, with the date it was measured.** Measuring again would mean
-   listing the folder, which is what the decision forbids. A folder that was never measured counts
+   listing the folder, which is what the decision forbids. The date is that of the last completed
+   scan that covered the folder, or of its newest change when part of it could not be read. A folder that was never measured counts
    as 0 and is reported as never measured, not as empty.
 3. "Excluded" means the whole exclusion list: `[exclusions] project_names` and `[safety] deny`.
    The growth snapshot already used that definition.
 4. Rows an older build left inside an excluded folder are replaced by its one row, with the same
    totals, at the start of the next scan. `reclaim index-prune --excluded` does the same without a
    scan. Both read the database only.
-5. Scanning an excluded folder directly, or through a junction, is refused, and so is counting its
-   files for the progress estimate. Below a root that is a junction, a `subst` drive or a relative
-   path, every folder is matched by its real path as well as by the path as typed.
+5. Scanning an excluded folder, or a folder inside one, is refused, directly or through a junction,
+   and so is counting its files for the progress estimate. A root such as `.` or `C:` is turned
+   into a full path first. Below a root that is a junction or a `subst` drive, every folder is
+   matched by its real path as well as by the path as typed. A folder of this PC under a network
+   name (`\\localhost\C$\...`) is refused when the exclusion list holds folder paths, because they
+   cannot be recognised there.
 6. A dependency tree (`node_modules`, ...) that contains an excluded folder is not measured as one
    tree. It is walked the ordinary way and the excluded folder in it gets its row. Nothing inside a
    dependency tree is ever offered on its own, neither by a rule nor as a duplicate nor by the AI
@@ -45,6 +49,11 @@ per excluded folder.
   folder that was taken off the list, had only a sub-folder scanned, and was put back.
 - A `re:` pattern that only matches paths *below* a folder does not exclude the folder itself, so
   the names directly in it are still recorded.
+- The check before a deletion can still list an excluded folder through a junction that leads to a
+  folder *above* it, when the exclusion is written as a path. It did so before, too. Nothing is
+  deleted there: deleting a junction leaves its target alone.
+- Another computer's network folder is matched by its network path only. An exclusion written with
+  a drive letter does not reach it, so use a name.
 - A folder typed in a different letter case than before leaves its old inside rows in place until
   the usual spelling is scanned or `index-prune --excluded` runs.
 - Disk totals still add up, but growth inside an excluded folder now shows as "unaccounted for" on

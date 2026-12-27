@@ -3,11 +3,13 @@ from __future__ import annotations
 # ADR-0058: a scan records each excluded folder as ONE row and never looks inside it.
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,13 +24,15 @@ from reclaim.dedup import generate_duplicate_candidates
 from reclaim.detectors import _restat_newest_mtime, generate_candidates
 from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
 from reclaim.growth import EXCLUDED_KEY, Environment, collect_snapshot
-from reclaim.index import ScanIndex
+from reclaim.index import InaccessibleEntry, ScanIndex
 from reclaim.models import FileRecord, is_below_opaque_dir
 from reclaim.reconciliation import compute_disk_reconciliation
 from reclaim.safety import (
     SafetyValidator,
     directory_is_excluded,
     first_matching_pattern,
+    is_share_of_this_pc,
+    only_name_patterns,
     subtree_exclusion_match,
 )
 from reclaim.scanner import ExcludedScanRootError, aggregate_tree, count_entries_fast, scan_tree
@@ -365,32 +369,130 @@ def test_disk_totals_still_reconcile(
     assert compute_disk_reconciliation(index, tree).indexed_bytes == before
 
 
-@pytest.mark.parametrize("root_as", ["extended", "junction", "relative"])
+_ROOTS = ["extended", "junction", "relative", "dot", "drive_letter", "subst", "above_a_junction"]
+
+
+@pytest.fixture
+def spelled(tree: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], Path]]:
+    """`work/` written in another way."""
+    drives: list[str] = []
+
+    def spell(root_as: str) -> Path:
+        work = tree / "work"
+        if root_as == "extended":
+            return Path("\\\\?\\" + str(work))
+        if root_as == "junction":
+            _run("cmd", "/c", "mklink", "/J", str(tree / "innocent"), str(work))
+            return tree / "innocent"
+        if root_as == "above_a_junction":
+            _run("cmd", "/c", "mklink", "/J", str(tree / "innocent"), str(tree))
+            return tree / "innocent" / "work"
+        if root_as == "subst":
+            for letter in "QRTUVWYBMNOP":
+                try:  # `subst` itself decides: another test process may take a letter meanwhile
+                    _run("subst", f"{letter}:", str(work))
+                except subprocess.CalledProcessError:
+                    continue
+                drives.append(letter)
+                return Path(f"{letter}:/")
+            pytest.skip("no free drive letter")
+        monkeypatch.chdir(tree if root_as == "relative" else work)
+        return Path({"relative": "work", "dot": ".", "drive_letter": work.drive}[root_as])
+
+    yield spell
+    for drive in drives:
+        _run("subst", f"{drive}:", "/D")
+
+
+@pytest.mark.parametrize("root_as", _ROOTS)
+@pytest.mark.parametrize("below", ["", "a/b/"])
 def test_an_exclusion_written_as_a_full_path_holds_however_the_root_is_written(
     tree: Path,
     index: ScanIndex,
     tripwire: list[str],
-    monkeypatch: pytest.MonkeyPatch,
+    spelled: Callable[[str], Path],
     root_as: str,
+    below: str,
 ) -> None:
-    pattern = (f"{tree.as_posix()}/work/secret-proj/*",)
-    root = tree / "work"
-    if root_as == "extended":
-        root = Path("\\\\?\\" + str(root))
-        with pytest.raises(ExcludedScanRootError):
-            scan_tree(root / "secret-proj", index, excluded_patterns=pattern)
-    elif root_as == "junction":
-        root = tree / "innocent"
-        _run("cmd", "/c", "mklink", "/J", str(root), str(tree / "work"))
-    else:
-        monkeypatch.chdir(tree)
-        root = Path("work")
+    """Directly under the root and further down, where the walk workers take over."""
+    _write(tree / "work" / below / "secret-proj/deep/x.bin", 40)
+    pattern = (f"{tree.as_posix()}/work/{below}secret-proj/*",)
+    root = spelled(root_as)
     tripwire.clear()
     count_entries_fast(root, excluded_patterns=pattern)
     scan_tree(root, index, excluded_patterns=pattern)
-    assert [c for c in _touched_inside(tripwire) if "secret-proj" in c] == []
+    assert [c for c in _touched_inside(tripwire) if f"{below}secret-proj" in c] == []
     assert index.excluded_summary()[0] == 1
-    assert not any("secret-proj/" in p for p in _rows(index))
+    assert not any(f"{below}secret-proj/" in p for p in _rows(index))
+
+
+@pytest.mark.parametrize("root_as", _ROOTS)
+def test_the_git_check_does_not_list_it_either_however_the_root_is_written(
+    tree: Path, index: ScanIndex, tripwire: list[str], spelled: Callable[[str], Path], root_as: str
+) -> None:
+    """A repository holding an excluded folder: the check that keeps git out of it walks the repo,
+    and used to walk it under the root's own spelling only."""
+    _run("git", "init", "-q", str(tree / "work"))
+    root = spelled(root_as)
+    tripwire.clear()
+    scan_tree(root, index, excluded_patterns=(f"{tree.as_posix()}/work/secret-proj/*",))
+    assert [c for c in _touched_inside(tripwire) if "secret-proj" in c] == []
+
+
+def test_the_git_check_holds_for_a_repository_above_the_scanned_folder(
+    tree: Path, index: ScanIndex, tripwire: list[str], spelled: Callable[[str], Path]
+) -> None:
+    _run("git", "init", "-q", str(tree / "work"))
+    root = spelled("junction") / "ordinary"
+    tripwire.clear()
+    scan_tree(root, index, excluded_patterns=(f"{tree.as_posix()}/work/secret-proj/*",))
+    assert any("innocent" in c and ".git" in c for c in tripwire)  # the repository was found
+    assert [c for c in _touched_inside(tripwire) if "secret-proj" in c] == []
+
+
+@pytest.mark.parametrize("pattern", ["{t}/work/secret-proj", "*/secret-proj", "re:/secret-proj$"])
+@pytest.mark.parametrize("through_junction", [False, True])
+def test_a_scan_started_inside_an_excluded_folder_is_refused_and_its_size_kept(
+    tree: Path, index: ScanIndex, tripwire: list[str], pattern: str, through_junction: bool
+) -> None:
+    """These patterns name the folder only, so nothing below it matches by itself."""
+    patterns = (pattern.format(t=tree.as_posix()),)
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    scan_tree(tree, index, excluded_patterns=patterns)
+    project = tree / "work" / "secret-proj"
+    before = index.subtree_size_bytes(project)
+    root = project / "deep"
+    if through_junction:
+        _run("cmd", "/c", "mklink", "/J", str(tree / "innocent"), str(root))
+        root = tree / "innocent"
+    tripwire.clear()
+    for scan in (
+        lambda: scan_tree(root, index, excluded_patterns=patterns),
+        lambda: count_entries_fast(root, excluded_patterns=patterns),
+    ):
+        with pytest.raises(ExcludedScanRootError):
+            scan()
+    assert not any(c.startswith(("os.scandir", "scandir", "listdir")) for c in tripwire)
+    assert index.subtree_size_bytes(project) == before == 6300
+
+
+def test_a_folder_of_this_pc_under_a_network_name_needs_name_only_exclusions(
+    tree: Path, index: ScanIndex
+) -> None:
+    share = f"C$/{tree.as_posix()[3:]}"
+    for host in (
+        "//localhost/",
+        "//127.0.0.1/",
+        "//?/UNC/LOCALHOST/",
+        f"//{socket.gethostname()}/",
+    ):
+        with pytest.raises(ExcludedScanRootError, match="drive letter"):
+            count_entries_fast(Path(host + share), excluded_patterns=("C:/x/secret-proj/*",))
+        assert is_share_of_this_pc(host + share)
+    assert not is_share_of_this_pc("//some-nas/films")
+    assert only_name_patterns(PATTERNS)
+    with pytest.raises(ExcludedScanRootError, match="exclusion list"):
+        scan_tree(Path("//localhost/C$/x/secret-proj/a"), index, excluded_patterns=PATTERNS)
 
 
 def test_a_scan_below_a_folder_that_is_no_longer_excluded_does_not_count_it_twice(
@@ -638,3 +740,97 @@ def test_the_ai_analysis_is_not_given_files_inside_a_dependency_tree(
     service.run_ai_analysis(state, state.scan_generation, time.time())
     assert state.ai_status.status == "completed", state.ai_status.error
     assert given == ["me.png"]
+
+
+# --- the date of the last known size, and one folder under two spellings --------------------------
+
+
+def _one(index: ScanIndex, path: Path) -> FileRecord:
+    record = index.get_record(path)
+    assert record is not None
+    return record
+
+
+def test_the_measured_date_is_the_last_full_scan_not_the_last_change(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    index._conn.execute("UPDATE files SET last_scanned = 1000.0")
+    index.record_completed_scan_root(tree, completed_at=5000.0)
+    index.record_completed_scan_root(tree / "work" / "ordinary", completed_at=9000.0)
+    collapse_excluded_rows(index, PATTERNS)
+    assert _one(index, tree / "work/secret-proj").excluded_measured_at == 5000.0
+
+
+def test_a_folder_that_could_not_be_read_is_not_dated_by_that_scan(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    index._conn.execute("UPDATE files SET last_scanned = 1000.0")
+    index.record_completed_scan_root(tree, completed_at=5000.0)
+    unread = [
+        InaccessibleEntry(f"{tree.as_posix()}/{name}", "denied", None, False)
+        for name in ("work/secret-proj/deep", "work/sib-wt-eval")
+    ]
+    index.replace_inaccessible_under_root(tree, unread, scanned_at=5000.0)
+    index.delete_descendants([f"{tree.as_posix()}/work/sib-wt-eval"])
+    collapse_excluded_rows(index, PATTERNS)
+    assert _one(index, tree / "work/secret-proj").excluded_measured_at == 1000.0
+    never = _one(index, tree / "work/sib-wt-eval")  # a bare row: never read, not empty
+    assert (never.agg_bytes, never.excluded_measured_at) == (0, 0.0)
+
+
+@pytest.mark.parametrize("measured_first", [True, False])
+def test_two_spellings_of_one_folder_become_the_measured_one(
+    tree: Path, index: ScanIndex, measured_first: bool
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    collapse_excluded_rows(index, PATTERNS)
+    project = tree / "work" / "secret-proj"
+    good = _one(index, project)
+    other = replace(good, path=Path(str(project).swapcase()), agg_bytes=0, excluded_measured_at=0.0)
+    if not measured_first:
+        index.delete_paths([project.as_posix()])
+    index.upsert_records([other], scanned_at=1.0)
+    if not measured_first:
+        index.upsert_records([good], scanned_at=1.0)
+    outside = replace(good, path=Path("Z:/elsewhere/secret-proj"))
+    index.upsert_records([outside], scanned_at=1.0)
+    index.respell_excluded(tree)
+    rows = {p for p in index.excluded_aggregates() if "secret-proj" in p}
+    assert index.excluded_summary() == (4, 0, index.excluded_summary()[2])
+    assert _one(index, project).agg_bytes == 6300
+    assert _one(index, outside.path).agg_bytes == 6300  # not below the root: left alone
+    assert len(rows) == 3  # work/secret-proj, secret-proj-backup, elsewhere
+
+
+def test_names_that_only_look_alike_in_lower_case_stay_two_folders(index: ScanIndex) -> None:
+    def row(path: str, size: int) -> FileRecord:
+        return FileRecord(
+            path=Path(path),
+            is_dir=True,
+            size_bytes=0,
+            attributes=16,
+            ext="",
+            git_repo_root=None,
+            git_repo_clean=False,
+            opaque=True,
+            agg_bytes=size,
+            excluded_measured_at=float(size),
+        )
+
+    paths = {"C:/K/secret": 1, "C:/\u212a/secret": 6300, "C:/i\u0307/secret": 7}
+    index.upsert_records([row(p, n) for p, n in paths.items()], scanned_at=1.0)
+    for root in ("C:/K", "C:/\u0130"):
+        index.respell_excluded(Path(root))
+    assert {p: _one(index, Path(p)).agg_bytes for p in paths} == paths
+
+
+def test_the_oldest_date_is_given_for_several_folders(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    collapse_excluded_rows(index, PATTERNS)
+    paths = [f"{tree.as_posix()}/{name}" for name in EXCLUDED_DIRS]
+    for stamp, path in zip((300.0, 100.0, 200.0), paths, strict=True):
+        record = replace(_one(index, Path(path)), excluded_measured_at=stamp)
+        index.upsert_records([record], scanned_at=1.0)
+    assert index.excluded_measured_at(paths) == 100.0

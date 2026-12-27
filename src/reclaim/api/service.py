@@ -140,7 +140,13 @@ from reclaim.reconciliation import NotAVolumeRootError, compute_disk_reconciliat
 from reclaim.recovery import compute_reconciliation
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
-from reclaim.scanner import GitRepoCache, build_record_for_path, count_entries_fast, scan_tree
+from reclaim.scanner import (
+    GitRepoCache,
+    absolute_root,
+    build_record_for_path,
+    count_entries_fast,
+    scan_tree,
+)
 from reclaim.thread_priority import BackgroundScope, set_background_mode
 
 logger = structlog.get_logger(__name__)
@@ -957,7 +963,7 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
     whatever partial aggregate stats accumulated so far are kept, same "never discard partial
     progress" posture the failure branch already has).
     """
-    roots = list(roots)
+    roots = [absolute_root(root) for root in roots]
     drives_total = len(roots)
 
     dirs_visited_total = 0

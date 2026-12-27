@@ -40,6 +40,8 @@ from reclaim.safety import (
     RootedPatterns,
     directory_is_excluded,
     first_matching_pattern,
+    is_share_of_this_pc,
+    only_name_patterns,
     subtree_exclusion_match,
 )
 
@@ -220,20 +222,41 @@ class ExcludedScanRootError(ValueError):
     """The folder to scan is itself excluded, or leads into an excluded folder (ADR-0058)."""
 
 
+_EXCLUDED_ROOT_TEXT = "this folder is on your exclusion list, so it is never scanned"
+
+
 def _is_excluded_dir(posix_path: str, patterns: Sequence[str]) -> bool:
     """The user's exclusions against a directory's path TEXT: decided before anything about the
     directory is read (no stat, no listing, no search for a `.git` in it)."""
     return directory_is_excluded(posix_path, patterns)
 
 
+def absolute_root(root: Path) -> Path:
+    """`root` with its drive and full path. `.`, `C:` and `C:work` name a folder too, but no
+    exclusion written as a path can be compared with them."""
+    return root if root.is_absolute() else Path(os.path.abspath(root))  # noqa: PTH100
+
+
 def _patterns_for_root(root: Path, patterns: Sequence[str]) -> Sequence[str]:
-    """Refuses an excluded `root`, however it is written, before anything lists it; returns the
-    patterns the walk below it must use (they also know the root's real path)."""
-    if not _is_excluded_dir(root.as_posix(), patterns):  # its text first, before following links
-        patterns = RootedPatterns.for_root(patterns, root)
-        if not _is_excluded_dir(root.as_posix(), patterns):
-            return patterns
-    raise ExcludedScanRootError("this folder is on your exclusion list, so it is never scanned")
+    """Refuses a `root` that is, or lies inside, an excluded folder, however it is written, before
+    anything lists it; returns the patterns the walk below it must use (they also know the root's
+    real path)."""
+
+    def inside_excluded(path: Path) -> bool:
+        return any(_is_excluded_dir(p.as_posix(), patterns) for p in (path, *path.parents))
+
+    if inside_excluded(root):  # its text first, before following links
+        raise ExcludedScanRootError(_EXCLUDED_ROOT_TEXT)
+    if is_share_of_this_pc(root.as_posix()) and not only_name_patterns(patterns):
+        # `//localhost/C$/x` stays that way when resolved, so `C:/x/*` could not be recognised.
+        raise ExcludedScanRootError(
+            "this is a folder of this PC under a network name, and your exclusion list holds "
+            "folder paths that cannot be checked there. Scan it by its drive letter instead."
+        )
+    rooted = RootedPatterns.for_root(patterns, root)
+    if isinstance(rooted, RootedPatterns) and inside_excluded(Path(rooted.real)):
+        raise ExcludedScanRootError(_EXCLUDED_ROOT_TEXT)
+    return rooted
 
 
 def _excluded_record(
@@ -311,6 +334,7 @@ def count_entries_fast(
     `ScanStats.cancelled` is.
     """
     require_exclusions(excluded_patterns, "count files")
+    root = absolute_root(root)
     excluded_patterns = _patterns_for_root(root, excluded_patterns)
     start_time = time.monotonic()
     count = 0
@@ -687,16 +711,15 @@ def _git_target_excluded(repo_root: Path, patterns: Sequence[str]) -> bool:
     both decide the same way; a `.git` that is missing or cannot be read counts as excluded."""
     if not patterns:
         return False
-    view = _PatternsOnly(lambda path: first_matching_pattern(path, patterns))
     try:
+        # The repo can sit above the scan root, so its own two spellings are worked out here.
+        patterns = RootedPatterns.for_root(patterns, repo_root)
+        view = _PatternsOnly(lambda path: first_matching_pattern(path, patterns))
+        if first_matching_pattern(repo_root, patterns, is_dir=True) is not None:
+            return True
         if _nested_git_excluded(view, repo_root / ".git") or _modules_excluded(view, repo_root):
             return True
-        if subtree_exclusion_match(repo_root, patterns, match_junction_targets=True) is not None:
-            return True
-        resolved = repo_root.resolve()
-        return str(resolved) != str(repo_root) and (
-            subtree_exclusion_match(resolved, patterns, match_junction_targets=True) is not None
-        )
+        return subtree_exclusion_match(repo_root, patterns, match_junction_targets=True) is not None
     except (OSError, RuntimeError, ValueError):
         return True
 
@@ -1805,6 +1828,7 @@ def scan_tree(
     this run simply never got to. `ScanStats.cancelled` reports whether this actually happened.
     """
     require_exclusions(excluded_patterns, "scan")
+    root = absolute_root(root)
     excluded_patterns = _patterns_for_root(root, excluded_patterns)  # ADR-0058
     start_time = time.monotonic()
     scanned_at = time.time()

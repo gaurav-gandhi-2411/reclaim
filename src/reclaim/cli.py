@@ -64,7 +64,7 @@ from reclaim.purge import purge_eligible_entries, purge_expired
 from reclaim.reconciliation import NotAVolumeRootError, compute_disk_reconciliation
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
-from reclaim.scanner import ExcludedScanRootError, ScanDiskFullError, scan_tree
+from reclaim.scanner import ExcludedScanRootError, ScanDiskFullError, absolute_root, scan_tree
 
 if TYPE_CHECKING:
     from reclaim.growth import GrowthStore
@@ -866,7 +866,7 @@ def _on_scan_progress_printer(processed: int, _estimated_total: int | None, elap
 
 
 def _run_scan(args: argparse.Namespace) -> int:
-    root: Path = args.path
+    root = absolute_root(args.path)
     if not root.is_dir():
         print(f"reclaim: scan path does not exist or is not a directory: {root}", file=sys.stderr)  # noqa: T201
         return 1
@@ -1243,7 +1243,7 @@ def _run_apply(args: argparse.Namespace) -> int:
         print(f"reclaim apply: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
-    root: Path = args.path
+    root = absolute_root(args.path)
     if not root.is_dir():
         print(f"reclaim: apply path does not exist or is not a directory: {root}", file=sys.stderr)  # noqa: T201
         return 1

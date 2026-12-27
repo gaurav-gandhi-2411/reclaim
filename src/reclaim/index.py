@@ -882,22 +882,35 @@ class ScanIndex:
             prefix = under.as_posix().rstrip("/")
             sql += " AND (path = ? OR (path >= ? AND path < ?))"
             params = (prefix, *_prefix_range(prefix))
+        sql += " ORDER BY excluded_measured_at"  # of two spellings, the measured one wins
         return {row["path"].lower(): _row_to_record(row) for row in self._conn.execute(sql, params)}
 
     def respell_excluded(self, root: Path) -> None:
         """Gives the excluded rows below `root` the letter case `root` is written in now. Index
         paths compare by case, so a scan of `c:/x` would otherwise add a second row beside
-        `C:/x/...` and count the folder twice."""
+        `C:/x/...` and count the folder twice. Of two rows for one folder, the one measured last
+        stays."""
         prefix = root.as_posix().rstrip("/") + "/"
-        stale = [
-            (prefix + path[len(prefix) :], path)
-            for path in (r.path.as_posix() for r in self.excluded_aggregates().values())
-            if path.lower().startswith(prefix.lower()) and not path.startswith(prefix)
-        ]
-        if stale:
-            assert_not_real_profile_under_pytest(self._db_path, operation="rename rows in")
-            with self._conn:
-                self._conn.executemany("UPDATE OR REPLACE files SET path = ? WHERE path = ?", stale)
+
+        def same_name(a: str, b: str) -> bool:
+            # Both ways: some letters share a lower-case form and are still different names.
+            return a.lower() == b.lower() and a.upper() == b.upper()
+
+        folders: dict[tuple[str, str], list[str]] = {}
+        for (path,) in self._conn.execute(
+            "SELECT path FROM files WHERE opaque = 1 AND excluded_measured_at IS NOT NULL "
+            "ORDER BY excluded_measured_at"
+        ).fetchall():
+            if same_name(path[: len(prefix)], prefix):
+                folders.setdefault((path.lower(), path.upper()), []).append(path)
+        with self._conn:
+            for *older, kept in folders.values():  # `kept`: measured last
+                wanted = prefix + kept[len(prefix) :]
+                if older or kept != wanted:
+                    assert_not_real_profile_under_pytest(self._db_path, operation="rename rows in")
+                    for path in older:
+                        self._conn.execute("DELETE FROM files WHERE path = ?", (path,))
+                    self._conn.execute("UPDATE files SET path = ? WHERE path = ?", (wanted, kept))
 
     def excluded_measured_at(self, paths: Sequence[str]) -> float | None:
         """The oldest measurement among the excluded one-row folders at `paths`, 0.0 when one was
@@ -923,6 +936,29 @@ class ScanIndex:
             "WHERE opaque = 1 AND excluded_measured_at IS NOT NULL"
         ).fetchone()
         return int(row[0]), int(row[1]), None if row[2] is None else float(row[2])
+
+    def _is_inaccessible(self, root: str) -> bool:
+        """Something at or below `root` could not be read in the last scan of it."""
+        found = self._conn.execute(
+            "SELECT 1 FROM inaccessible_paths WHERE path = ? OR (path >= ? AND path < ?) LIMIT 1",
+            (root, *_prefix_range(root)),
+        ).fetchone()
+        return found is not None
+
+    def _last_walked_at(self, root: str, *, not_before: float) -> float:
+        """When `root` was last walked in full. A row's own date is only when it last CHANGED
+        (an incremental scan leaves unchanged rows alone), so the last completed scan of a folder
+        above it counts, unless part of `root` could not be read then."""
+        if self._is_inaccessible(root):
+            return not_before
+        walked = not_before
+        for above, completed_at in self._conn.execute(
+            "SELECT root, completed_at FROM completed_scan_roots"
+        ):
+            top = str(above).rstrip("/")
+            if root == top or root.startswith(top + "/"):
+                walked = max(walked, float(completed_at))
+        return walked
 
     def collapse_to_excluded(self, root: str) -> int:
         """Turns everything at and below `root` (POSIX) into ONE excluded row (ADR-0058) whose
@@ -955,10 +991,16 @@ class ScanIndex:
             ).fetchone()[0]
             # A folder in here that was itself excluded keeps its older date (0.0 = never
             # measured): the sum is only as fresh as its oldest part.
-            measured = float(newest if oldest_inner is None else min(newest, oldest_inner))
+            measured = self._last_walked_at(root, not_before=float(newest))
+            measured = measured if oldest_inner is None else min(measured, float(oldest_inner))
         elif own is not None:
             files, size, physical = own["agg_files"], own["agg_bytes"], own["agg_physical_bytes"]
-            measured = own["excluded_measured_at"] if already else float(own["last_scanned"])
+            if already:
+                measured = own["excluded_measured_at"]
+            elif self._is_inaccessible(root):
+                measured = 0.0  # a row without contents because it could not be read, not empty
+            else:
+                measured = self._last_walked_at(root, not_before=float(own["last_scanned"]))
         else:
             return 0
         record = FileRecord(
