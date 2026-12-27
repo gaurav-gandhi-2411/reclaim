@@ -104,6 +104,11 @@ _CASES: dict[str, Case] = {
         expect_index=True,
         reason="primary-key point lookup",
     ),
+    "respell_excluded": Case(
+        None,
+        expect_index=True,
+        reason="writes; a primary-key point per excluded folder whose letter case changed",
+    ),
     "collapse_to_excluded": Case(
         None,
         expect_index=True,

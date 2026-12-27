@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,13 +14,19 @@ from types import SimpleNamespace
 import pytest
 
 from reclaim import executor, scanner
+from reclaim.api import service
+from reclaim.api.app import create_app
 from reclaim.cli import main
-from reclaim.detectors import _restat_newest_mtime
+from reclaim.config import Config
+from reclaim.dedup import generate_duplicate_candidates
+from reclaim.detectors import _restat_newest_mtime, generate_candidates
 from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
 from reclaim.growth import EXCLUDED_KEY, Environment, collect_snapshot
 from reclaim.index import ScanIndex
+from reclaim.models import FileRecord, is_below_opaque_dir
 from reclaim.reconciliation import compute_disk_reconciliation
 from reclaim.safety import (
+    SafetyValidator,
     directory_is_excluded,
     first_matching_pattern,
     subtree_exclusion_match,
@@ -492,3 +499,142 @@ def test_index_prune_excluded_from_the_command_line(
     with ScanIndex(db) as opened:
         assert rows_inside_excluded(opened, PATTERNS) == {}
         assert opened.excluded_summary()[:2] == (3, 0)
+
+
+# --- a dependency tree that holds an excluded folder: nothing in it is offered on its own ------
+
+
+def _all_offers(index: ScanIndex, tmp_path: Path) -> set[str]:
+    """Every offer with every category on, in Power mode, relative to the disk."""
+    config = Config.model_validate(
+        {
+            "mode": "power",
+            "exclusions": {"project_names": ["secret-proj"]},
+            "categories": {
+                "duplicates": {"enabled": True, "min_reclaim_bytes": 1},
+                "large_logs": {"enabled": True, "min_size_bytes": 1, "stale_days": 0},
+                "archive_pairs": {"enabled": True},
+                "dev_artifacts": {"enabled": True},
+            },
+        }
+    )
+    safety = SafetyValidator(config)
+    later = time.time() + 400 * 86400
+    offers = generate_candidates(index, config, safety, now=later)
+    offers += generate_duplicate_candidates(index, config, safety)
+    return {c.path.relative_to(tmp_path / "disk").as_posix() for c in offers}
+
+
+@pytest.mark.parametrize(
+    ("files", "excluded"),
+    [
+        (["npm/node_modules/leftpad/package.json", "npm/node_modules/leftpad/dist/i.js"], None),
+        (["app/package.json", "app/node_modules/a/lib.js", "app/node_modules/b/lib.js"], None),
+        (
+            [
+                "p/.venv/Lib/site-packages/a/tz.dat",
+                "p/.venv/Lib/site-packages/b/tz.dat",
+                "p/.venv/Lib/site-packages/a/__pycache__/m.pyc",
+                "p/.venv/Lib/site-packages/big/app.log",
+                "p/.venv/Lib/site-packages/big/data/x.txt",
+                "p/.venv/Lib/site-packages/big/data.zip",
+            ],
+            "p/.venv/Lib/site-packages/secret-proj-1.0.dist-info",
+        ),
+        (["app/node_modules/a/big.bin", "docs/keepme/big.bin"], "app/node_modules/secret-proj"),
+        (["repo/.git/objects/p.pack", "bundles/p.pack"], "repo/.git/worktrees/secret-proj-wt"),
+    ],
+    ids=["global_npm", "app", "venv", "copy_outside", "git"],
+)
+def test_nothing_inside_a_dependency_tree_with_an_excluded_folder_is_offered(
+    tmp_path: Path, index: ScanIndex, files: list[str], excluded: str | None
+) -> None:
+    root = tmp_path / "disk"
+    for name in files:
+        _write(root / name, 70_000)
+    tree_dir = files[-1].rpartition("/node_modules/")[0]
+    _write(root / (excluded or f"{tree_dir}/node_modules/secret-proj-client") / "index.js", 9)
+    scan_tree(root, index, excluded_patterns=PATTERNS)
+    # The tree really was opened up, so the rows exist and only the rule keeps them back.
+    assert index.record_exists(root / files[-2])
+    assert _all_offers(index, tmp_path) == set()
+
+
+def test_a_dependency_tree_that_cannot_be_measured_is_not_offered_in_pieces_either(
+    tmp_path: Path, index: ScanIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The older way into the same hole: a read error instead of an excluded folder."""
+    root = tmp_path / "disk"
+    _write(root / "npm/node_modules/leftpad/package.json", 10)
+    _write(root / "npm/node_modules/leftpad/dist/i.js", 500)
+    monkeypatch.setattr(scanner, "aggregate_tree", lambda *a, **k: None)
+    scan_tree(root, index, excluded_patterns=NONE_MATCH)
+    assert index.record_exists(root / "npm/node_modules/leftpad/dist")
+    assert _all_offers(index, tmp_path) == set()
+
+
+def test_the_same_files_outside_a_dependency_tree_are_offered(
+    tmp_path: Path, index: ScanIndex
+) -> None:
+    """Control for the two tests above: the offers they rule out do exist elsewhere."""
+    root = tmp_path / "disk"
+    _write(root / "lib/leftpad/package.json", 10)
+    _write(root / "lib/leftpad/dist/i.js", 500)
+    _write(root / "a/lib.js", 70_000)
+    _write(root / "b/lib.js", 70_000)
+    scan_tree(root, index, excluded_patterns=PATTERNS)
+    offers = _all_offers(index, tmp_path)
+    assert "lib/leftpad/dist" in offers
+    assert len(offers & {"a/lib.js", "b/lib.js"}) == 1
+
+
+def test_a_folder_taken_off_the_list_is_not_offered_before_it_is_scanned_again(
+    tmp_path: Path, index: ScanIndex
+) -> None:
+    root = tmp_path / "disk"
+    _write(root / "app/package.json", 10)
+    _write(root / "app/dist/i.js", 500)
+    scan_tree(root, index, excluded_patterns=("*/app/dist",))
+    assert index.excluded_aggregates()
+    assert _all_offers(index, tmp_path) == set()
+    scan_tree(root, index, excluded_patterns=NONE_MATCH)
+    assert _all_offers(index, tmp_path) == {"app/dist"}
+
+
+def test_only_what_lies_below_a_dependency_tree_counts_and_letter_case_does_not_matter() -> None:
+    assert is_below_opaque_dir(Path("C:/app/Node_Modules/a/dist"))
+    assert is_below_opaque_dir(Path("C:/repo/.GIT/objects"))
+    assert not is_below_opaque_dir(Path("C:/app/__pycache__"))  # the tree itself can be offered
+    assert not is_below_opaque_dir(Path("C:/app/node_modules_old/a"))
+
+
+def test_the_ai_analysis_is_not_given_files_inside_a_dependency_tree(
+    tmp_path: Path, index: ScanIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "disk"
+    for name in ("app/node_modules/a/logo.png", "app/node_modules/secret-proj/x.png", "me.png"):
+        _write(root / name, 50)
+    scan_tree(root, index, excluded_patterns=PATTERNS)
+    app = create_app(
+        db_path=index.db_path,
+        config=Config(),
+        vault_dir=tmp_path / "vault",
+        manifest_path=tmp_path / "manifest.jsonl",
+        mode_log_path=tmp_path / "mode_log.jsonl",
+        first_run_state_path=tmp_path / "first_run_state.json",
+        log_path=tmp_path / "reclaim.log",
+    )
+    state = app.state.reclaim
+    state.scan_status.root = root
+    given: list[str] = []
+
+    def spy(*, records: list[FileRecord], safety: object) -> object:
+        given.extend(r.path.name for r in records if not r.is_dir)
+        return SimpleNamespace(
+            clusters=[], tracks_run=[], tracks_skipped=[], files_considered={}, files_capped={}
+        )
+
+    monkeypatch.setattr(service.ai_orchestration, "run_ai_analysis", spy)
+    service.run_ai_analysis(state, state.scan_generation, time.time())
+    assert state.ai_status.status == "completed", state.ai_status.error
+    assert given == ["me.png"]

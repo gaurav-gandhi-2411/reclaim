@@ -26,10 +26,16 @@ per excluded folder.
    files for the progress estimate. Below a root that is a junction, a `subst` drive or a relative
    path, every folder is matched by its real path as well as by the path as typed.
 6. A dependency tree (`node_modules`, ...) that contains an excluded folder is not measured as one
-   tree. It is walked the ordinary way and the excluded folder in it gets its row.
-
+   tree. It is walked the ordinary way and the excluded folder in it gets its row. Nothing inside a
+   dependency tree is ever offered on its own, neither by a rule nor as a duplicate nor by the AI
+   analysis, and a file in it is never the kept copy. Before that rule, walking the tree made its
+   files offerable one by one: an installed package lost its `dist` folder in a test. The same was
+   already possible for a tree with an unreadable file in it.
 7. A junction that leads into an excluded folder counts as a match in the check before a deletion.
    That check used to follow it.
+
+8. A folder that was taken off the list is not offered until it has been scanned again. Its row has
+   no file identity, so a change since the scan could not be noticed.
 
 ## Consequences
 

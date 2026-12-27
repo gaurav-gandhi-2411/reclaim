@@ -133,6 +133,7 @@ from reclaim.models import (
     Mode,
     Tier,
     Verdict,
+    is_below_opaque_dir,
 )
 from reclaim.preflight import check_identity_unchanged_since_scan, check_within_allowed_scope
 from reclaim.reconciliation import NotAVolumeRootError, compute_disk_reconciliation, is_volume_root
@@ -2325,7 +2326,9 @@ def run_ai_analysis(state: AppState, scan_generation: int, started_at: float) ->
 
     try:
         with ScanIndex(state.db_path) as index:
-            records = index.full_inventory(under=root)
+            records = [
+                r for r in index.full_inventory(under=root) if not is_below_opaque_dir(r.path)
+            ]
         analysis = ai_orchestration.run_ai_analysis(records=records, safety=state.safety)
     except BaseException as exc:  # broad on purpose: a background-task exception must surface via
         # the status endpoint, never crash silently into Starlette's background-task machinery.

@@ -38,6 +38,15 @@ OPAQUE_DIR_NAMES = frozenset(
 )
 
 
+def is_below_opaque_dir(path: Path) -> bool:
+    """True when a folder ABOVE `path` is a dependency tree (`OPAQUE_DIR_NAMES`).
+
+    Such a tree is normally one row, so nothing in it can be offered on its own. When it cannot be
+    measured as one (a file that cannot be read, an excluded folder inside: ADR-0058) its files are
+    rows, and offering them one by one would take an installed package or a repository apart."""
+    return any(part.lower() in OPAQUE_DIR_NAMES for part in path.parts[:-1])
+
+
 def recorded_attributes(attributes: int) -> int:
     """`attributes` reduced to the bits Reclaim reads (see `RECORDED_ATTRIBUTE_MASK`)."""
     return attributes & RECORDED_ATTRIBUTE_MASK
