@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import random
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
@@ -185,7 +186,9 @@ def test_candidate_rows_equal_the_old_streaming_query_on_randomized_fixtures(
         index._conn.commit()
         for floor in (0, 1, 50_000, 1_000_000):
             old = list(index.duplicate_size_candidates(min_reclaim_bytes=floor))
-            sizes = index.duplicate_qualifying_sizes(min_reclaim_bytes=floor)
+            pairs = index.duplicate_qualifying_sizes(min_reclaim_bytes=floor)
+            assert dict(pairs) == Counter(r.size_bytes for r in old)
+            sizes = [size for size, _rows in pairs]
             for chunk in (1, 3, 256, 10**6):
                 new = [
                     row
@@ -234,6 +237,8 @@ def test_clusters_are_identical_for_any_fetch_chunk_size_with_hardlinks_and_excl
     shapes = {}
     for chunk in (1, 2, 7, 256):
         monkeypatch.setattr(dedup, "_SIZES_PER_FETCH", chunk)
+        monkeypatch.setattr(dedup, "_ROWS_PER_FETCH", chunk * 3)
+        monkeypatch.setattr(dedup, "_TASKS_PER_SLICE", chunk)
         monkeypatch.setattr(dedup, "_WINDOW_FILES", 9)
         with ScanIndex(db) as index:
             index._conn.execute("UPDATE files SET hash_size = NULL, partial_hash = NULL")
@@ -251,6 +256,14 @@ def test_clusters_are_identical_for_any_fetch_chunk_size_with_hardlinks_and_excl
     assert "tiny" not in flat  # below the materiality floor
     hl = next(c for c in clusters if c[1] == 9_999)
     assert len({hl[2], *hl[3]}) == 3  # all three names stay in the cluster, as before
+
+
+def test_a_fetch_is_bounded_by_rows_and_by_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dedup, "_ROWS_PER_FETCH", 10)
+    monkeypatch.setattr(dedup, "_SIZES_PER_FETCH", 3)
+    pairs = [(1, 4), (2, 6), (3, 1), (4, 50), (5, 2), (6, 2), (7, 2), (8, 2)]
+    assert list(dedup._fetch_chunks(pairs)) == [[1, 2], [3], [4], [5, 6, 7], [8]]
+    assert list(dedup._fetch_chunks([])) == []
 
 
 def test_cancel_mid_pass_leaves_hashes_committed_and_the_wal_small(
