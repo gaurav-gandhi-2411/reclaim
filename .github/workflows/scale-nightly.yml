@@ -52,5 +52,12 @@ jobs:
       - name: Scale-tier E2E + peak-RSS growth characterization (100k+ files)
         run: uv run pytest evals/test_e2e_scale.py evals/test_scanner_peak_rss_budget.py -m scale -v --junitxml=pytest-scale-results.xml
 
+      # 400,000 index rows under tracemalloc: minutes, so not per PR.
+      - name: Duplicate finder memory and query budgets
+        run: uv run pytest evals/test_candidate_generation_perf.py -v --junitxml=pytest-dedup-perf-results.xml
+
+      - name: Fail if the duplicate finder step ran zero tests
+        run: uv run python scripts/check_junit_nonzero.py pytest-dedup-perf-results.xml
+
       - name: Fail if this job collected/ran zero tests
         run: uv run python scripts/check_junit_nonzero.py pytest-scale-results.xml
