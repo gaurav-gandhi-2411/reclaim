@@ -105,6 +105,45 @@ the worst kind of disk.
   40%, one of 22% the best guess. A first version of this section
   gave the 35% quantile with a reason that was not true.
 
+## Third round, 28 Dec 2026: one-time jumps are not a pace
+
+A big download or a cleanup is an event. The rule finds a jump of at least 5% of the disk, takes it out
+of the pace and keeps it in the level. Two jumps the same way within 28 days are a habit and stay in.
+
+`reports/forecast/jumps-2026-12-28-before.md` and `jumps-2026-12-28-after.md`, code `310706c`, one base seed
+for both, 400 new seeds (2,400 disks per pattern). Before is the second round's rule with its 50% alert,
+after is the new rule with the 45% alert that the same selection rule now gives.
+
+| Pattern | Missed, before / after | False alerts, before / after | Worst disk, before / after | Error, days | Gate, after |
+|---|---|---|---|---|---|
+| Always on | 17.4% / 16.4% | 9.0% / 8.3% | 16.5% / 13.6% | 8.3 / 7.9 | fail |
+| Nights off | 14.1% / 13.1% | 10.0% / 9.4% | 16.7% / 14.5% | 8.4 / 8.1 | fail |
+| Weekends off | 15.2% / 14.0% | 7.4% / 6.7% | 19.4% / 16.9% | 7.7 / 7.4 | inconclusive |
+| 5-day hole | 24.1% / 22.0% | 10.3% / 9.5% | 16.7% / 14.1% | 10.3 / 10.0 | fail |
+| Laptop (all three) | 18.3% / 15.9% | 8.0% / 8.0% | 18.7% / 16.2% | 9.5 / 9.1 | fail |
+| One snapshot a day | 9.2% / 8.6% | 8.7% / 9.0% | 18.6% / 19.0% | 7.0 / 7.0 | ship |
+| **All** | **16.4% / 15.0%** | **9.0% / 8.6%** | | | |
+
+- **The rule itself does not lower the missed alerts.** With both alerts at 45% they go from 14.7% to 15.0%,
+  and false alerts from 9.2% to 8.6%. The rule buys fewer false alerts, and the bolder alert spends part of
+  that on fewer missed ones.
+- **It does not pass the gate, and the term this round was aimed at got worse.** False crossings on the disk
+  whose use jumps once rose in four patterns: 17 to 22 of 42 dates (always on), 37 to 48 of 69 (nights off),
+  137 to 152 of 195 (5-day hole), 58 to 64 of 204 (laptop).
+- **No rule about jumps can lower that term.** On 400 development seeds all 298 such dates lie before the
+  jump, and in 289 the cleanup came before the date the forecast gave. The pace was right, and a cleanup
+  that nobody could know of prevented the crossing. The number rises because the interval got narrower
+  (upper ratio 1.43 to 1.39), and a forecast whose upper end is past the horizon does not count as one.
+  The gate is not changed for this; it is written down for whoever looks at the gate next.
+- **A first version was wrong with one snapshot a day.** It compared up to twelve snapshots on each side,
+  which is two days on a PC that is always on and twelve on this one. The noisy disk then looked like
+  jumps and its false alerts rose from 22% to 32%. The sweep that chose the 5% had left that pattern out;
+  the full development run found it. Each side is now also limited to 1.9 days, so with one snapshot a day
+  no jump is called at all.
+- With the 5-day hole 22% of the alerts are missed, still over the 20% ceiling.
+
+The round is closed, as agreed. The forecast stays hidden.
+
 ## Consequences
 
 - With a PC that is on for several hours a day, a first forecast is possible about a week after
