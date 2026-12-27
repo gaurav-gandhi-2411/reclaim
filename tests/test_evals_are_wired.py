@@ -67,3 +67,9 @@ def test_every_eval_file_runs_in_ci_or_says_why_not() -> None:
         "evals/test_e2e_scale.py",
         "evals/test_scanner_memory.py",
     }
+
+
+def test_no_eval_has_the_name_of_a_test() -> None:
+    """verify.py gives both to one pytest, which then cannot import the second."""
+    evals = {p.name for p in (REPO / "evals").rglob("test_*.py")}
+    assert not evals & {p.name for p in (REPO / "tests").rglob("test_*.py")}

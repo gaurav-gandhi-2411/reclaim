@@ -155,7 +155,7 @@ _SAFETY_GATE_FILES: tuple[str, ...] = (
     "evals/test_relocate_gate.py",
     # Added 27 Dec 2026: these ran nowhere, and one had been wrong since August.
     # tests/test_evals_are_wired.py now fails for an eval file that no list names.
-    "evals/test_dedup.py",
+    "evals/test_dedup_pipeline.py",
     "evals/test_candidate_generation.py",
     "evals/test_executor_e2e.py",
     "evals/test_retention.py",
