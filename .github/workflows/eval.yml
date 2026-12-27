@@ -42,12 +42,12 @@ jobs:
           uv run python scripts/git_guard.py config --global user.email "fixture@reclaim.test"
           uv run python scripts/git_guard.py config --global user.name "Reclaim Fixture Builder"
 
-      # Scoped explicitly to these fourteen safety-gate files, not the whole evals/ directory: every
+      # Scoped explicitly to the safety-gate files below, not the whole evals/ directory: every
       # other evals/*.py file is a gold-set/operating-point measurement that needs the [ai]
       # extra (torch/PIL/numpy/datasketch/...) to even collect, and this job deliberately does
       # NOT install it — those measurements run in ci.yml's ai-layer-with-extras job instead
       # (`pytest tests/ evals/test_ai_safety_gate.py -v`, extras installed there). None of the
-      # fourteen needs the ai extra: test_safety_gate.py tests the deterministic engine's
+      # files listed needs the ai extra: test_safety_gate.py tests the deterministic engine's
       # SafetyValidator hard gate directly; test_ai_safety_gate.py constructs
       # AICluster/AIClusterMember objects with hardcoded scores to prove the structural
       # recommend-only guarantee (never runs a real model); test_safe_mode_gate.py tests the
@@ -63,7 +63,7 @@ jobs:
       # test_mcp_safety_gate.py (R7) proves the MCP control surface never imports
       # reclaim.executor/send2trash directly and that no registered tool schema accepts a raw
       # path/paths parameter -- `mcp` is a core dependency (pyproject.toml), not an `[ai]`-extra
-      # one, so this job's plain `uv sync` already installs it. Verified: all fourteen collect and
+      # one, so this job's plain `uv sync` already installs it. Verified: all of them collect and
       # pass with zero ai deps installed.
       #
       # test_safe_mode_gate.py was added here after a real gap was found: `pyproject.toml`'s

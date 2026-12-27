@@ -23,7 +23,11 @@ from collections.abc import Sequence
 
 _JUNIT_PATH = "pytest-results.xml"
 
-# Every one of these four eval files is fast and deterministic (no [ai] extra, no network, no
+# Not here, because they take minutes: test_e2e_scale.py, test_scanner_memory.py and
+# test_candidate_generation_perf.py run in CI only. The four image and document gates at the end of
+# the list need the [ai] extra.
+#
+# Every one of the first four eval files is fast and deterministic (no [ai] extra, no network, no
 # real model download -- verified: all four collect and pass with zero AI dependencies
 # installed) specifically so there is no excuse to skip them in a quick local pre-push check.
 # The rest of evals/ (gold-set/operating-point measurements) is deliberately NOT here -- those
@@ -153,7 +157,6 @@ _SAFETY_GATE_FILES: tuple[str, ...] = (
     # tests/test_evals_are_wired.py now fails for an eval file that no list names.
     "evals/test_dedup.py",
     "evals/test_candidate_generation.py",
-    "evals/test_candidate_generation_perf.py",
     "evals/test_executor_e2e.py",
     "evals/test_retention.py",
     "evals/test_scanner_perf.py",
