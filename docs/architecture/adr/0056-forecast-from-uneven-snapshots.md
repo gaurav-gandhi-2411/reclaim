@@ -14,13 +14,19 @@ night and at weekends. On the simulated laptop the two baselines and the 14-day 
    weighted median of those rates (`evals/forecast/gap_tolerant.py`). A hole is one long pair.
 2. **The minimum is 7 observed days and 20 snapshots, not continuous days.** Time between two snapshots
    counts as observed when they are at most 24.5 hours apart. A longer hole counts as nothing. The window
-   goes back until 14 days are observed, and never more than 28 calendar days.
+   goes back until 14 days are observed and it holds 20 snapshots, and never more than 28 calendar
+   days. (Until 27 Dec 2026 it stopped at the 14 days, so one snapshot a day never gave a forecast.)
 3. **Rates are per calendar day.** "Full in N days" is a date, and days switched off are part of how the
    machine is used.
 4. **A snapshot that is overdue is taken 2 minutes after sign-in or unlock.** The task already made up for
    a missed run, but 8 to 10 minutes after the PC was back (three boots measured), so a shorter session
    left nothing. The usual minimum interval between snapshots still applies.
 5. **No gate threshold is changed, and the forecast is not shown in the product.**
+6. **The alert goes by a cautious figure, not by the best guess** (27 Dec 2026): the 50% quantile of
+   real over predicted days, about 0.9 of the prediction. The rule, in `run_gap_eval.lowest_allowed`:
+   the lowest quantile that stays within 22.5% false alerts in every usage pattern and on its worst
+   disk, on development seeds. That is a tenth under the gate's 25%, because the rate has to hold on
+   other disks too. The date shown would still be the best guess.
 
 ## Evidence
 
@@ -59,13 +65,50 @@ alerts were 28% with it and 26% with the new 2 to 5 minutes (nights off), and 47
 the old task already gave nearly all of the gain. What the trigger adds is a snapshot in sessions
 shorter than about 10 minutes, and the simulated sessions last 12 to 16 hours, so that is not measured.
 
+## Second round, 27 Dec 2026: one snapshot a day, and the cautious alert
+
+`reports/forecast/gaps-2026-12-27-at-snapshots.md`, code `dbc2b80`, 400 new seeds (2,400 disks per
+pattern). "Point" is the same forecast with the alert on the best guess. False alerts: all disks, and
+the worst kind of disk.
+
+| Pattern | Missed, point / cautious | False alerts, all / worst | Error, days | Coverage | Gate |
+|---|---|---|---|---|---|
+| Always on | 21% / 17% | 10% / 19.9% | 8.3 | 0.78 | inconclusive |
+| Nights off | 19% / 14% | 11% / 19.7% | 8.5 | 0.78 | fail |
+| Weekends off | 18% / 14% | 9% / 22.4% | 7.8 | 0.78 | ship |
+| 5-day hole | 31% / 25% | 11% / 19.5% | 10.4 | 0.73 | fail |
+| Laptop (all three) | 23% / 19% | 9% / 22.2% | 9.6 | 0.75 | fail |
+| One snapshot a day | 12% / 9% | 11% / 22.2% | 7.1 | 0.80 | ship |
+
+- **Missed alerts fall by 3 to 6 points.** The share of false alerts rises by less than 1 point, and
+  by 1.1 to 1.9 points on the worst disk. Their number rises by 16% to 24%, because there are more
+  alerts.
+- **All three failures include false crossings on the disk whose use jumps once:** the forecast says it
+  will be full, and it never is, on 27 of 40, 104 of 136 and 47 of 180 dates. The 5-day hole also misses
+  too many alerts (25%, over the 20% ceiling). Always on is inconclusive because of another disk, the
+  steady one with bursts, which is also over the false-crossing cap in three patterns, though not
+  surely. Both disks are the next thing to work on.
+- **The two that ship are not settled.** On the 400 development seeds weekends off is inconclusive with
+  the same forecast, on false crossings.
+- **A bolder alert, the 30% quantile, misses 6% to 15%.** It is the lowest under the bare 25% on the
+  development seeds, but on these seeds the worst laptop disk has 25.2% false alerts.
+- With one snapshot a day the first forecast comes after 19 days (median), and every disk gets one. The
+  slope is then a median over 19 days or more, so it follows a change of pace late.
+- **The question is now asked at a snapshot, about once a day, as the app would.** It used to be asked at
+  a fixed hour, which on most patterns could be a time the PC was off. With one snapshot a day most dates
+  were lost, and a review found that 48 of 50 disks without an answer had never been asked. The figures
+  are therefore not comparable with the table above.
+- **The choice of 50% is a close call.** The rule was first run on 100 development seeds and gave 20%
+  (`alert-rule-development-100-seeds.md`). The rates differed so much from an earlier set of 100 that it
+  was run again on 400, which gave 50% (`alert-rule-development.md`) and was used. There the 45% quantile
+  is over the limit by 0.05 points, while such a rate is known to about 2.3. A limit of 23% would give
+  40%, one of 22% the best guess. A first version of this section
+  gave the 35% quantile with a reason that was not true.
+
 ## Consequences
 
 - With a PC that is on for several hours a day, a first forecast is possible about a week after
   installing.
-- **Known fault: with one snapshot a day there is never a forecast.** The window stops at 14 observed
-  days, which is then 15 snapshots, and 20 are needed. About one snapshot per 18 hours is enough. The
-  next version has to fix this, on new seeds.
 - A snapshot that fails stays due, so it is tried again after each sign-in or unlock.
 - A rate that changed during a hole is seen late: that is where most missed alerts come from
   (BELIEVED, from the patterns that fail; not broken down per alert).

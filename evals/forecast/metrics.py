@@ -10,7 +10,7 @@ from evals.forecast.backtest import HORIZON_DAYS, OriginResult
 from evals.forecast.forecaster import Estimate, Forecast, Unclear
 from evals.forecast.series import DAY_S
 
-ALERT_DAYS = 14.0  # rule: alert when point <= 14 days
+ALERT_DAYS = 14.0  # rule: alert when the point (or the stated alert_days) <= 14 days
 FALSE_ALERT_EXTRA_DAYS = 7.0  # an alert is false if no crossing within 14 + 7 days
 MIN_LEAD_DAYS = 7.0  # "missed" = no standing alert at least this long before the crossing
 NOMINAL_COVERAGE = 0.80
@@ -102,7 +102,10 @@ def winkler_by_origin(results: list[OriginResult]) -> dict[tuple[str, float], fl
 
 
 def _alert(r: OriginResult, alert_days: float) -> bool:
-    return isinstance(r.forecast, Estimate) and r.forecast.point_days <= alert_days
+    f = r.forecast
+    if not isinstance(f, Estimate):
+        return False
+    return (f.point_days if f.alert_days is None else f.alert_days) <= alert_days
 
 
 def final_run_start(flags: list[bool]) -> int | None:
