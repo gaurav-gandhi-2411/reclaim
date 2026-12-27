@@ -53,8 +53,7 @@ per excluded folder.
 - The check before a deletion can still list an excluded folder through a junction that leads to a
   folder *above* it, when the exclusion is written as a path. It did so before, too. Nothing is
   deleted there: deleting a junction leaves its target alone.
-- An exclusion written through a junction does not cover the folder when a scan reaches it by its
-  real path. Write the real path, or use a name.
+- An exclusion written through a junction covers the folder it leads to (addendum below).
 - Another computer's network folder is matched by its network path only. An exclusion written with
   a drive letter does not reach it, so use a name.
 - A folder typed in a different letter case than before leaves its old inside rows in place until
@@ -72,3 +71,30 @@ per excluded folder.
   is a small change (call `aggregate_tree` for the row) if fresh totals matter more later.
 - **Derive the total from the drive's used space.** Rejected: the remainder also holds unreadable
   system folders, so it would blame the excluded projects for unrelated growth.
+
+## Addendum, 27 December 2026: exclusions and junctions, both ways
+
+An exclusion written as a folder path now covers the folder, not only that spelling of it.
+
+- **The list.** Every entry that starts at a place on a local drive is followed by the real location
+  of that place: through a junction, a symlink, a `subst` drive or a short name. For `C:/work*` that
+  includes where `C:/work` itself leads. Entries are only ever added. Before this, a file in the
+  target was not protected at all, because a candidate is compared by its real path.
+- **When.** At every use of the list, so a junction made after the program started counts. The
+  check that runs once per file keeps the answer for 20 times as long as the lookup took, and never
+  longer than one second.
+- **The folders.** Temp folders, tool caches, browser caches, growth roots and stored index rows are
+  also matched by where they really are. The path as written is always matched first, and the lookup
+  goes down from the drive and stops at the first excluded folder.
+- **What it touches.** Finding where an entry leads opens that folder to ask for its path. Nothing in
+  it is listed or read. Entries that are only a name (`project_names`) are never looked up.
+
+Limits that remain:
+
+- An entry without a place (`*/work/*`, a name, a `re:` pattern) says nothing about where a junction
+  of that name leads. A folder reached through one is excluded only where the name is in its path.
+- Mapped network drives are not looked up, because a server that is gone can take a minute.
+- Index rows stored through a junction before its target was excluded stay in the index until the
+  junction is scanned again. They are not probed, hashed or offered.
+- An exclusion written through a junction whose target changes gets a new "Excluded projects" growth
+  series, as for any change of the list.

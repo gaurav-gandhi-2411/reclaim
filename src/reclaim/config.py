@@ -12,6 +12,7 @@ import structlog
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from reclaim.exclusion_locations import with_real_locations
 from reclaim.mode import current_mode
 from reclaim.models import SAFE_MODE_FORCED_OFF_CATEGORY_GROUPS, Mode
 from reclaim.safety_env import assert_not_real_profile_under_pytest
@@ -857,7 +858,16 @@ def apply_safe_mode_category_overrides(categories: CategoriesConfig) -> Categori
 def exclusion_patterns(config: Config) -> list[str]:
     """Every user pattern that makes a path untouchable by any Reclaim delete path: `[safety]
     deny` plus one `*<name>*` glob per `[exclusions] project_names` entry (ADR-0039). Shared by
-    `SafetyValidator` (generic pipeline) and the regenerable tier so both honour one list."""
+    `SafetyValidator` (generic pipeline) and the regenerable tier so both honour one list.
+
+    An entry that names a folder reached through a junction, a `subst` drive or a short name is
+    followed by that folder's real location, looked up at each call (ADR-0058 addendum)."""
+    return with_real_locations(written_exclusion_patterns(config))
+
+
+def written_exclusion_patterns(config: Config) -> list[str]:
+    """The list exactly as the user wrote it. Only for code that keeps its own up-to-date real
+    locations (`SafetyValidator`): anything else would miss a folder behind a junction."""
     return [*config.safety.deny, *(f"*{name.lower()}*" for name in config.exclusions.project_names)]
 
 

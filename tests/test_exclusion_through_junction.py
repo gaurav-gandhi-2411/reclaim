@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+# ADR-0058 addendum: an exclusion covers the folder it leads to, and a folder is excluded however
+# it is reached. Real junctions throughout.
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from reclaim import exclusion_locations, growth, regenerable
+from reclaim.config import Config, exclusion_patterns
+from reclaim.dedup import find_duplicate_clusters
+from reclaim.excluded_rows import collapse_excluded_rows
+from reclaim.exclusion_locations import CurrentPatterns, with_real_locations
+from reclaim.index import ScanIndex
+from reclaim.index_prune import prune_dead_rows
+from reclaim.models import FileRecord, Verdict
+from reclaim.safety import RealFolders, SafetyValidator
+from reclaim.scanner import ExcludedScanRootError, scan_tree
+from tests.agent_fixtures import make_junction
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+
+
+@pytest.fixture
+def place(tmp_path: Path) -> Path:
+    """`real/secret/a.bin` with `link` a junction to `real`, and an ordinary `other/b.bin`."""
+    for name in ("real/secret/a.bin", "real/open/c.bin", "other/b.bin"):
+        f = tmp_path / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x" * 5000)
+    make_junction(tmp_path / "link", tmp_path / "real")
+    return tmp_path
+
+
+def _config(*deny: str) -> Config:
+    return Config.model_validate(
+        {"safety": {"deny": list(deny)}, "exclusions": {"project_names": ["zz-unused"]}}
+    )
+
+
+def _verdict(validator: SafetyValidator, path: Path) -> Verdict:
+    is_dir = path.is_dir()
+    return validator.evaluate(
+        FileRecord(
+            path=path, is_dir=is_dir, size_bytes=1, attributes=0, ext="",
+            git_repo_root=None, git_repo_clean=False, mtime=1.0, ctime=1.0,
+        )
+    ).verdict  # fmt: skip
+
+
+def _deny(folder: Path) -> str:
+    return folder.as_posix() + "/*"
+
+
+# ------------------------------------------------------------------ an exclusion via a junction
+
+
+def test_exclusion_through_a_junction_covers_the_target(place: Path) -> None:
+    config = _config(_deny(place / "link"))
+    validator = SafetyValidator(config)
+
+    assert _verdict(validator, place / "real/secret/a.bin") is Verdict.BLOCKED
+    assert _verdict(validator, place / "real") is Verdict.BLOCKED
+    assert _verdict(validator, place / "link/secret/a.bin") is Verdict.BLOCKED
+    assert _verdict(validator, place) is Verdict.BLOCKED  # it contains both
+    assert _verdict(validator, place / "other/b.bin") is not Verdict.BLOCKED
+
+
+def test_a_scan_of_the_target_is_refused_and_its_parent_does_not_look_inside(place: Path) -> None:
+    patterns = exclusion_patterns(_config(_deny(place / "link/secret")))
+    with ScanIndex(place.parent / "i.sqlite3") as index:
+        with pytest.raises(ExcludedScanRootError):
+            scan_tree(place / "real/secret", index, excluded_patterns=patterns)
+        scan_tree(place, index, excluded_patterns=patterns)
+        rows = {p for p, _ in index.iter_paths(None)}
+
+    base = place.as_posix()
+    assert f"{base}/real/secret" in rows  # its one row
+    assert f"{base}/real/secret/a.bin" not in rows
+    assert f"{base}/real/open/c.bin" in rows
+
+
+def test_rows_an_older_build_wrote_in_the_target_are_folded(place: Path) -> None:
+    with ScanIndex(place.parent / "i.sqlite3") as index:
+        scan_tree(place, index, excluded_patterns=("*zz-unused*",))
+        patterns = exclusion_patterns(_config(_deny(place / "link/secret")))
+
+        assert collapse_excluded_rows(index, patterns) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("written", "added"),
+    [
+        ("{base}/link/*", "{base}/real/*"),
+        ("{base}/link", "{base}/real"),
+        ("{base}/link/secret/*", "{base}/real/secret/*"),
+        ("{base}/link/sec*", "{base}/real/sec*"),
+        ("{base}/link*", "{base}/real*"),
+        ("{base}/link/not-there/*", "{base}/real/not-there/*"),
+        ("{base}/real/*", None),
+        ("*/link/*", None),
+        ("re:.*/link/.*", None),
+        ("//server/share/link/*", None),
+    ],
+)
+def test_which_entries_get_a_real_location(place: Path, written: str, added: str | None) -> None:
+    base = place.as_posix()
+    entry = written.format(base=base)
+    expected = [entry] if added is None else [entry, added.format(base=base)]
+
+    assert with_real_locations([entry]) == expected
+    if "server" not in entry and not entry.startswith("re:"):
+        assert len(with_real_locations([entry.replace("/", "\\")])) == len(expected)
+
+
+def test_a_bracket_in_the_real_name_is_not_a_wildcard(place: Path) -> None:
+    odd = place / "real [old]"
+    odd.mkdir()
+    make_junction(place / "odd", odd)
+    validator = SafetyValidator(_config(_deny(place / "odd")))
+
+    assert _verdict(validator, odd) is Verdict.BLOCKED
+
+
+def test_network_drives_are_never_asked(place: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def asked(path: str) -> str:
+        raise AssertionError(path)
+
+    monkeypatch.setattr(exclusion_locations, "_is_remote_drive", lambda drive: True)
+    monkeypatch.setattr(os.path, "realpath", asked)
+
+    assert with_real_locations([_deny(place / "link")]) == [_deny(place / "link")]
+
+
+def test_a_name_only_list_is_unchanged_and_never_touches_the_disk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def asked(path: str) -> str:
+        raise AssertionError(path)
+
+    monkeypatch.setattr(os.path, "realpath", asked)
+
+    assert with_real_locations(["*my-proj*", "*other*"]) == ["*my-proj*", "*other*"]
+
+
+# ------------------------------------------------------------------ a junction made afterwards
+
+
+def test_a_junction_created_after_the_list_loaded_counts(tmp_path: Path) -> None:
+    secret = tmp_path / "real/a.bin"
+    secret.parent.mkdir()
+    secret.write_bytes(b"x")
+    config = _config(_deny(tmp_path / "later"))
+    validator = SafetyValidator(config)
+    assert _verdict(validator, secret) is not Verdict.BLOCKED
+
+    make_junction(tmp_path / "later", tmp_path / "real")
+
+    assert _deny(tmp_path / "real") in validator.exclusion_patterns  # at once
+    assert _deny(tmp_path / "real") in exclusion_patterns(config)
+    assert _verdict(validator, secret) is Verdict.BLOCKED
+
+
+def test_the_location_is_never_older_than_a_second(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    looked: list[int] = []
+
+    def slow(patterns: tuple[str, ...]) -> list[str]:
+        looked.append(1)
+        now[0] += 10.0  # a very slow lookup
+        return list(patterns)
+
+    monkeypatch.setattr(exclusion_locations, "with_real_locations", slow)
+    current = CurrentPatterns([_deny(place / "link")])
+    current.recent()
+    current.recent()
+    assert len(looked) == 1
+    now[0] += 1.0
+    current.recent()
+    assert len(looked) == 2
+
+
+# ------------------------------------------------------------------ the target is excluded
+
+
+def test_exclusion_on_the_target_covers_access_through_a_junction(place: Path) -> None:
+    validator = SafetyValidator(_config(_deny(place / "real/secret")))
+
+    assert _verdict(validator, place / "link/secret/a.bin") is Verdict.BLOCKED
+    assert _verdict(validator, place / "link/secret") is Verdict.BLOCKED
+    assert _verdict(validator, place / "link/open/c.bin") is not Verdict.BLOCKED
+
+
+def test_stored_paths_through_a_junction_are_recognised(place: Path) -> None:
+    folders = RealFolders([_deny(place / "real/secret")])
+    link = (place / "link").as_posix()
+
+    assert folders.excluded(f"{link}/secret")
+    assert folders.excluded(f"{link}/secret/deep/er")
+    assert folders.excluded_file(f"{link}/secret/a.bin")
+    assert not folders.excluded(f"{link}/open")
+    assert not folders.excluded_file(f"{link}/open/c.bin")
+
+
+def test_nothing_inside_an_excluded_folder_is_asked_about(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    real_isjunction = os.path.isjunction
+    monkeypatch.setattr(os.path, "isjunction", lambda p: asked.append(str(p)) or real_isjunction(p))
+
+    assert RealFolders([_deny(place / "real/secret")]).excluded(
+        (place / "link/secret/deep").as_posix()
+    )
+
+    assert asked
+    assert not [p for p in asked if "secret" in p]
+
+
+def test_index_rows_stored_through_a_junction_are_neither_probed_nor_read(place: Path) -> None:
+    """A scan of the junction, then the target is excluded: the old rows must not lead the index
+    check or the duplicate finder into it."""
+    (place / "link/open/twin.bin").write_bytes(b"x" * 5000)
+    with ScanIndex(place.parent / "i.sqlite3") as index:
+        scan_tree(place / "link", index, excluded_patterns=("*zz-unused*",))
+        patterns = exclusion_patterns(_config(_deny(place / "real/secret")))
+
+        report = prune_dead_rows(index, deep=True, excluded_patterns=patterns)
+        clusters = find_duplicate_clusters(index, min_reclaim_bytes=1, exclusion_patterns=patterns)
+
+    assert report.excluded_rows_kept == 2  # the folder and its file
+    found = [str(m.path) for c in clusters for m in c.members]
+    assert found
+    assert not [p for p in found if "secret" in p]
+
+
+def test_the_weekly_clean_knows_a_temp_folder_behind_a_junction(place: Path) -> None:
+    old = time.time() - 90 * 86400
+    for d in (place / "real/open", place / "real/secret"):
+        for f in d.iterdir():
+            os.utime(f, (old, old))
+        os.utime(d, (old, old))
+    temp = place / "link"  # the junction is a parent of the folder that is cleaned
+    (place / "real/temp").mkdir()
+    for name in ("open", "secret"):
+        (place / "real" / name).rename(place / "real/temp" / name)
+    env = regenerable.RegenerableEnv.from_os_environment(
+        [_deny(place / "real/temp/secret"), "*zz-unused*"]
+    )
+
+    result = regenerable._aged_children(temp / "temp", env, "aged_temp", "temp", "Temp", apply=True)
+
+    assert (place / "real/temp/secret/a.bin").exists()
+    assert not (place / "real/temp/open").exists()
+    assert len(result.excluded) == 1
+
+
+def test_a_growth_walk_below_a_junction_skips_the_excluded_target(place: Path) -> None:
+    (place / "real/sub").mkdir()
+    (place / "real/secret").rename(place / "real/sub/secret")
+    listed: list[str] = []
+    lister = growth.make_default_lister()
+
+    def spy(path: str) -> list[growth.Entry]:
+        listed.append(path)
+        return lister(path)
+
+    walker = growth.Walker(
+        spy, growth.Budget(60.0, 10_000, time.monotonic), [_deny(place / "real/sub/secret")]
+    )
+    total, complete = walker.total(str(place / "link/sub"))
+
+    assert (total, complete) == (0, True)
+    assert not [p for p in listed if "secret" in p]

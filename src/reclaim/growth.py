@@ -24,7 +24,7 @@ from reclaim.dirlist import ListingUnsupported, list_directory
 from reclaim.exclusion_guard import require_exclusions
 from reclaim.index import ScanIndex
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
-from reclaim.safety import first_matching_pattern, slug_excluded
+from reclaim.safety import RootedPatterns, first_matching_pattern, slug_excluded
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.scanner import long_path
 
@@ -266,6 +266,8 @@ class Walker:
         self._list = list_fn
         self.budget = budget
         self._exclusions = tuple(exclusions)
+        # the same list, also knowing the real path of the root being measured
+        self._rooted: Sequence[str] = self._exclusions
         # Folders whose children are named after a project's path (Claude Code slugs): lower-case
         # with a trailing separator. An excluded project's child there does not carry its path.
         self.slug_parents: tuple[str, ...] = ()
@@ -278,7 +280,7 @@ class Walker:
     def is_excluded(self, path: str) -> bool:
         if not self._exclusions:
             return False
-        if first_matching_pattern(path, self._exclusions, is_dir=True) is not None:
+        if first_matching_pattern(path, self._rooted, is_dir=True) is not None:
             return True
         lowered = path.lower()
         return any(
@@ -337,6 +339,7 @@ class Walker:
             raise SkippedRoot(f"root is a reparse point: {root}")
         if self.is_excluded(self._resolve(root)):
             raise SkippedRoot("root resolves into an excluded path")
+        self._rooted = RootedPatterns.for_root(self._exclusions, Path(root))
         stack = [self._enter(root, root=True)]
         while True:
             frame = stack[-1]

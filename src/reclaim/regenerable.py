@@ -44,7 +44,7 @@ from reclaim.fsverify import (
     to_display,
     to_extended,
 )
-from reclaim.safety import first_matching_pattern, subtree_exclusion_match
+from reclaim.safety import first_matching_pattern, root_exclusion, subtree_exclusion_match
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
     refuse_real_side_effect_under_pytest,
@@ -1029,7 +1029,7 @@ def _run_native_tool(
             result.detail = f"{', '.join(busy)} is running; the tool may hold its cache lock"
             return result
 
-    root_hit = first_matching_pattern(cache_root, env.excluded_patterns, is_dir=True)
+    root_hit, _ = root_exclusion(cache_root, env.excluded_patterns)
     if root_hit is not None:
         result.status = "skipped_excluded"
         result.excluded.append(f"{cache_root} :: {root_hit}")
@@ -1255,7 +1255,7 @@ def _aged_children(
         result.status = "skipped_not_present"
         result.detail = f"{REPARSE_ROOT_REASON}: {root} is a junction or symlink; not followed"
         return result
-    root_hit = first_matching_pattern(root, env.excluded_patterns, is_dir=True)
+    root_hit, patterns = root_exclusion(root, env.excluded_patterns)
     if root_hit is not None:
         result.status = "skipped_excluded"
         result.excluded.append(f"{root} :: {root_hit}")
@@ -1299,13 +1299,13 @@ def _aged_children(
         # A reparse point is removed as a link entry (its target is never walked or touched), so
         # only the link's own path is checked.
         is_link = _is_reparse_or_missing(child)
-        if not is_link and _guarded_near_top(child, env.excluded_patterns):
+        if not is_link and _guarded_near_top(child, patterns):
             guarded.append(child_path.name)
             return
         exclusion_hit = (
-            first_matching_pattern(child, env.excluded_patterns, is_dir=True)
+            first_matching_pattern(child, patterns, is_dir=True)
             if is_link
-            else subtree_exclusion_match(child, env.excluded_patterns, tick=env.check_time)
+            else subtree_exclusion_match(child, patterns, tick=env.check_time)
         )
         if exclusion_hit is not None:
             result.excluded.append(f"{child} :: {exclusion_hit}")
@@ -1428,7 +1428,7 @@ def _run_pytest_temp(
         result.status = "skipped_not_present"
         result.detail = f"{root} is not a plain directory; not followed"
         return result
-    root_hit = first_matching_pattern(root, env.excluded_patterns, is_dir=True)
+    root_hit, patterns = root_exclusion(root, env.excluded_patterns)
     if root_hit is not None:
         result.status = "skipped_excluded"
         result.excluded.append(f"{root} :: {root_hit}")
@@ -1467,7 +1467,7 @@ def _run_pytest_temp(
             stopped = True
             break
         try:
-            hit = subtree_exclusion_match(child, env.excluded_patterns, tick=env.check_time)
+            hit = subtree_exclusion_match(child, patterns, tick=env.check_time)
             info = None if hit is not None else _scan_tree(child, tick=env.check_time)
         except _TimeLimitReachedError:
             stopped = True
@@ -1613,7 +1613,7 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
             refused.append(str(target))
             targets.remove(target)
             continue
-        hit = first_matching_pattern(target, env.excluded_patterns, is_dir=True)
+        hit, _ = root_exclusion(target, env.excluded_patterns)
         if hit is None:
             kept.append(target)
         else:

@@ -10,8 +10,9 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from reclaim.config import AgentArtifactsConfig, Config, exclusion_patterns
+from reclaim.config import AgentArtifactsConfig, Config, written_exclusion_patterns
 from reclaim.exclusion_guard import require_exclusions
+from reclaim.exclusion_locations import CurrentPatterns
 from reclaim.models import FileRecord, SafetyResult, Verdict
 
 REASON_PROTECTED_SYSTEM_ROOT = "PROTECTED_SYSTEM_ROOT"
@@ -208,6 +209,82 @@ class RootedPatterns(tuple[str, ...]):
         if posix_path == self.typed or posix_path.startswith(self.typed + "/"):
             return self.real + posix_path[len(self.typed) :]
         return None
+
+
+def root_exclusion(root: Path, patterns: Sequence[str]) -> tuple[str | None, Sequence[str]]:
+    """For code about to list a folder it was given: `(hit, patterns)`, where `hit` is the pattern
+    that excludes `root` as written or as it really is, and `patterns` also recognise the real
+    path of everything below it. The text is matched before the real path is looked up."""
+    hit = first_matching_pattern(root, patterns, is_dir=True)
+    if hit is not None:
+        return hit, patterns
+    rooted = RootedPatterns.for_root(patterns, root)
+    return first_matching_pattern(root, rooted, is_dir=True), rooted
+
+
+class RealFolders:
+    """Whether a folder known only by a stored path (an index row) is excluded where it really is.
+    A scan of a junction stores paths through that junction, and an exclusion added later may name
+    the target. Works down from the drive and stops at the first excluded folder, so nothing in an
+    excluded folder is touched; one metadata call per distinct folder, remembered."""
+
+    def __init__(self, patterns: Sequence[str]) -> None:
+        self._patterns = tuple(patterns)
+        self._real: dict[str, str | None] = {}  # None: excluded
+
+    def excluded(self, posix_folder: str) -> bool:
+        return self._locate(posix_folder) is None
+
+    def excluded_file(self, posix_path: str) -> bool:
+        """The same for a file: its folder, then its own name in the real folder."""
+        folder, _, name = posix_path.rpartition("/")
+        real = self._locate(folder)
+        return real is None or (
+            first_matching_pattern(f"{real}/{name}", self._patterns) is not None
+        )
+
+    def _locate(self, folder: str) -> str | None:
+        folder = _plain_posix(folder)
+        pending: list[str] = []
+        current = folder
+        while current not in self._real:
+            pending.append(current)
+            parent = current.rpartition("/")[0]
+            if not parent.strip("/"):
+                break
+            current = parent
+        for path in reversed(pending):
+            self._real[path] = self._locate_one(path)
+        return self._real[folder]
+
+    def _locate_one(self, path: str) -> str | None:
+        if directory_is_excluded(path, self._patterns):
+            return None
+        parent, _, name = path.rpartition("/")
+        if path.startswith("//") or not name:
+            return path  # a share: matched by its network path only (ADR-0058)
+        if not parent:  # `S:` may stand for a folder
+            place = path + "/"
+        else:
+            above = self._real[parent]
+            if above is None:
+                return None
+            place = f"{above}/{name}"
+            if directory_is_excluded(place, self._patterns):
+                return None
+            io = _io_path(place)
+            try:
+                if not (os.path.isjunction(io) or os.path.islink(io)):  # noqa: PTH114
+                    return place
+            except (OSError, ValueError):
+                return place
+            if _junction_text_hit(io, self._patterns) is not None:
+                return None  # said by the link itself: the target is not looked at
+        try:
+            real = _real_path_text(_io_path(place)).replace("\\", "/").rstrip("/")
+        except (OSError, ValueError):
+            return place.rstrip("/")
+        return None if directory_is_excluded(real, self._patterns) else real
 
 
 def _plain_posix(posix_path: str) -> str:
@@ -710,10 +787,11 @@ class SafetyValidator:
         self._safety = config.safety
         self._dev_artifacts_enabled = config.categories.dev_artifacts.enabled
         # ADR-0039: `[safety] deny` + one glob per `[exclusions] project_names` entry.
-        self._user_exclusions = exclusion_patterns(config)
+        written = written_exclusion_patterns(config)
+        self._user_exclusions = CurrentPatterns(written)
         # ADR-0054: every pipeline that can walk or delete is built around a validator, so a
         # config without exclusions stops here, before anything is read.
-        require_exclusions(self._user_exclusions, "check files for safety")
+        require_exclusions(written, "check files for safety")
         self._agent_artifacts = config.categories.agent_artifacts
 
     @property
@@ -725,8 +803,9 @@ class SafetyValidator:
     @property
     def exclusion_patterns(self) -> tuple[str, ...]:
         """The live user deny/exclusion patterns this validator enforces (for callers that need
-        the same list outside `evaluate`, e.g. the regenerable tier and the apply report)."""
-        return tuple(self._user_exclusions)
+        the same list outside `evaluate`, e.g. the regenerable tier and the apply report), with
+        the real location of every folder in it as it is at this call."""
+        return self._user_exclusions.fresh()
 
     def exclusion_match(
         self,
@@ -749,7 +828,7 @@ class SafetyValidator:
         `match_junction_targets=True` also matches the real path of every junction met on the
         walk (see `subtree_exclusion_match`): for callers about to run git there, because git for
         Windows lists a junction's content as the repository's own. Default off."""
-        patterns = self._user_exclusions
+        patterns = self._user_exclusions.recent()
         if not patterns:
             return None
         canonical = path if lexical else _canonical_path(path)
