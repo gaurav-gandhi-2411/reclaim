@@ -450,7 +450,7 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     5. End the growth-alert evaluation on 15 Jan 2027.
 - 27 Dec checkpoint 36 (GG's fourth brief: build 18, exclusions through junctions, lost snapshot, one-time jumps, beta readiness).
   - **MERGE LOG since checkpoint 35:** #305 weekly release (`0e45843`, GG, 27 Dec, a merge commit; carries #300 and #301). Main CI green on it: ci (5 jobs), eval, scale-nightly, pages.
-  - **Build 18** compiles from `0e45843` (job `build18-0e45843`). Build 17 stays installed until rows 1 to 7 pass. No scheduled task of build 17 writes scan rows, so none was switched off.
+  - **Build 18** (`0e45843`) finished on 28 Dec 01:58: installer 308,008,511 B, SHA-256 `08254410…`, kept in `D:\reclaim-build\installers\0e45843`. Not installed: it has the same six gaps as build 17, so build 17 stays until build 19 (with the weekly release in it) passes rows 1 to 7.
   - **Name:** the check of the last candidate ended with a trademark risk, so the identity and rename work is stopped until GG chooses. The details are private and not in this repo.
   - **Weekly release** `release/2027-01-31` for GG (merge commit): exclusions through a junction, the lost snapshot, `BETA-READINESS.md`.
   - **Exclusions through a junction** (`fix/exclusion-through-junction` `fa8dff0`, ADR-0058 addendum). Four data-safety reviews and two re-checks; the last verdict is safe to merge. Wide safety run on `0e727d0`: 2,421 passed, 25 skipped; the files touched after it: 662 passed. Five ways to lose data that main and every earlier build have, all fixed:
