@@ -57,7 +57,7 @@ def build_dedup_fixture_tree(root: Path, index: ScanIndex, *, now: float) -> Ded
     keep-heuristic's Downloads/Temp, ctime, and depth cases are fully deterministic, instead of
     depending on real OS file-creation-time ordering (which this suite has no reliable way to
     control across CI runners). The bytes on disk are always real and independently readable,
-    which is what the precision assertion in evals/test_dedup.py actually needs to be true.
+    which is what the precision assertion in evals/test_dedup_pipeline.py actually needs to be true.
 
     Never touches anything outside `root`.
     """

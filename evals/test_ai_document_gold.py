@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("datasketch")
-pytest.importorskip("sentence_transformers")
+pytest.importorskip("onnxruntime")
 
 from ai_fixtures.build_document_realistic_tiers import (
     build_all_chunks,

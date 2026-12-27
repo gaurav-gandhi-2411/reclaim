@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("sentence_transformers")
+pytest.importorskip("onnxruntime")
 
 from ai_fixtures.paws_loader import load_paws_labeled_final
 
