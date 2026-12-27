@@ -8,16 +8,22 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from reclaim import scanner
+from reclaim import executor, scanner
+from reclaim.cli import main
 from reclaim.detectors import _restat_newest_mtime
 from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
 from reclaim.growth import EXCLUDED_KEY, Environment, collect_snapshot
 from reclaim.index import ScanIndex
 from reclaim.reconciliation import compute_disk_reconciliation
-from reclaim.safety import directory_is_excluded, first_matching_pattern
+from reclaim.safety import (
+    directory_is_excluded,
+    first_matching_pattern,
+    subtree_exclusion_match,
+)
 from reclaim.scanner import ExcludedScanRootError, aggregate_tree, count_entries_fast, scan_tree
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
@@ -249,6 +255,10 @@ def test_scanning_an_excluded_folder_is_refused(
     tripwire.clear()
     with pytest.raises(ExcludedScanRootError):
         scan_tree(root, index, excluded_patterns=PATTERNS)
+    with pytest.raises(ExcludedScanRootError):  # the dashboard counts before it scans
+        count_entries_fast(root, excluded_patterns=PATTERNS)
+    listed = ("scandir", "os.scandir", "os.listdir", "open", "list_directory")
+    assert [c for c in tripwire if c.startswith(listed) and str(root) in c] == []
     assert [c for c in _touched_inside(tripwire) if not c.startswith(("stat", "lstat"))] == []
     assert _rows(index) == {}
 
@@ -346,3 +356,139 @@ def test_disk_totals_still_reconcile(
     before = compute_disk_reconciliation(index, tree).indexed_bytes
     scan_tree(tree, index, excluded_patterns=PATTERNS)
     assert compute_disk_reconciliation(index, tree).indexed_bytes == before
+
+
+@pytest.mark.parametrize("root_as", ["extended", "junction", "relative"])
+def test_an_exclusion_written_as_a_full_path_holds_however_the_root_is_written(
+    tree: Path,
+    index: ScanIndex,
+    tripwire: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    root_as: str,
+) -> None:
+    pattern = (f"{tree.as_posix()}/work/secret-proj/*",)
+    root = tree / "work"
+    if root_as == "extended":
+        root = Path("\\\\?\\" + str(root))
+        with pytest.raises(ExcludedScanRootError):
+            scan_tree(root / "secret-proj", index, excluded_patterns=pattern)
+    elif root_as == "junction":
+        root = tree / "innocent"
+        _run("cmd", "/c", "mklink", "/J", str(root), str(tree / "work"))
+    else:
+        monkeypatch.chdir(tree)
+        root = Path("work")
+    tripwire.clear()
+    count_entries_fast(root, excluded_patterns=pattern)
+    scan_tree(root, index, excluded_patterns=pattern)
+    assert [c for c in _touched_inside(tripwire) if "secret-proj" in c] == []
+    assert index.excluded_summary()[0] == 1
+    assert not any("secret-proj/" in p for p in _rows(index))
+
+
+def test_a_scan_below_a_folder_that_is_no_longer_excluded_does_not_count_it_twice(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    project = tree / "work" / "secret-proj"
+    scan_tree(project / "deep", index, excluded_patterns=NONE_MATCH)
+    assert index.subtree_size_bytes(project) == 5000
+
+
+def test_a_wider_exclusion_keeps_the_oldest_date_of_what_it_swallows(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree, index, excluded_patterns=PATTERNS)  # both under work/ never measured
+    collapse_excluded_rows(index, (*PATTERNS, "*/work/*"))
+    record = index.get_record(tree / "work")
+    assert record is not None and record.excluded_measured_at == 0.0
+    assert index.excluded_summary() == (2, 2, None)
+
+
+def test_a_root_in_another_letter_case_updates_the_same_row(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    scan_tree(Path(str(tree).swapcase()), index, excluded_patterns=PATTERNS)
+    folders, unmeasured, _ = index.excluded_summary()
+    assert (folders, unmeasured) == (3, 0)
+
+
+def test_growth_says_partial_when_a_folder_was_never_measured(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    env = Environment(
+        profile=tree,
+        temp=tree / "none",
+        cache_paths=[],
+        project_roots=[tree / "work"],
+        volumes=[],
+        exclusions=list(PATTERNS),
+    )
+    line = next(m for m in collect_snapshot(env, index=index).sizes if m.root.kind == "excluded")
+    assert line.partial
+
+
+@pytest.mark.parametrize("use_listing", [True, False])
+def test_neither_listing_path_measures_a_tree_that_holds_an_excluded_folder(
+    tree: Path, tripwire: list[str], use_listing: bool
+) -> None:
+    tripwire.clear()
+    assert aggregate_tree(tree, use_listing=use_listing, excluded_patterns=PATTERNS) is None
+    assert _touched_inside(tripwire) == []
+
+
+@pytest.mark.parametrize("pattern", ["*secret-proj*", "*/work/secret-proj/*"])
+def test_the_check_before_a_deletion_does_not_follow_a_junction_into_an_excluded_folder(
+    tree: Path, tripwire: list[str], pattern: str
+) -> None:
+    candidate = tree / "candidate"
+    candidate.mkdir()
+    _run("cmd", "/c", "mklink", "/J", str(candidate / "j"), str(tree / "work" / "secret-proj"))
+    tripwire.clear()
+    assert subtree_exclusion_match(candidate, (pattern,)) == pattern
+    behind = str(candidate / "j")
+    assert [c for c in tripwire if behind in c] == []
+    assert _touched_inside(tripwire) == []
+
+
+def test_a_direct_delete_is_refused_before_anything_is_listed(
+    tree: Path, index: ScanIndex, tripwire: list[str]
+) -> None:
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    candidate = SimpleNamespace(path=tree / "work")
+    tripwire.clear()
+    detail = executor._direct_delete_directory_mismatch(candidate, index)  # type: ignore[arg-type]
+    assert detail == "contains a folder on your exclusion list"
+    assert [c for c in tripwire if str(tree) in c] == []
+
+
+def test_completed_scans_inside_an_excluded_folder_are_forgotten(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree / "work" / "secret-proj" / "deep", index, excluded_patterns=NONE_MATCH)
+    collapse_excluded_rows(index, PATTERNS)
+    assert index.completed_scan_roots() == []
+
+
+def test_index_prune_excluded_from_the_command_line(
+    tree: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = tmp_path / "db" / "cli.sqlite3"
+    config = tmp_path / "config.toml"
+    config.write_text('[exclusions]\nproject_names = ["secret-proj", "sib-"]\n', encoding="utf-8")
+    monkeypatch.setattr("reclaim.cli.default_config_path", lambda: config)
+    with ScanIndex(db) as opened:
+        scan_tree(tree, opened, excluded_patterns=NONE_MATCH)
+    command = ["index-prune", "--excluded", "--db", str(db)]
+    assert main(command) == 0
+    assert "would remove (dry run, use --apply)" in capsys.readouterr().out
+    with ScanIndex(db) as opened:
+        assert len(rows_inside_excluded(opened, PATTERNS)) == 3
+    assert main([*command, "--apply"]) == 0
+    assert "inside 3 excluded folders" in capsys.readouterr().out
+    with ScanIndex(db) as opened:
+        assert rows_inside_excluded(opened, PATTERNS) == {}
+        assert opened.excluded_summary()[:2] == (3, 0)

@@ -472,13 +472,27 @@ def excluded_problems(paths: Sequence[str]) -> list[str]:
     Text only: decided before anything is opened (owner's hard exclusion, ADR-0054)."""
     if not any(EXCLUDED_PREFIXES) or not any(EXCLUDED_NAMES):
         return ["the hard-exclusion list is empty: refusing to run any job"]
-    out = []
-    for text in paths:
-        for part in re.split(r"[\\/=,;\s\"']+", text.lower().replace("_", "-")):
-            if part.startswith(EXCLUDED_PREFIXES) or any(n in part for n in EXCLUDED_NAMES):
-                out.append(f"{text!r} names a protected project")
-                break
-    return out
+    return [f"{text!r} names a protected project" for text in paths if _names_excluded(text)]
+
+
+def _names_excluded(text: str) -> bool:
+    """The same answers as `hard_exclusion.is_excluded` and its 8.3 check, for one argument
+    (tests/test_exclusions_fail_closed.py runs one table through all three guards)."""
+    for part in re.split(r"[\\/=,;\"']+", text.lower()):
+        low = re.sub(r"[_\s]", "-", part) + "-"
+        if part and (low.startswith(EXCLUDED_PREFIXES) or any(n in low for n in EXCLUDED_NAMES)):
+            return True
+        # An 8.3 short name (INTENT~1, or the hashed form IN3F2A~1) hides the long one.
+        for word in part.split():
+            short = re.match(r"(.+?)~\d", word)
+            stem = re.sub(r"[_\s]", "-", short[1]) if short else ""
+            hashed = re.fullmatch(r"..[0-9a-f]{4}", stem) is not None
+            if stem and any(
+                n.startswith(stem) or (hashed and n.startswith(stem[:2]))
+                for n in (*EXCLUDED_PREFIXES, *EXCLUDED_NAMES)
+            ):
+                return True
+    return False
 
 
 def validate_spec(spec: object, jobs_root: Path, cleanup_root: Path) -> list[str]:

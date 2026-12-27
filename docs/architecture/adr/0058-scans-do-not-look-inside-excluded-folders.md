@@ -22,12 +22,25 @@ per excluded folder.
 4. Rows an older build left inside an excluded folder are replaced by its one row, with the same
    totals, at the start of the next scan. `reclaim index-prune --excluded` does the same without a
    scan. Both read the database only.
-5. Scanning an excluded folder directly, or through a junction, is refused.
+5. Scanning an excluded folder directly, or through a junction, is refused, and so is counting its
+   files for the progress estimate. Below a root that is a junction, a `subst` drive or a relative
+   path, every folder is matched by its real path as well as by the path as typed.
 6. A dependency tree (`node_modules`, ...) that contains an excluded folder is not measured as one
    tree. It is walked the ordinary way and the excluded folder in it gets its row.
 
+7. A junction that leads into an excluded folder counts as a match in the check before a deletion.
+   That check used to follow it.
+
 ## Consequences
 
+- The logical total stays exactly the same when old rows are replaced. The physical total can grow
+  slightly, because a file hard-linked both inside and outside the folder is then counted twice.
+- A renamed excluded folder is a new folder: it starts as never measured. So does the rest of a
+  folder that was taken off the list, had only a sub-folder scanned, and was put back.
+- A `re:` pattern that only matches paths *below* a folder does not exclude the folder itself, so
+  the names directly in it are still recorded.
+- A folder typed in a different letter case than before leaves its old inside rows in place until
+  the usual spelling is scanned or `index-prune --excluded` runs.
 - Disk totals still add up, but growth inside an excluded folder now shows as "unaccounted for" on
   its drive, and the "Excluded projects" growth line stays flat. The dashboard says how old the
   sizes are.

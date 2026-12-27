@@ -37,6 +37,7 @@ from reclaim.models import (
     recorded_attributes,
 )
 from reclaim.safety import (
+    RootedPatterns,
     directory_is_excluded,
     first_matching_pattern,
     subtree_exclusion_match,
@@ -225,6 +226,16 @@ def _is_excluded_dir(posix_path: str, patterns: Sequence[str]) -> bool:
     return directory_is_excluded(posix_path, patterns)
 
 
+def _patterns_for_root(root: Path, patterns: Sequence[str]) -> Sequence[str]:
+    """Refuses an excluded `root`, however it is written, before anything lists it; returns the
+    patterns the walk below it must use (they also know the root's real path)."""
+    if not _is_excluded_dir(root.as_posix(), patterns):  # its text first, before following links
+        patterns = RootedPatterns.for_root(patterns, root)
+        if not _is_excluded_dir(root.as_posix(), patterns):
+            return patterns
+    raise ExcludedScanRootError("this folder is on your exclusion list, so it is never scanned")
+
+
 def _excluded_record(
     path: Path,
     known: Mapping[str, FileRecord],
@@ -300,6 +311,7 @@ def count_entries_fast(
     `ScanStats.cancelled` is.
     """
     require_exclusions(excluded_patterns, "count files")
+    excluded_patterns = _patterns_for_root(root, excluded_patterns)
     start_time = time.monotonic()
     count = 0
     last_heartbeat = start_time
@@ -1793,11 +1805,7 @@ def scan_tree(
     this run simply never got to. `ScanStats.cancelled` reports whether this actually happened.
     """
     require_exclusions(excluded_patterns, "scan")
-    # ADR-0058: decided from the path text, then once more on where a link in it leads.
-    if _is_excluded_dir(Path(root).absolute().as_posix(), excluded_patterns) or _is_excluded_dir(
-        Path(os.path.realpath(root)).as_posix(), excluded_patterns
-    ):
-        raise ExcludedScanRootError("this folder is on your exclusion list, so it is never scanned")
+    excluded_patterns = _patterns_for_root(root, excluded_patterns)  # ADR-0058
     start_time = time.monotonic()
     scanned_at = time.time()
     tracker = _ProgressTracker(
@@ -1816,19 +1824,23 @@ def scan_tree(
     risk_counter = _RiskCounter()
     # ADR-0042: a scan rooted at or inside an opaque-named directory indexes that tree's
     # contents normally; an opaque row for it (or an enclosing one) from an earlier scan
-    # would then be counted next to those rows, so it is dropped up front.
+    # would then be counted next to those rows, so it is dropped up front. The same goes for the
+    # one row of a folder that was excluded and is not any more (ADR-0058).
+    excluded_known = index.excluded_aggregates()
     enclosing_opaque = [
         candidate.as_posix()
         for candidate in (root, *root.parents)
         if candidate.name.lower() in OPAQUE_DIR_NAMES
+        or candidate.as_posix().lower() in excluded_known
     ]
     if enclosing_opaque:
         index.drop_opaque_rows(enclosing_opaque)
 
     # ADR-0058: rows an older build (or an older, shorter exclusion list) left inside an
     # excluded folder become its one row first, so its last known size survives.
+    index.respell_excluded(root)
     collapse_excluded_rows(index, excluded_patterns, under=root)
-    excluded_known = index.excluded_aggregates(root)
+    excluded_known = index.excluded_aggregates()
 
     all_skipped: list[SkippedPath] = []
     root_listed = True

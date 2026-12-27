@@ -971,7 +971,10 @@ function excludedFoldersText(summary) {
     const day = new Date(summary.excluded_measured_at * 1000).toLocaleDateString();
     text += ` The totals use sizes last measured on ${day} or later.`;
   }
-  if (unmeasured) text += ` ${unmeasured} of them have never been measured and count as 0.`;
+  if (unmeasured) {
+    const which = count === 1 ? "It has" : unmeasured === 1 ? "1 of them has" : `${unmeasured} of them have`;
+    text += ` ${which} never been measured, so the totals count nothing for ${unmeasured === 1 ? "it" : "them"}.`;
+  }
   return text;
 }
 

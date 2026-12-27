@@ -12,7 +12,9 @@ function Assert-NotExcluded([string[]]$Paths) {
     foreach ($path in @($Paths) + @((Get-Location).Path)) {
         if (-not $path) { continue }
         foreach ($part in ($path -split '[\\/]')) {
-            $low = $part.ToLowerInvariant() -replace '[_ ]', '-'
+            if (-not $part) { continue }
+            # The added "-" makes a component that ENDS in `fr-en` count like `fr-en-...`.
+            $low = ($part.ToLowerInvariant() -replace '[_\s]', '-') + '-'
             $hit = @($ExcludedPrefixes | Where-Object { $low.StartsWith($_) }) +
                    @($ExcludedNames | Where-Object { $low.Contains($_) })
             # An 8.3 short name (INTENT~1) hides the long name the lists are written in.

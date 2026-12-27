@@ -884,9 +884,25 @@ class ScanIndex:
             params = (prefix, *_prefix_range(prefix))
         return {row["path"].lower(): _row_to_record(row) for row in self._conn.execute(sql, params)}
 
+    def respell_excluded(self, root: Path) -> None:
+        """Gives the excluded rows below `root` the letter case `root` is written in now. Index
+        paths compare by case, so a scan of `c:/x` would otherwise add a second row beside
+        `C:/x/...` and count the folder twice."""
+        prefix = root.as_posix().rstrip("/") + "/"
+        stale = [
+            (prefix + path[len(prefix) :], path)
+            for path in (r.path.as_posix() for r in self.excluded_aggregates().values())
+            if path.lower().startswith(prefix.lower()) and not path.startswith(prefix)
+        ]
+        if stale:
+            assert_not_real_profile_under_pytest(self._db_path, operation="rename rows in")
+            with self._conn:
+                self._conn.executemany("UPDATE OR REPLACE files SET path = ? WHERE path = ?", stale)
+
     def excluded_measured_at(self, paths: Sequence[str]) -> float | None:
-        """The oldest measurement among the excluded one-row folders at `paths`; None when none is
-        one (also for a read-only index an older build wrote, which lacks the column)."""
+        """The oldest measurement among the excluded one-row folders at `paths`, 0.0 when one was
+        never measured; None when none is such a folder (also for a read-only index an older build
+        wrote, which lacks the column)."""
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(files)")}
         if "excluded_measured_at" not in columns:
             return None
@@ -895,7 +911,7 @@ class ScanIndex:
             row = self._conn.execute(
                 "SELECT excluded_measured_at FROM files WHERE path = ?", (Path(path).as_posix(),)
             ).fetchone()
-            if row is not None and row[0]:
+            if row is not None and row[0] is not None:
                 oldest = float(row[0]) if oldest is None else min(oldest, float(row[0]))
         return oldest
 
@@ -917,8 +933,10 @@ class ScanIndex:
         lower, upper = _prefix_range(root)
         below = (lower, upper)
         own = self._conn.execute("SELECT * FROM files WHERE path = ?", (root,)).fetchone()
-        rows, newest = self._conn.execute(
-            "SELECT COUNT(*), MAX(last_scanned) FROM files WHERE path >= ? AND path < ?", below
+        rows, newest, oldest_inner = self._conn.execute(
+            "SELECT COUNT(*), MAX(last_scanned), MIN(excluded_measured_at) "
+            "FROM files WHERE path >= ? AND path < ?",
+            below,
         ).fetchone()
         already = own is not None and own["excluded_measured_at"] is not None
         if rows:
@@ -935,7 +953,9 @@ class ScanIndex:
                 f"{_PHYSICAL_GROUP_BY})",
                 below,
             ).fetchone()[0]
-            measured = float(newest)
+            # A folder in here that was itself excluded keeps its older date (0.0 = never
+            # measured): the sum is only as fresh as its oldest part.
+            measured = float(newest if oldest_inner is None else min(newest, oldest_inner))
         elif own is not None:
             files, size, physical = own["agg_files"], own["agg_bytes"], own["agg_physical_bytes"]
             measured = own["excluded_measured_at"] if already else float(own["last_scanned"])

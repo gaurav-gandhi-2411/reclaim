@@ -24,6 +24,7 @@ from reclaim.executor import QuarantineManifestEntry, append_manifest_entries
 from reclaim.index import InaccessibleEntry, ScanIndex
 from reclaim.mode import REQUIRED_POWER_MODE_CONFIRMATION, switch_to_power_mode
 from reclaim.models import Tier
+from reclaim.scanner import scan_tree
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="scanner targets Windows/NTFS only")
 
@@ -3088,3 +3089,17 @@ def test_category_cards_use_hardlink_aware_reclaimable_bytes_not_logical_size(
     assert len(cards) == 1
     assert cards[0].total_bytes == 0
     assert cards[0].total_bytes_human == "0 B"
+
+
+def test_summary_reports_folders_that_were_not_looked_inside(tmp_path: Path) -> None:
+    """ADR-0058: the totals hold sizes that a scan no longer refreshes, so the summary says so."""
+    root = tmp_path / "tree"
+    _build_small_tree(root, file_count=2)
+    (root / "secret-proj").mkdir()
+    client = _make_app(tmp_path, config=_config(root))
+    with ScanIndex(tmp_path / "index.sqlite3") as index:
+        scan_tree(root, index, excluded_patterns=("*secret-proj*",))
+    body = client.get("/api/summary").json()
+    assert body["excluded_folder_count"] == 1
+    assert body["excluded_unmeasured_count"] == 1
+    assert body["excluded_measured_at"] is None
