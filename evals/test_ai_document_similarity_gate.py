@@ -180,7 +180,7 @@ def test_keep_best_never_selects_a_non_largest_member(tmp_path: Path) -> None:
 
 def test_end_to_end_build_near_dup_document_clusters_respects_safety(tmp_path: Path) -> None:
     pytest.importorskip("datasketch")
-    pytest.importorskip("sentence_transformers")
+    pytest.importorskip("onnxruntime")
     cases = build_document_similarity_fixtures(tmp_path)
     all_paths = [tmp_path / case.relative_path for case in cases]
 

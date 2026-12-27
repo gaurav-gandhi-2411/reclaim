@@ -64,7 +64,16 @@ def test_candidate_generation_end_to_end(tmp_path: Path) -> None:
     with ScanIndex(db_path) as index:
         scan_tree(tree.root, index, incremental=False)
 
-        disabled_config = _config(tree.root, categories=CategoriesConfig())
+        # Stated, not left to the default: dependency folders are on by default since Aug 2026.
+        disabled_config = _config(
+            tree.root,
+            categories=CategoriesConfig(
+                dev_artifacts=DevArtifactsConfig(enabled=False),
+                archive_pairs=ArchivePairsConfig(enabled=False),
+                old_installers=OldInstallersConfig(enabled=False),
+                large_logs=LargeLogsConfig(enabled=False),
+            ),
+        )
         disabled = _by_path(
             generate_candidates(index, disabled_config, SafetyValidator(disabled_config), now=now)
         )
