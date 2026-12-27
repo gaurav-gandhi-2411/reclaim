@@ -28,6 +28,7 @@ from reclaim.models import (
     Mode,
     Tier,
     Verdict,
+    is_below_opaque_dir,
 )
 from reclaim.safety import SafetyValidator, first_matching_pattern
 from reclaim.scanner import long_path
@@ -946,7 +947,9 @@ def find_duplicate_clusters(
             )
             for size, members_iter in itertools.groupby(rows, key=lambda r: r.size_bytes):
                 counters["buckets"] += 1
-                members = list(members_iter)  # bounded by this one bucket
+                # A file inside a dependency tree is neither removed nor the copy that is kept.
+                # (bounded by this one bucket)
+                members = [m for m in members_iter if not is_below_opaque_dir(m.path)]
                 if exclusion_patterns:
                     members = [
                         m

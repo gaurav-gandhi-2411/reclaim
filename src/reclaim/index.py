@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 
 import structlog
@@ -62,6 +62,7 @@ _COLUMNS = (
     "agg_newest_mtime",
     "agg_physical_bytes",
     "agg_newest_dir_mtime",
+    "excluded_measured_at",
 )
 
 _SCHEMA = """
@@ -91,7 +92,8 @@ CREATE TABLE IF NOT EXISTS files (
     agg_bytes INTEGER NOT NULL DEFAULT 0,
     agg_newest_mtime REAL,
     agg_physical_bytes INTEGER NOT NULL DEFAULT 0,
-    agg_newest_dir_mtime REAL
+    agg_newest_dir_mtime REAL,
+    excluded_measured_at REAL
 );
 """
 # ADR-0042: `opaque = 1` marks a dependency-tree root (node_modules, .venv, ...) recorded as ONE
@@ -104,6 +106,7 @@ _OPAQUE_COLUMN_DDL = (
     ("agg_newest_mtime", "REAL"),
     ("agg_physical_bytes", "INTEGER NOT NULL DEFAULT 0"),
     ("agg_newest_dir_mtime", "REAL"),
+    ("excluded_measured_at", "REAL"),  # ADR-0058: see `models.FileRecord`
 )
 # `name` (lowercased basename) and `path_lower` (lowercased posix path) exist purely so Stage
 # 3/4 candidate generation can query for matches via an index instead of materializing every
@@ -134,6 +137,9 @@ _INDEXES = (
     # SQLite falls back to a full `SCAN files` for every `path_lower LIKE ?` query, even though
     # both sides are already lowercased) — see `files_matching_path_pattern`.
     "CREATE INDEX IF NOT EXISTS idx_files_path_lower ON files(path_lower COLLATE NOCASE);",
+    # ADR-0058: a handful of rows out of millions, asked for by every dashboard summary.
+    "CREATE INDEX IF NOT EXISTS idx_files_excluded ON files(excluded_measured_at) "
+    "WHERE excluded_measured_at IS NOT NULL;",
 )
 
 # P0-5: directories/entries the scanner could not fully account for -- see `InaccessibleEntry`
@@ -335,6 +341,7 @@ def _row_to_record(row: sqlite3.Row) -> FileRecord:
         agg_newest_mtime=row["agg_newest_mtime"],
         agg_physical_bytes=row["agg_physical_bytes"],
         agg_newest_dir_mtime=row["agg_newest_dir_mtime"],
+        excluded_measured_at=row["excluded_measured_at"],
     )
 
 
@@ -363,6 +370,7 @@ def _record_to_row(record: FileRecord, scanned_at: float) -> tuple[object, ...]:
         record.agg_newest_mtime,
         record.agg_physical_bytes,
         record.agg_newest_dir_mtime,
+        record.excluded_measured_at,
     )
 
 
@@ -409,6 +417,7 @@ def file_row(
         0,
         None,
         0,
+        None,
         None,
     )
 
@@ -853,6 +862,205 @@ class ScanIndex:
             ).rowcount
         self._conn.commit()
         return count
+
+    def iter_paths(self, under: Path | None = None) -> Iterator[tuple[str, bool]]:
+        """Streams `(path, is_dir)` of every row (at or under `under`), unordered: names only."""
+        sql = "SELECT path, is_dir FROM files"
+        params: tuple[object, ...] = ()
+        if under is not None:
+            prefix = under.as_posix().rstrip("/")
+            sql += " WHERE path = ? OR (path >= ? AND path < ?)"
+            params = (prefix, *_prefix_range(prefix))
+        for row in self._conn.execute(sql, params):
+            yield str(row[0]), bool(row[1])
+
+    def excluded_aggregates(self, under: Path | None = None) -> dict[str, FileRecord]:
+        """The one-row excluded folders (ADR-0058), keyed by lower-case POSIX path."""
+        sql = "SELECT * FROM files WHERE opaque = 1 AND excluded_measured_at IS NOT NULL"
+        params: tuple[object, ...] = ()
+        if under is not None:
+            prefix = under.as_posix().rstrip("/")
+            sql += " AND (path = ? OR (path >= ? AND path < ?))"
+            params = (prefix, *_prefix_range(prefix))
+        sql += " ORDER BY excluded_measured_at"  # of two spellings, the measured one wins
+        return {row["path"].lower(): _row_to_record(row) for row in self._conn.execute(sql, params)}
+
+    def respell_excluded(self, root: Path, still_excluded: Callable[[str], bool]) -> None:
+        """Gives the excluded rows below `root` the letter case `root` is written in now. Index
+        paths compare by case, so a scan of `c:/x` would otherwise add a second row beside
+        `C:/x/...` and count the folder twice. Of two rows for one folder, the one measured last
+        stays. Ordinary rows already stored under the wanted spelling (written while the folder
+        was not excluded) take part as that spelling's one row; when `still_excluded` says no,
+        they win, because the scan is about to walk the folder."""
+        prefix = root.as_posix().rstrip("/") + "/"
+
+        def same_name(a: str, b: str) -> bool:
+            # Both ways: some letters share a lower-case form and are still different names.
+            return a.lower() == b.lower() and a.upper() == b.upper()
+
+        folders: dict[tuple[str, str], list[str]] = {}
+        for (path,) in self._conn.execute(
+            "SELECT path FROM files WHERE opaque = 1 AND excluded_measured_at IS NOT NULL "
+            "ORDER BY excluded_measured_at"
+        ).fetchall():
+            if same_name(path[: len(prefix)], prefix):
+                folders.setdefault((path.lower(), path.upper()), []).append(path)
+        for spellings in folders.values():
+            wanted = prefix + spellings[-1][len(prefix) :]
+            if spellings == [wanted]:
+                continue
+            assert_not_real_profile_under_pytest(self._db_path, operation="rename rows in")
+            kept: str | None = spellings[-1]  # measured last
+            if wanted not in spellings and self._has_rows(wanted):
+                if still_excluded(wanted):
+                    self.collapse_to_excluded(wanted)
+                    dates = {p: self.excluded_measured_at([p]) or 0.0 for p in [*spellings, wanted]}
+                    kept = max(dates, key=lambda p: dates[p])
+                    spellings = list(dates)
+                else:
+                    kept = None
+            with self._conn:  # one transaction per folder
+                for path in spellings:
+                    if path != kept:
+                        self._conn.execute("DELETE FROM files WHERE path = ?", (path,))
+                if kept is not None:
+                    self._conn.execute("UPDATE files SET path = ? WHERE path = ?", (wanted, kept))
+
+    def _has_rows(self, path: str) -> bool:
+        """A row at `path` (POSIX) or below it."""
+        found = self._conn.execute(
+            "SELECT 1 FROM files WHERE path = ? OR (path >= ? AND path < ?) LIMIT 1",
+            (path, *_prefix_range(path)),
+        ).fetchone()
+        return found is not None
+
+    def excluded_measured_at(self, paths: Sequence[str]) -> float | None:
+        """The oldest measurement among the excluded one-row folders at `paths`, 0.0 when one was
+        never measured; None when none is such a folder (also for a read-only index an older build
+        wrote, which lacks the column)."""
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(files)")}
+        if "excluded_measured_at" not in columns:
+            return None
+        oldest: float | None = None
+        for path in paths:
+            row = self._conn.execute(
+                "SELECT excluded_measured_at FROM files WHERE path = ?", (Path(path).as_posix(),)
+            ).fetchone()
+            if row is not None and row[0] is not None:
+                oldest = float(row[0]) if oldest is None else min(oldest, float(row[0]))
+        return oldest
+
+    def excluded_summary(self) -> tuple[int, int, float | None]:
+        """`(folders, never_measured, oldest_measured_at)` of the excluded one-row folders."""
+        row = self._conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(excluded_measured_at = 0), 0), "
+            "MIN(NULLIF(excluded_measured_at, 0)) FROM files "
+            "WHERE opaque = 1 AND excluded_measured_at IS NOT NULL"
+        ).fetchone()
+        return int(row[0]), int(row[1]), None if row[2] is None else float(row[2])
+
+    def _is_inaccessible(self, root: str) -> bool:
+        """Something at or below `root` could not be read in the last scan of it."""
+        found = self._conn.execute(
+            "SELECT 1 FROM inaccessible_paths WHERE path = ? OR (path >= ? AND path < ?) LIMIT 1",
+            (root, *_prefix_range(root)),
+        ).fetchone()
+        return found is not None
+
+    def _last_walked_at(self, root: str, *, not_before: float) -> float:
+        """When `root` was last walked in full. A row's own date is only when it last CHANGED
+        (an incremental scan leaves unchanged rows alone), so the last completed scan of a folder
+        above it counts, unless part of `root`, or a folder above it, could not be read then."""
+        above = [text for p in PurePosixPath(root).parents for text in (str(p), f"{p}/")]
+        marks = ", ".join("?" * len(above))
+        blocked = self._conn.execute(
+            f"SELECT 1 FROM inaccessible_paths WHERE path IN ({marks}) LIMIT 1",  # noqa: S608 -- placeholders only
+            above,
+        ).fetchone()
+        if blocked is not None or self._is_inaccessible(root):
+            return not_before
+        walked = not_before
+        for above, completed_at in self._conn.execute(
+            "SELECT root, completed_at FROM completed_scan_roots"
+        ):
+            top = str(above).rstrip("/")
+            if root == top or root.startswith(top + "/"):
+                walked = max(walked, float(completed_at))
+        return walked
+
+    def collapse_to_excluded(self, root: str) -> int:
+        """Turns everything at and below `root` (POSIX) into ONE excluded row (ADR-0058) whose
+        sizes are the sums of the rows it replaces; returns how many rows were removed. Database
+        arithmetic only, one transaction: either the names are gone and their total is kept, or
+        nothing changed."""
+        assert_not_real_profile_under_pytest(self._db_path, operation="collapse rows in")
+        lower, upper = _prefix_range(root)
+        below = (lower, upper)
+        own = self._conn.execute("SELECT * FROM files WHERE path = ?", (root,)).fetchone()
+        rows, newest, oldest_inner = self._conn.execute(
+            "SELECT COUNT(*), MAX(last_scanned), MIN(excluded_measured_at) "
+            "FROM files WHERE path >= ? AND path < ?",
+            below,
+        ).fetchone()
+        already = own is not None and own["excluded_measured_at"] is not None
+        if rows:
+            files, size = self._conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN is_dir = 0 THEN 1 ELSE agg_files END), 0), "
+                "COALESCE(SUM(CASE WHEN is_dir = 0 THEN size ELSE agg_bytes END), 0) "
+                "FROM files WHERE path >= ? AND path < ?",
+                below,
+            ).fetchone()
+            physical = self._conn.execute(
+                f"SELECT COALESCE(SUM(bytes), 0) FROM (SELECT {_PHYSICAL_BYTES_EXPR} AS bytes, "  # noqa: S608 -- module constants only
+                "MIN(path) FROM files WHERE path >= ? AND path < ? "
+                "AND (+is_dir = 0 OR +opaque = 1) "
+                f"{_PHYSICAL_GROUP_BY})",
+                below,
+            ).fetchone()[0]
+            # A folder in here that was itself excluded keeps its older date (0.0 = never
+            # measured): the sum is only as fresh as its oldest part.
+            measured = self._last_walked_at(root, not_before=float(newest))
+            measured = measured if oldest_inner is None else min(measured, float(oldest_inner))
+        elif own is not None:
+            files, size, physical = own["agg_files"], own["agg_bytes"], own["agg_physical_bytes"]
+            if already:
+                measured = own["excluded_measured_at"]
+            elif self._is_inaccessible(root):
+                measured = 0.0  # a row without contents because it could not be read, not empty
+            else:
+                measured = self._last_walked_at(root, not_before=float(own["last_scanned"]))
+        else:
+            return 0
+        record = FileRecord(
+            path=Path(root),
+            is_dir=True,
+            size_bytes=0,
+            attributes=0 if own is None else own["attributes"],
+            ext="",
+            git_repo_root=None,
+            git_repo_clean=False,
+            mtime=0.0 if own is None else own["mtime"],
+            ctime=0.0 if own is None else own["ctime"],
+            opaque=True,
+            agg_files=files,
+            agg_bytes=size,
+            agg_physical_bytes=physical,
+            excluded_measured_at=measured,
+        )
+        with self._conn:  # one transaction
+            self._conn.execute("DELETE FROM files WHERE path >= ? AND path < ?", below)
+            self._conn.execute("DELETE FROM files WHERE path = ?", (root,))
+            self._conn.execute(
+                f"INSERT INTO files ({', '.join(_COLUMNS)}) "  # noqa: S608 -- module constant only
+                f"VALUES ({', '.join('?' for _ in _COLUMNS)})",
+                _record_to_row(record, measured),
+            )
+            for table, column in (("inaccessible_paths", "path"), ("completed_scan_roots", "root")):
+                self._conn.execute(
+                    f"DELETE FROM {table} WHERE {column} >= ? AND {column} < ?",  # noqa: S608 -- fixed names
+                    below,
+                )
+        return int(rows)
 
     def opaque_roots_under(self, root: Path) -> list[FileRecord]:
         """Opaque-root rows (ADR-0042) at or under `root`, including `root` itself. Each carries

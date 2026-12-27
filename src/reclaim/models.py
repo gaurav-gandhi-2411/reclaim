@@ -38,6 +38,15 @@ OPAQUE_DIR_NAMES = frozenset(
 )
 
 
+def is_below_opaque_dir(path: Path) -> bool:
+    """True when a folder ABOVE `path` is a dependency tree (`OPAQUE_DIR_NAMES`).
+
+    Such a tree is normally one row, so nothing in it can be offered on its own. When it cannot be
+    measured as one (a file that cannot be read, an excluded folder inside: ADR-0058) its files are
+    rows, and offering them one by one would take an installed package or a repository apart."""
+    return any(part.lower() in OPAQUE_DIR_NAMES for part in path.parts[:-1])
+
+
 def recorded_attributes(attributes: int) -> int:
     """`attributes` reduced to the bits Reclaim reads (see `RECORDED_ATTRIBUTE_MASK`)."""
     return attributes & RECORDED_ATTRIBUTE_MASK
@@ -88,6 +97,10 @@ class FileRecord:
     # when an entry is added, removed or renamed in it, which no file mtime shows (a rename
     # keeps the file's own mtime). `agg_newest_mtime` stays "newest non-directory entry".
     agg_newest_dir_mtime: float | None = None
+    # ADR-0058: set only on the one row that stands for a folder the user excluded. The scan
+    # never looks inside it, so its `agg_*` sizes are the last ones known and this is when they
+    # were measured; 0.0 = never measured (the sizes read 0, which means unknown, not empty).
+    excluded_measured_at: float | None = None
 
     @property
     def is_cloud_placeholder(self) -> bool:

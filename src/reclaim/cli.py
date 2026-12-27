@@ -25,6 +25,7 @@ from reclaim.config import Config, exclusion_patterns, load_config, load_effecti
 from reclaim.dedup import generate_duplicate_candidates, materiality_exclusion_stats
 from reclaim.detectors import generate_candidates
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
+from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
 from reclaim.exclusion_guard import (
     ExclusionsNotLoadedError,
     refusal_text,
@@ -63,7 +64,7 @@ from reclaim.purge import purge_eligible_entries, purge_expired
 from reclaim.reconciliation import NotAVolumeRootError, compute_disk_reconciliation
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
-from reclaim.scanner import ScanDiskFullError, scan_tree
+from reclaim.scanner import ExcludedScanRootError, ScanDiskFullError, absolute_root, scan_tree
 
 if TYPE_CHECKING:
     from reclaim.growth import GrowthStore
@@ -183,6 +184,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also list every existing directory once and drop rows for entries no longer in "
         "it (slower: one directory listing per indexed directory).",
+    )
+    prune_parser.add_argument(
+        "--excluded",
+        action="store_true",
+        help="Instead: replace every row inside an excluded folder with one row for that "
+        "folder. Works on the index only and looks at no folder.",
     )
     prune_parser.add_argument(
         "--vacuum",
@@ -859,7 +866,7 @@ def _on_scan_progress_printer(processed: int, _estimated_total: int | None, elap
 
 
 def _run_scan(args: argparse.Namespace) -> int:
-    root: Path = args.path
+    root = absolute_root(args.path)
     if not root.is_dir():
         print(f"reclaim: scan path does not exist or is not a directory: {root}", file=sys.stderr)  # noqa: T201
         return 1
@@ -882,7 +889,7 @@ def _run_scan(args: argparse.Namespace) -> int:
                 on_progress=_on_scan_progress_printer,
                 excluded_patterns=exclusion_patterns(config),
             )
-    except ScanDiskFullError as exc:
+    except (ScanDiskFullError, ExcludedScanRootError) as exc:
         print(f"reclaim scan: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
@@ -933,6 +940,8 @@ def _run_index_prune(args: argparse.Namespace) -> int:
         return 1
     roots = [Path(root).as_posix() for root in args.root] if args.root else None
     size_before = args.db.stat().st_size
+    if args.excluded:
+        return _collapse_excluded(args, exclusion_patterns(config))
     try:
         with ScanIndex(args.db) as index:
             report = prune_dead_rows(
@@ -966,6 +975,29 @@ def _run_index_prune(args: argparse.Namespace) -> int:
             f"reclaim index-prune: index file {size_before} -> {args.db.stat().st_size} bytes"
             + ("" if args.vacuum else " (pass --vacuum to return freed pages to the OS)")
         )
+    return 0
+
+
+def _collapse_excluded(args: argparse.Namespace, patterns: Sequence[str]) -> int:
+    """`index-prune --excluded` (ADR-0058): database rows only, no folder is looked at."""
+    try:
+        with ScanIndex(args.db) as index:
+            if args.apply:
+                folders, rows = collapse_excluded_rows(index, patterns)
+                index.refresh_planner_stats()
+                if args.vacuum:
+                    index.vacuum()
+            else:
+                found = rows_inside_excluded(index, patterns)
+                folders, rows = len(found), sum(found.values())
+    except sqlite3.OperationalError as exc:
+        print(f"reclaim index-prune: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    verb = "removed" if args.apply else "would remove (dry run, use --apply)"
+    print(  # noqa: T201 -- CLI output, not application logging
+        f"reclaim index-prune: {verb} {rows} rows inside {folders} excluded folders; "
+        "each folder keeps one row with its last known size"
+    )
     return 0
 
 
@@ -1211,7 +1243,7 @@ def _run_apply(args: argparse.Namespace) -> int:
         print(f"reclaim apply: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
-    root: Path = args.path
+    root = absolute_root(args.path)
     if not root.is_dir():
         print(f"reclaim: apply path does not exist or is not a directory: {root}", file=sys.stderr)  # noqa: T201
         return 1

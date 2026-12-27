@@ -934,9 +934,11 @@ function renderSkippedUnreadableNote(summary) {
 // that compares against the OS's own real used-bytes figure for that drive.
 function renderInaccessibleNote(summary) {
   const note = document.getElementById("inaccessible-note");
+  const excludedText = excludedFoldersText(summary);
   if (!summary.inaccessible_path_count) {
-    note.hidden = true;
-    note.textContent = "";
+    note.hidden = !excludedText;
+    note.textContent = excludedText;
+    delete note.dataset.tone;
     return;
   }
   note.hidden = false;
@@ -955,7 +957,25 @@ function renderInaccessibleNote(summary) {
       `(${summary.reconciliation_delta_pct.toFixed(2)}%) ` +
       `${summary.reconciliation_delta_bytes >= 0 ? "unaccounted for" : "over-counted"} vs. real disk usage.`;
   }
-  note.textContent = text;
+  note.textContent = excludedText ? `${text} ${excludedText}` : text;
+}
+
+// Excluded folders are never looked inside, so their sizes are as old as the last measurement.
+function excludedFoldersText(summary) {
+  const count = summary.excluded_folder_count || 0;
+  if (!count) return "";
+  const unmeasured = summary.excluded_unmeasured_count || 0;
+  const folders = count === 1 ? "1 excluded folder was" : `${count} excluded folders were`;
+  let text = `${folders} not looked inside.`;
+  if (summary.excluded_measured_at) {
+    const day = new Date(summary.excluded_measured_at * 1000).toLocaleDateString();
+    text += ` The totals use sizes last measured on ${day} or later.`;
+  }
+  if (unmeasured) {
+    const which = count === 1 ? "It has" : unmeasured === 1 ? "1 of them has" : `${unmeasured} of them have`;
+    text += ` ${which} never been measured, so the totals count nothing for ${unmeasured === 1 ? "it" : "them"}.`;
+  }
+  return text;
 }
 
 function formatFromBytes(bytes) {

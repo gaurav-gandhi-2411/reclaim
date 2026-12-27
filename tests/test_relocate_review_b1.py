@@ -383,10 +383,9 @@ def test_exclusion_trailing_dot_and_case(env: Env, monkeypatch: pytest.MonkeyPat
 
 
 def test_a_folder_holding_a_junction_to_an_excluded_project(env: Env) -> None:
-    """B1 finding 9, accepted: the shared exclusion walk ()
-    descends junctions on purpose (content reached through a junction counts, the pnpm case;
-    #190 bounds cycles), so it reads names under the link. The verdict is what matters here:
-    the folder must stay, and nothing under it is sized, probed or copied."""
+    """The folder must stay, and nothing under the link is listed, sized, probed or copied: the
+    exclusion walk matches where a junction leads before following it (ADR-0058). B1 finding 9
+    had accepted that it read the names there."""
     excl = env.c / "zzexclproj"
     _make_tree(excl)
     holder = env.c / "holder"
@@ -394,7 +393,7 @@ def test_a_folder_holding_a_junction_to_an_excluded_project(env: Env) -> None:
     relocate._create_junction(str(holder / "link"), str(excl))
     found = classify(holder, env.policy)
     assert found.verdict is Verdict.MUST_STAY
-    assert any("links" in r for r in found.reasons), found.reasons
+    assert "it is, or contains, an excluded project" in found.reasons, found.reasons
 
 
 # ------------------------------------------------------------------ claim 5: delete_old_copy

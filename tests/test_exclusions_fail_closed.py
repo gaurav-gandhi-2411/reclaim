@@ -537,6 +537,48 @@ def test_the_job_runner_refuses_excluded_paths_and_an_empty_list(
     assert any("list is empty" in e for e in errors)
 
 
+# One table for the three guards: they are separate programs, so equal lists are not enough.
+_GUARD_TABLE = {
+    r"C:\zz\fr-en-wt-1": True, r"C:\zz\FR_EN_x\y": True, r"C:\zz\fr en x": True,
+    r"C:\zz\fr-en": True, r"C:\zz\my-fr_en\x": True, r"C:\zz\Intent Router v2": True,
+    r"C:\zz\intent_router.pdf": True, r"C:\zz\backup-shipdoc-extract-9": True,
+    r"C:\zz\INTENT~1": True, r"C:\zz\SHIPDO~1\x": True, r"C:\zz\IN3F2A~1": True,
+    r"C:\zz\FR_EN~1": True, r"C:\zz\french-notes": False, r"C:\zz\RUNNER~1\x": False,
+    r"C:\zz\intent": False, r"C:\Program Files\Tool x": False, r"C:\zz\fr-english": False,
+}  # fmt: skip
+
+
+def test_the_three_guards_give_the_same_answers(
+    hard_exclusion: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(REPO / "packaging"))
+    import detached_job
+
+    def refused(path: str) -> bool:
+        try:
+            hard_exclusion.require_ready(path)  # type: ignore[attr-defined]
+        except hard_exclusion.ExcludedPathError:  # type: ignore[attr-defined]
+            return True
+        return False
+
+    assert {p: refused(p) for p in _GUARD_TABLE} == _GUARD_TABLE
+    assert {p: bool(detached_job.excluded_problems([p])) for p in _GUARD_TABLE} == _GUARD_TABLE
+    if sys.platform != "win32":
+        return
+    quoted = ",".join(f"'{p}'" for p in _GUARD_TABLE)
+    script = (
+        f". '{SCRIPTS / 'exclusion_guard.ps1'}'; foreach ($p in @({quoted})) "
+        "{ try { Assert-NotExcluded $p; 'False' } catch { 'True' } }"
+    )
+    out = subprocess.run(  # noqa: S603 -- fixed command
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],  # noqa: S607
+        capture_output=True, text=True, check=True, cwd=REPO,
+    )  # fmt: skip
+    assert dict(zip(_GUARD_TABLE, out.stdout.split(), strict=True)) == {
+        p: str(r) for p, r in _GUARD_TABLE.items()
+    }
+
+
 def test_every_powershell_tool_that_lists_files_calls_the_guard_first() -> None:
     checked = 0
     for rel in _tracked("*.ps1"):

@@ -989,25 +989,17 @@ def test_generate_duplicate_candidates_excludes_cross_environment_but_keeps_pkgs
     package-cache copy of the SAME file is still a legitimate, safely-reclaimable duplicate (no
     different from any other package cache); a copy inside a DIFFERENT live environment
     (`envs/aetherart`) must never be proposed, since that environment intentionally carries its
-    own copy for isolation."""
+    own copy for isolation. (`Library/bin` on purpose: a scan stores `site-packages` as one row,
+    and since ADR-0058 nothing inside one is offered on its own.)"""
     anaconda = _make_conda_env(tmp_path / "anaconda3")
-    base_path = anaconda / "Lib" / "site-packages" / "torch" / "lib" / "cudnn_adv64_9.dll"
+    base_path = anaconda / "Library" / "bin" / "cudnn_adv64_9.dll"
     base_path.parent.mkdir(parents=True)
     base_path.write_bytes(b"cuda-binary-" * 10_000)
-    pkgs_path = (
-        anaconda
-        / "pkgs"
-        / "pytorch-2.5.1"
-        / "Lib"
-        / "site-packages"
-        / "torch"
-        / "lib"
-        / "cudnn_adv64_9.dll"
-    )
+    pkgs_path = anaconda / "pkgs" / "pytorch-2.5.1" / "Library" / "bin" / "cudnn_adv64_9.dll"
     pkgs_path.parent.mkdir(parents=True)
     pkgs_path.write_bytes(base_path.read_bytes())
     named_env = _make_conda_env(anaconda / "envs" / "aetherart")
-    env_path = named_env / "Lib" / "site-packages" / "torch" / "lib" / "cudnn_adv64_9.dll"
+    env_path = named_env / "Library" / "bin" / "cudnn_adv64_9.dll"
     env_path.parent.mkdir(parents=True)
     env_path.write_bytes(base_path.read_bytes())
     size = base_path.stat().st_size

@@ -133,13 +133,20 @@ from reclaim.models import (
     Mode,
     Tier,
     Verdict,
+    is_below_opaque_dir,
 )
 from reclaim.preflight import check_identity_unchanged_since_scan, check_within_allowed_scope
 from reclaim.reconciliation import NotAVolumeRootError, compute_disk_reconciliation, is_volume_root
 from reclaim.recovery import compute_reconciliation
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
-from reclaim.scanner import GitRepoCache, build_record_for_path, count_entries_fast, scan_tree
+from reclaim.scanner import (
+    GitRepoCache,
+    absolute_root,
+    build_record_for_path,
+    count_entries_fast,
+    scan_tree,
+)
 from reclaim.thread_priority import BackgroundScope, set_background_mode
 
 logger = structlog.get_logger(__name__)
@@ -956,7 +963,7 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
     whatever partial aggregate stats accumulated so far are kept, same "never discard partial
     progress" posture the failure branch already has).
     """
-    roots = list(roots)
+    roots = [absolute_root(root) for root in roots]
     drives_total = len(roots)
 
     dirs_visited_total = 0
@@ -1276,6 +1283,7 @@ def build_summary(state: AppState, *, require_warm: bool = True) -> SummaryRespo
         # whose very root was itself unreadable can produce an inaccessible-path row with zero
         # real `files` rows to show for it).
         inaccessible = index.inaccessible_summary()
+        excluded_count, excluded_unmeasured, excluded_measured_at = index.excluded_summary()
         reconciliation_volume, reconciliation_delta_bytes, reconciliation_delta_pct = (
             _reconciliation_fields(index, state)
         )
@@ -1298,6 +1306,9 @@ def build_summary(state: AppState, *, require_warm: bool = True) -> SummaryRespo
                 reconciliation_volume=reconciliation_volume,
                 reconciliation_delta_bytes=reconciliation_delta_bytes,
                 reconciliation_delta_pct=reconciliation_delta_pct,
+                excluded_folder_count=excluded_count,
+                excluded_unmeasured_count=excluded_unmeasured,
+                excluded_measured_at=excluded_measured_at,
             )
         if require_warm:
             require_warm_candidates(state)
@@ -1323,6 +1334,9 @@ def build_summary(state: AppState, *, require_warm: bool = True) -> SummaryRespo
         reconciliation_volume=reconciliation_volume,
         reconciliation_delta_bytes=reconciliation_delta_bytes,
         reconciliation_delta_pct=reconciliation_delta_pct,
+        excluded_folder_count=excluded_count,
+        excluded_unmeasured_count=excluded_unmeasured,
+        excluded_measured_at=excluded_measured_at,
     )
 
 
@@ -2318,7 +2332,9 @@ def run_ai_analysis(state: AppState, scan_generation: int, started_at: float) ->
 
     try:
         with ScanIndex(state.db_path) as index:
-            records = index.full_inventory(under=root)
+            records = [
+                r for r in index.full_inventory(under=root) if not is_below_opaque_dir(r.path)
+            ]
         analysis = ai_orchestration.run_ai_analysis(records=records, safety=state.safety)
     except BaseException as exc:  # broad on purpose: a background-task exception must surface via
         # the status endpoint, never crash silently into Starlette's background-task machinery.

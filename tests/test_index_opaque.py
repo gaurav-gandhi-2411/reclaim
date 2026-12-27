@@ -296,7 +296,7 @@ def _column_names(db: Path) -> list[str]:
 def test_opaque_columns_have_the_same_order_in_a_fresh_and_a_migrated_index(
     tmp_path: Path,
 ) -> None:
-    """Schema pin: new databases and in-place migrations end with the same six columns in the
+    """Schema pin: new databases and in-place migrations end with the same seven columns in the
     same order, matching `_COLUMNS`' tail."""
     fresh = tmp_path / "fresh.sqlite3"
     ScanIndex(fresh).close()
@@ -306,9 +306,10 @@ def test_opaque_columns_have_the_same_order_in_a_fresh_and_a_migrated_index(
     conn.commit()
     conn.close()
     ScanIndex(legacy).close()
-    assert _column_names(fresh)[-6:] == _OPAQUE_TAIL
-    assert _column_names(legacy)[-6:] == _OPAQUE_TAIL
-    assert _column_names(fresh)[-6:] == list(index_module._COLUMNS[-6:])
+    tail = [*_OPAQUE_TAIL, "excluded_measured_at"]
+    assert _column_names(fresh)[-7:] == tail
+    assert _column_names(legacy)[-7:] == tail
+    assert _column_names(fresh)[-7:] == list(index_module._COLUMNS[-7:])
 
 
 def test_newest_dir_mtime_round_trips_and_feeds_subtree_newest_mtime(tmp_path: Path) -> None:

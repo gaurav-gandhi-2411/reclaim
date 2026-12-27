@@ -21,6 +21,7 @@ from reclaim.models import (
     RawCandidate,
     Tier,
     Verdict,
+    is_below_opaque_dir,
 )
 from reclaim.safety import SafetyValidator
 from reclaim.scanner import aggregate_tree
@@ -369,6 +370,8 @@ def _restat_newest_mtime(
             newest = max(newest, fresh.mtime)
     if child.is_dir:
         for opaque_root in index.opaque_roots_under(child.path):
+            if opaque_root.excluded_measured_at is not None:
+                return max(newest, now)  # an excluded folder is never re-measured (ADR-0058)
             live = aggregate_tree(
                 opaque_root.path, use_listing=False, max_entries=_OPAQUE_RECHECK_MAX_ENTRIES
             )
@@ -1025,7 +1028,10 @@ def generate_candidates(
     is a single indexed point lookup, not a re-scan.
     """
     now_ts = now if now is not None else time.time()
-    raw = _run_all_detectors(index, config, now_ts)
+    # Before the nested-candidate pass, so a dropped row cannot hide another one.
+    raw = [
+        rc for rc in _run_all_detectors(index, config, now_ts) if not is_below_opaque_dir(rc.path)
+    ]
     raw = _dedupe_by_path(raw)
     raw = _drop_nested_candidates(raw)
 
@@ -1037,6 +1043,10 @@ def generate_candidates(
             # construction, so this should be unreachable — logged and skipped rather than
             # crashing the whole run on a future detector bug.
             logger.warning("candidates.raw_path_not_in_inventory", path=str(rc.path))
+            continue
+        if record.excluded_measured_at is not None:
+            # Taken off the exclusion list but not scanned since (ADR-0058): the row has an old
+            # size and no identity, so "changed since the scan" could not be noticed at apply time.
             continue
 
         result = safety.evaluate(record)

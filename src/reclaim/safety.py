@@ -4,6 +4,7 @@ import fnmatch
 import functools
 import os
 import re
+import socket
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -173,8 +174,85 @@ def first_matching_pattern(
     and the regenerable tier (ADR-0039)."""
     base = Path(path)
     # Joined as text: `Path("x/")` drops the slash again, so `*/proj/*` never matched `proj`.
-    other = _strip_candidate(base) + "/" if is_dir else None
-    return _first_hit_any_form(tuple(patterns), _strip_candidate(base), other)
+    text = _strip_candidate(base)
+    hit = _first_hit_any_form(tuple(patterns), text, text + "/" if is_dir else None)
+    if hit is None and isinstance(patterns, RootedPatterns):
+        real = patterns.real_spelling(text)
+        if real is not None:
+            hit = _first_hit_any_form(tuple(patterns), real, real + "/" if is_dir else None)
+    return hit
+
+
+class RootedPatterns(tuple[str, ...]):
+    """Exclusion patterns for one walk, whose root may be written another way than the patterns
+    name it: through a junction, a `subst` drive or a short path. Passed around like any other
+    patterns; the functions of this module then also ask about the path's real spelling. (A copy
+    made with `tuple()` loses that.) The root must be absolute."""
+
+    typed: str
+    real: str
+
+    @classmethod
+    def for_root(cls, patterns: Sequence[str], root: Path) -> Sequence[str]:
+        """`patterns` unchanged when `root` is already its own real path."""
+        typed = _plain_posix(root.as_posix()).rstrip("/")
+        real = _real_path_text(str(root)).replace("\\", "/").rstrip("/")
+        if typed.lower() == real.lower():
+            return patterns
+        rooted = cls(patterns)
+        rooted.typed = typed
+        rooted.real = real
+        return rooted
+
+    def real_spelling(self, posix_path: str) -> str | None:
+        if posix_path == self.typed or posix_path.startswith(self.typed + "/"):
+            return self.real + posix_path[len(self.typed) :]
+        return None
+
+
+def _plain_posix(posix_path: str) -> str:
+    if not posix_path.startswith("//?/"):
+        return posix_path
+    return "//" + posix_path[8:] if posix_path[4:8].upper() == "UNC/" else posix_path[4:]
+
+
+_LOCAL_HOSTS = frozenset({"localhost", "::1", "0.0.0.0"})  # noqa: S104 -- compared, not bound
+
+
+def is_share_of_this_pc(posix_path: str) -> bool:
+    """`//localhost/C$/x` and the like: a folder of this PC under a network name. An IPv6 address
+    written as a name counts as this PC whatever it is: too rare to be worth telling apart. A
+    name the hosts file gives this PC is not recognised."""
+    plain = _plain_posix(posix_path)
+    if not plain.startswith("//"):
+        return False
+    host = plain[2:].partition("/")[0].partition("@")[0].lower()
+    names = {os.environ.get("COMPUTERNAME", "").lower(), socket.gethostname().lower()}
+    if host.endswith(".ipv6-literal.net"):
+        return True
+    if host in _LOCAL_HOSTS or host.startswith("127.") or host.partition(".")[0] in names - {""}:
+        return True
+    try:
+        return host in socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        return False
+
+
+def only_name_patterns(patterns: Sequence[str]) -> bool:
+    """True when every pattern is a plain `*name*`, which holds however a path is written."""
+    return all(_one_component_only(p) for p in patterns)
+
+
+def directory_is_excluded(posix_path: str, patterns: Sequence[str]) -> bool:
+    """`first_matching_pattern(path, patterns, is_dir=True) is not None` for an absolute POSIX
+    path that is already text: no `Path` is built, because a scan asks this for every directory."""
+    plain = _plain_posix(posix_path)
+    if _first_hit_any_form(patterns, plain, plain + "/") is not None:
+        return True
+    if isinstance(patterns, RootedPatterns):
+        real = patterns.real_spelling(plain)
+        return real is not None and _first_hit_any_form(patterns, real, real + "/") is not None
+    return False
 
 
 def project_slug(path: Path | str) -> str:
@@ -330,13 +408,16 @@ def subtree_exclusion_match(
     (e.g. a package named like an excluded project inside `node_modules`), so skipping a subtree
     cannot be proven safe for the `*name*` patterns this is used with.
 
-    `match_junction_targets` (default off, so every delete-path caller is unchanged): also match
-    the REAL path of each junction met on the walk. A tool that reads through junctions (git lists
-    a junction's content as the repository's own) reads the target project even when no name
-    under the junction path matches. Used by the scanner's "no git inside an excluded project"
-    check. Below a junction the content is matched under BOTH the junction's own path text and
-    the target's real text (a user pattern may name either), so this mode matches a superset of
-    the default mode.
+    A junction whose TARGET matches is a match in every mode, and is not descended (ADR-0058:
+    nothing lists an excluded folder; deleting the junction would have been harmless, but the walk
+    that checks it was not).
+
+    `match_junction_targets` (default off): below a junction, also match the content under the
+    target's real text, not only under the junction's own path text (a user pattern may name
+    either). A tool that reads through junctions (git lists a junction's content as the
+    repository's own) reads the target project even when no name under the junction path matches.
+    Used by the scanner's "no git inside an excluded project" check. This mode matches a superset
+    of the default mode.
 
     `tick` is called once per directory; it may raise to abandon the walk (the caller's time
     limit). An abandoned walk has no answer, so nothing may be deleted on the strength of it."""
@@ -347,6 +428,14 @@ def subtree_exclusion_match(
         return hit
     ordered = tuple(patterns)
     root_text = str(root)
+    root_texts: tuple[str, ...] = (root_text,)
+    if isinstance(patterns, RootedPatterns):
+        real_root = patterns.real_spelling(_strip_candidate(Path(root_text)))
+        if real_root is not None:
+            # every entry is matched under both; `D:` alone would read as "the current
+            # folder of D:"
+            real_root = real_root + "/" if real_root.endswith(":") else real_root
+            root_texts = (root_text, real_root)
     root_io = _io_path(root_text)
     try:
         # From the exact (\\?\) form: Win32 parsing of the plain form strips a trailing
@@ -363,7 +452,7 @@ def subtree_exclusion_match(
     # directory below it does, because that lap's text names real content inside the candidate
     # (#190 verifier pass 7).
     stack: list[tuple[tuple[str, ...], str, str, frozenset[str]]] = [
-        ((root_text,), root_io, root_real, frozenset())
+        (root_texts, root_io, root_real, frozenset())
     ]
     budget = _JUNCTION_WALK_BUDGET
     # The rest of the tree is still walked after an unreadable directory, so a real match
@@ -402,6 +491,11 @@ def subtree_exclusion_match(
                     child_io = os.path.join(current_io, entry.name)  # noqa: PTH118
                     child_entered = entered
                     if entry.is_junction():
+                        # Where it leads is matched as text first: a junction into an excluded
+                        # folder is a match, and nothing behind it is looked at (ADR-0058).
+                        hit = _junction_text_hit(entry.path, ordered)
+                        if hit is not None:
+                            return hit
                         try:
                             os.stat(entry.path)  # noqa: PTH116 -- the extended-length str scandir gave
                         except (FileNotFoundError, NotADirectoryError):
@@ -410,20 +504,19 @@ def subtree_exclusion_match(
                             pass  # unknown: try to walk it, so listing it fails closed below
                         try:
                             child_real = _real_path(entry.path)
-                            target_text = (
-                                _real_path_text(entry.path) if match_junction_targets else ""
-                            )
+                            target_text = _real_path_text(entry.path)
                         except OSError:
                             unreadable = unreadable or f"{UNREADABLE_PREFIX}{child_texts[0]}>"
                             continue
-                        if target_text:
-                            # The target as it really is, also as `target/` (a path-shaped
-                            # `*/proj/*` needs the separator), and from here on its content under
-                            # that real text AND the junction's own (a pattern may name either).
-                            plain = _strip_candidate(Path(target_text))
-                            hit = _first_hit_any_form(ordered, plain, plain + "/")
-                            if hit is not None:
-                                return hit
+                        # The target as it really is, also as `target/` (a path-shaped
+                        # `*/proj/*` needs the separator).
+                        plain = _strip_candidate(Path(target_text))
+                        hit = _first_hit_any_form(ordered, plain, plain + "/")
+                        if hit is not None:
+                            return hit
+                        if match_junction_targets:
+                            # From here on its content is matched under that real text AND the
+                            # junction's own (a pattern may name either).
                             if target_text not in child_texts:
                                 child_texts.append(target_text)
                             if len(child_texts) > _MAX_PATH_ALIASES:
@@ -454,6 +547,16 @@ def subtree_exclusion_match(
         except OSError:
             unreadable = unreadable or f"{UNREADABLE_PREFIX}{current}>"
     return unreadable
+
+
+def _junction_text_hit(path: str, patterns: Sequence[str]) -> str | None:
+    """The first pattern the junction's stored target matches; the target is not touched."""
+    try:
+        target = os.readlink(path)  # noqa: PTH115 -- the extended-length str scandir gave
+    except OSError:
+        return None  # the checks that follow fail closed
+    plain = _plain_posix(target.replace("\\", "/")).rstrip("/")
+    return _first_hit_any_form(patterns, plain, plain + "/")
 
 
 def _one_component_only(pattern: str) -> bool:
