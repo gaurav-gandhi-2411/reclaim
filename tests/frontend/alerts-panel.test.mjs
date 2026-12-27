@@ -66,6 +66,22 @@ test("a click marks, a second click takes the mark back", async () => {
   ]);
 });
 
+test("a second click while saving sends nothing", async () => {
+  let sent = 0;
+  globalThis.fetch = async (url) => {
+    if (!String(url).endsWith("/mark")) return reply(list(null));
+    sent += 1;
+    return reply(list(true));
+  };
+  await loadAlertsPanel();
+  button("Useful").click();
+  button("Useful").click();
+  button("Not useful").click();
+  await settle();
+  assert.equal(sent, 1);
+  assert.equal(pressed("Useful"), "true");
+});
+
 test("a mark that was not saved is said and not shown as chosen", async () => {
   globalThis.fetch = async (url) =>
     String(url).endsWith("/mark") ? reply({ detail: "disk full" }, 500) : reply(list(null));
@@ -73,5 +89,7 @@ test("a mark that was not saved is said and not shown as chosen", async () => {
   button("Useful").click();
   await settle();
   assert.match(el("alerts-status").textContent, /not saved/);
+  assert.equal(button("Useful").disabled, false);
+  assert.equal(document.activeElement, button("Useful"));
   assert.equal(pressed("Useful"), "false");
 });

@@ -23,10 +23,12 @@ telemetry. The numbers have to come from testers who choose to send them.
 5. **Alerts shown are recorded, and can be marked.** `data/alerts.jsonl` gets a line when Windows accepts
    an alert (low space or fast growth): kind and time, not the text, because the text names a folder. The
    Overview lists the last 30 days with "Useful" and "Not useful"; a second click takes the answer back.
-   The report holds kind, minute and answer.
+   The report holds kind, minute and answer. A mark is read back before the page says it was saved.
 
 ## Consequences
 
+- The rule names show which browsers and developer tools the tester uses. The page and PRIVACY.md
+  say so.
 - The drive history shows when the PC was on, to the minute. The forecaster needs it (ADR-0056), and the
   page says that the report shows how full the drives were over time.
 - "Shown" means Windows accepted it. Focus Assist can still hold an alert back, so an unmarked alert may
@@ -35,6 +37,9 @@ telemetry. The numbers have to come from testers who choose to send them.
 - Features used and forecast against actual are still missing.
 - Errors are counted in the current log file only, which is replaced at 5 MB. They are recent errors, not
   a total.
+- Numbers are not checked for sense. Someone who edits the local files first can put odd numbers in
+  their own report.
+- Two processes that write the alert record in the same instant can lose a line. It gets a few a day.
 - The report has no id. Two reports from one tester are matched by hand.
 
 ## Alternatives

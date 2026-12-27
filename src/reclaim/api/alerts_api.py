@@ -12,7 +12,6 @@ from reclaim.api.schemas import AlertOut, AlertsResponse
 from reclaim.api.state import AppState
 
 DAYS = 30
-MAX_SHOWN = 10
 
 
 def directory(state: AppState) -> Path:
@@ -32,6 +31,6 @@ def list_alerts(state: AppState, now: float | None = None) -> AlertsResponse:
                 shown_at=datetime.fromtimestamp(a.id / 1000, UTC).isoformat(),
                 useful=a.useful,
             )
-            for a in recent[:MAX_SHOWN]
+            for a in recent
         ],
     )

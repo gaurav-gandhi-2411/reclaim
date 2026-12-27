@@ -70,7 +70,7 @@ def _cleans(audit_log: Path, now: float, rules: Collection[str]) -> list[dict[st
     ]
 
 
-def _drives(store_path: Path) -> list[dict[str, object]]:
+def _drives(store_path: Path, now: float) -> list[dict[str, object]]:
     """Used and total bytes of each drive over time, drives numbered instead of named."""
     if not store_path.is_file():
         return []
@@ -89,7 +89,9 @@ def _drives(store_path: Path) -> list[dict[str, object]]:
         {
             "drive": n,
             "total_bytes": totals[path][-1][1] if totals.get(path) else None,
-            "snapshots": [[int(t) // 60 * 60, b] for t, b in points[-MAX_SNAPSHOTS:]],
+            "snapshots": [
+                [int(t) // 60 * 60, b] for t, b in points[-MAX_SNAPSHOTS:] if _when(t, now)
+            ],
         }
         for n, (path, points) in enumerate(used, 1)
     ]
@@ -118,7 +120,7 @@ def build(
     now: float,
 ) -> dict[str, object]:
     cleans = _cleans(audit_log, now, rules)
-    drives = _drives(growth_store)
+    drives = _drives(growth_store, now)
     return {
         "schema_version": SCHEMA_VERSION,
         "created": datetime.fromtimestamp(now, UTC).date().isoformat(),

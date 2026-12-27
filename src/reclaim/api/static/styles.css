@@ -1133,7 +1133,8 @@ a:active {
   margin: 0 0 var(--rc-space-2);
 }
 
-.rc-snippet-tall {
+.rc-snippet-tall,
+.rc-rows-tall {
   max-height: 24rem;
   overflow-y: auto;
 }

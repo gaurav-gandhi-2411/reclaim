@@ -4,6 +4,7 @@ from __future__ import annotations
 # per event in `data/alerts.jsonl`: an alert Windows accepted, or a mark on one. A line holds a
 # kind, a time and a flag; never the alert's text, which names folders.
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,8 +31,13 @@ class Alert:
 def _append(path: Path, row: dict[str, object]) -> None:
     assert_not_real_profile_under_pytest(path, operation="write the alert record")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row) + "\n")
+    with path.open("ab+") as fh:
+        # A line cut off by a power loss must not swallow this one as well.
+        if fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                fh.write(b"\n")
+        fh.write(json.dumps(row).encode("ascii") + b"\n")
 
 
 def record_shown(directory: Path, kind: str, *, now: float | None = None) -> None:
@@ -58,8 +64,11 @@ def load(directory: Path, *, now: float | None = None) -> list[Alert]:
 
 
 def mark(directory: Path, alert_id: int, useful: bool | None) -> bool:
-    """False when there is no such alert. The last mark counts; None takes a mark back."""
+    """False when there is no such alert. The last mark counts; None takes a mark back.
+    Raises OSError when the mark is not in the file afterwards."""
     if all(a.id != alert_id for a in load(directory)):
         return False
     _append(directory / FILE_NAME, {"marked": alert_id, "useful": useful})
+    if all((a.id, a.useful) != (alert_id, useful) for a in load(directory)):
+        raise OSError("the mark is not in the file")
     return True

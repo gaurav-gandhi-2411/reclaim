@@ -842,15 +842,20 @@ function renderAlerts(alerts) {
 
 async function markAlert(id, useful, buttonKey) {
   const status = document.getElementById("alerts-status");
+  const buttons = document.querySelectorAll("#alerts-rows button");
+  // One answer at a time: two replies out of order would show the wrong one.
+  for (const button of buttons) button.disabled = true;
   try {
     const body = JSON.stringify({ id, useful });
     const saved = await api("/api/alerts/mark", { method: "POST", body });
     renderAlerts(saved.alerts);
     status.textContent = useful === null ? "Answer removed." : "Answer saved.";
-    document.querySelector(`[data-alert="${buttonKey}"]`)?.focus(); // the rows were drawn again
   } catch (err) {
     status.textContent = `Your answer was not saved: ${err.message}`;
+    for (const button of buttons) button.disabled = false;
   }
+  // The rows were drawn again, or the button was disabled: either way it lost the focus.
+  document.querySelector(`[data-alert="${buttonKey}"]`)?.focus();
 }
 
 async function loadAlertsPanel() {
@@ -2100,7 +2105,7 @@ function initBetaReport() {
     link.download = fileName;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    status.textContent = `Saved as ${fileName} in your downloads folder. It has not been sent.`;
+    status.textContent = `Your browser is saving ${fileName}. It has not been sent.`;
   });
 }
 

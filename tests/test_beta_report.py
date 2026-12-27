@@ -144,7 +144,9 @@ def test_drives_are_numbered_and_folders_are_left_out(
         def __exit__(self, *_a: object) -> None: ...
         def load_series(self) -> dict[str, KeySeries]:
             def ks(path: str, kind: str, b: int) -> KeySeries:
-                return KeySeries(Root(path=path, kind=kind, label=path), [(NOW + 0.7, b)])
+                return KeySeries(
+                    Root(path=path, kind=kind, label=path), [(-5.0, b), (NOW + 0.7, b), (1e300, b)]
+                )
 
             return {
                 "C:\\": ks("C:\\", "volume", 5),
@@ -153,17 +155,34 @@ def test_drives_are_numbered_and_folders_are_left_out(
             }
 
     monkeypatch.setattr(growth, "GrowthStore", Fake)
-    drives = beta_report._drives(store)
+    drives = beta_report._drives(store, NOW + 60)
     minute = int(NOW) // 60 * 60
     assert drives == [{"drive": 1, "total_bytes": 9, "snapshots": [[minute, 5]]}]
     assert f"[{minute}, 5]" in beta_report.as_text({"drives": drives})
+
+
+def test_the_newest_weeks_are_kept_and_an_odd_version_is_not(tmp_path: Path) -> None:
+    rows = [_row(ts=NOW - 7 * DAY * n, bytes_removed=n + 1) for n in range(30)]
+    weeks = _build(tmp_path, rows)["weeks"]
+    assert [w["bytes_removed"] for w in weeks] == list(range(26, 0, -1))
+    report = beta_report.build(
+        audit_log=tmp_path / "none",
+        growth_store=tmp_path / "none",
+        alerts_dir=tmp_path,
+        log_path=tmp_path / "none",
+        rules=regenerable.ITEM_KEYS,
+        version=f"1.4.0 C:/{SECRET}",
+        autoclean_enabled=True,
+        now=NOW,
+    )
+    assert report["app_version"] == "unknown"
 
 
 def test_no_data_and_a_damaged_store_still_give_a_report(tmp_path: Path) -> None:
     assert _build(tmp_path, [])["weeks"] == []
     bad = tmp_path / "bad.sqlite3"
     bad.write_bytes(b"not a database at all" * 100)
-    assert beta_report._drives(bad) == []
+    assert beta_report._drives(bad, NOW) == []
 
 
 def test_the_list_of_event_names_is_the_one_in_the_code() -> None:

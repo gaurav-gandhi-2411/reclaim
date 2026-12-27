@@ -13,7 +13,7 @@ from test_beta_report import _build
 from test_growth_toast import NOW, cfg, write_store
 
 from reclaim import alert_log, cli, growth_alerts, notifications
-from reclaim.api import alerts_api
+from reclaim.api import alerts_api, security
 
 
 def test_a_mark_can_be_given_changed_and_taken_back(tmp_path: Path) -> None:
@@ -90,7 +90,59 @@ def test_a_record_that_cannot_be_written_does_not_stop_the_check(tmp_path: Path)
     alert_log.record_shown(tmp_path / "file" / "below", "growth")
 
 
-def test_the_page_lists_and_marks_and_the_report_carries_the_mark(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tail", [b'{"shown": 17', b"\0" * 64])
+def test_a_cut_off_last_line_does_not_swallow_the_next(tmp_path: Path, tail: bytes) -> None:
+    alert_log.record_shown(tmp_path, "growth", now=NOW - 1)
+    path = tmp_path / alert_log.FILE_NAME
+    path.write_bytes(path.read_bytes() + tail)
+    alert_log.record_shown(tmp_path, "low_space", now=NOW)
+    assert [a.kind for a in alert_log.load(tmp_path, now=NOW)] == ["low_space", "growth"]
+
+
+def test_a_mark_that_did_not_reach_the_file_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alert_log.record_shown(tmp_path, "growth", now=NOW)
+    monkeypatch.setattr(time, "time", lambda: NOW + 1)
+    assert alert_log.mark(tmp_path, int(NOW * 1000), True) is True
+    monkeypatch.setattr(alert_log, "_append", lambda *_a: None)
+    with pytest.raises(OSError, match="not in the file"):
+        alert_log.mark(tmp_path, int(NOW * 1000), False)
+
+
+def test_the_page_reads_the_folder_the_scheduled_check_writes_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    written = notifications.DEFAULT_STATE_PATH.parent.resolve()
+    assert alerts_api.directory(client.app.state.reclaim).resolve() == written
+
+
+def test_marking_needs_the_token_and_a_failed_write_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    folder = alerts_api.directory(client.app.state.reclaim)
+    alert_log.record_shown(folder, "growth")
+    [alert] = alert_log.load(folder)
+    body = {"id": alert.id, "useful": True}
+    wrong = {security.CSRF_HEADER_NAME: "wrong"}
+    assert client.post("/api/alerts/mark", json=body, headers=wrong).status_code == 403
+
+    def refuse(*_a: object) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(alert_log, "_append", refuse)
+    assert client.post("/api/alerts/mark", json=body).status_code == 500
+    assert alert_log.load(folder) == [alert]
+
+
+def test_the_page_lists_and_marks_and_the_report_carries_the_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the default data folder is below the current one
     now = time.time()
     client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
     folder = alerts_api.directory(client.app.state.reclaim)
