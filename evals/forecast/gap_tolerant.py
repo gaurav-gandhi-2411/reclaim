@@ -33,10 +33,15 @@ def observed_days(t: tuple[float, ...], max_gap_s: float = MAX_OBSERVED_GAP_S) -
 
 
 def window_start(t: tuple[float, ...]) -> int:
-    """Index of the oldest snapshot used: back until WINDOW_OBSERVED_DAYS are observed, over at most
-    MAX_WINDOW_DAYS of calendar time."""
+    """Index of the oldest snapshot used: back until WINDOW_OBSERVED_DAYS are observed AND there are
+    MIN_SNAPSHOTS, over at most MAX_WINDOW_DAYS of calendar time. Stopping at the days alone left
+    a PC with one snapshot a day at 15 snapshots, so it never got a forecast."""
     i, seen, oldest = len(t) - 1, 0.0, t[-1] - MAX_WINDOW_DAYS * DAY_S
-    while i > 0 and seen < WINDOW_OBSERVED_DAYS * DAY_S and t[i - 1] >= oldest:
+    while (
+        i > 0
+        and t[i - 1] >= oldest
+        and (seen < WINDOW_OBSERVED_DAYS * DAY_S or len(t) - i < MIN_SNAPSHOTS)
+    ):
         gap = t[i] - t[i - 1]
         seen += gap if gap <= MAX_OBSERVED_GAP_S else 0.0
         i -= 1
@@ -92,11 +97,18 @@ class GapTolerantTheilSen:
     name = "theil_sen_gaps"
 
     def __init__(
-        self, lo_ratio: float = 1.0, hi_ratio: float = 1.0, threshold_frac: float = THRESHOLD_FRAC
+        self,
+        lo_ratio: float = 1.0,
+        hi_ratio: float = 1.0,
+        threshold_frac: float = THRESHOLD_FRAC,
+        alert_ratio: float = 1.0,
     ) -> None:
         # the interval must contain its own point whatever the calibration said
         self.lo_ratio, self.hi_ratio = min(lo_ratio, 1.0), max(hi_ratio, 1.0)
         self.frac = threshold_frac
+        # A low quantile of truth / point from the calibration seeds: the alert goes by "it could
+        # be this soon", the dashboard by the point. Never later than the point.
+        self.alert_ratio = min(alert_ratio, 1.0)
 
     def forecast(self, history: History) -> Forecast:
         if (why := not_ready(history)) is not None:
@@ -106,9 +118,9 @@ class GapTolerantTheilSen:
             return Unclear("non-positive slope")
         gap = history.total[-1] * self.frac - f.level
         if gap <= 0:
-            return Estimate(0.0, 0.0, 0.0)
+            return Estimate(0.0, 0.0, 0.0, 0.0)
         p = gap / f.slope
-        return Estimate(p, p * self.lo_ratio, p * self.hi_ratio)
+        return Estimate(p, p * self.lo_ratio, p * self.hi_ratio, p * self.alert_ratio)
 
 
 def _extrapolate(history: History, slope: float, frac: float) -> Forecast:
