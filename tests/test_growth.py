@@ -156,6 +156,9 @@ def test_excluded_folder_is_never_listed_or_named(tmp_path: Path) -> None:
     env = _env(tmp_path, volumes=[], project_roots=[Path(root)], exclusions=["*secret-app*"])
 
     class StubIndex:
+        def stop_queries_after(self, seconds: float) -> None:
+            pass
+
         def excluded_measured_at(self, _paths: list[str]) -> float | None:
             return None
 
@@ -223,6 +226,9 @@ def test_stalest_root_is_refreshed_first_and_nested_roots_listed_once(tmp_path: 
 
 def test_opaque_roots_come_from_index_with_scan_time(tmp_path: Path) -> None:
     class StubIndex:
+        def stop_queries_after(self, seconds: float) -> None:
+            pass
+
         def opaque_aggregates(self, *_: object, **__: object) -> list[tuple[str, int, float]]:
             return [(str(tmp_path / "home" / "p" / "node_modules"), 123, 77.0)]
 
@@ -250,6 +256,9 @@ def test_opaque_roots_come_from_index_with_scan_time(tmp_path: Path) -> None:
 
 class _ExcludedIndex:
     """Index stub: the excluded folders hold 4242 bytes, nothing is opaque."""
+
+    def stop_queries_after(self, seconds: float) -> None:
+        pass
 
     def last_completed_scan_at(self) -> float | None:
         return 7.0
@@ -382,6 +391,9 @@ def test_cache_root_below_a_junction_into_an_excluded_tree_is_not_walked(tmp_pat
 
 class _OpaqueIndex:
     """Index stub with fixed opaque roots; a subtree under `secret-app` holds 9 GiB."""
+
+    def stop_queries_after(self, seconds: float) -> None:
+        pass
 
     def last_completed_scan_at(self) -> float | None:
         return 7.0

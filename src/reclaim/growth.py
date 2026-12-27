@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import bisect
+import contextlib
 import dataclasses
 import hashlib
 import math
@@ -60,6 +61,14 @@ def excluded_key(patterns: Sequence[str]) -> str:
 _TOTAL_SUFFIX = "|total"
 TOTAL_SUFFIX = _TOTAL_SUFFIX  # the volume-total key is path + this suffix
 _OPAQUE_KEYS_MAX = 40  # biggest index opaque roots kept per snapshot: bounds the store's row count
+# The dependency-folder query gets this long. Folder walk (120 s) + this stays far below the
+# task's 15-minute limit; on 27 Dec 2026 the query had no limit and took the whole snapshot
+# with it.
+INDEX_BUDGET_S = 240.0
+_SAVE_EVERY_S = 20.0  # looked at after each folder; one huge folder is saved when it is done
+STOPPED_WALK = "folder sizes"
+STOPPED_INDEX = "dependency folders"
+INDEX_UNREADABLE = "scan index unreadable"
 _DRILL_SHARE = 0.6  # a descendant explaining >= 60% of an ancestor's growth is the better name
 
 Entry = tuple[str, int, int]  # (name, attributes, size) of one listed directory entry
@@ -112,6 +121,9 @@ class Snapshot:
     budget_s: float
     complete: bool
     sizes: list[Measurement] = field(default_factory=list)
+    # Why part of it is missing, in words ("" = nothing was cut off). While the snapshot is
+    # being taken it names the step in progress, so a run that is killed has already said where.
+    stopped: str = ""
 
 
 @dataclass(frozen=True)
@@ -401,6 +413,8 @@ def _plan_roots(env: Environment, walker: Walker) -> tuple[list[Root], list[Meas
             raise FileNotFoundError(claude)  # same as an absent scratch dir: nothing to list
         projects, _ = walker.children(claude)
         for project, project_dir in projects:
+            if walker.budget.exhausted:
+                break
             try:
                 sessions, _ = walker.children(project_dir)
             except OSError:
@@ -413,6 +427,8 @@ def _plan_roots(env: Environment, walker: Walker) -> tuple[list[Root], list[Meas
     for parent in parents:
         if not walker.begin(str(parent)):
             continue  # e.g. a project root that is itself an excluded project
+        if walker.budget.exhausted:
+            break
         try:
             dirs, files = walker.children(str(parent))
         except OSError:
@@ -459,10 +475,16 @@ def collect_snapshot(
     now: Callable[[], float] = time.time,
     list_fn: ListFn | None = None,
     disk_usage: Callable[[str], tuple[int, int, int]] = shutil.disk_usage,
+    index_budget_s: float = INDEX_BUDGET_S,
+    save: Callable[[Snapshot], None] | None = None,
 ) -> Snapshot:
     """One bounded snapshot. Roots are sized stalest-first (never-seen first) under a single
     shared budget; a root cut off by the budget is stored `partial`, roots not reached are
-    simply absent (they are first in line next time) and the snapshot is marked incomplete."""
+    simply absent (they are first in line next time) and the snapshot is marked incomplete.
+
+    `save` is called with what has been measured so far, the drives' own figures first: a run
+    that is killed on a busy machine then leaves an incomplete snapshot instead of none. The
+    drive figures are exact in every one of them, and they are all the forecast reads."""
     last_seen = last_seen or {}
     budget = Budget(budget_s, budget_entries, clock)
     snap = Snapshot(taken_at=now(), budget_s=budget_s, complete=True)
@@ -472,6 +494,14 @@ def collect_snapshot(
         snap.sizes.append(
             Measurement(Root(str(volume) + _TOTAL_SUFFIX, "volume_total", str(volume)), total)
         )
+
+    def save_so_far(step: str) -> None:
+        if save is not None:
+            cut_off = [] if snap.complete or step == STOPPED_WALK else [STOPPED_WALK]
+            save(dataclasses.replace(snap, complete=False, stopped=", ".join([*cut_off, step])))
+
+    save_so_far(STOPPED_WALK)
+    saved_at = clock()
     walker = Walker(list_fn or make_default_lister(), budget, env.exclusions)
     walker.slug_parents = tuple(
         os.path.normpath(p).lower() + os.sep
@@ -481,6 +511,7 @@ def collect_snapshot(
         )
     )
     walked, sysfiles = _plan_roots(env, walker)
+    snap.complete = not budget.exhausted  # else some roots may not even have been found
     walker.marked.update(norm(r.path) for r in walked)
     snap.sizes.extend(sysfiles)
     kind_rank = {"cache": 0, "scratch": 0, "toplevel": 1}
@@ -495,20 +526,39 @@ def collect_snapshot(
             continue  # absent/unreadable root (e.g. a cache this machine does not have)
         snap.sizes.append(Measurement(root, size, partial=not complete))
         snap.complete = snap.complete and complete
+        if clock() - saved_at >= _SAVE_EVERY_S:
+            save_so_far(STOPPED_WALK)
+            saved_at = clock()
+    stopped = [] if snap.complete else [STOPPED_WALK]
     index_ok = index is not None
     if index is not None:
+        save_so_far(STOPPED_INDEX)
+        index.stop_queries_after(index_budget_s)
         try:
             # before the aggregate: it also learns which opaque roots are excluded
             snap.sizes.extend(_index_aggregates(index, env, walker))
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
             # a locked, busy or foreign index only costs the opaque keys (the folder sizes do not
             # need it); the excluded aggregate is then a lower bound
             logger.warning("growth.index_unreadable", exc_info=True)
             index_ok = False
+            stopped.append(_what_the_index_cost(exc))
     if env.exclusions:
         key = excluded_key(env.exclusions)
-        snap.sizes.append(_excluded_measurement(walker, index if index_ok else None, key))
+        try:
+            row = _excluded_measurement(walker, index if index_ok else None, key)
+        except sqlite3.Error as exc:
+            logger.warning("growth.index_unreadable", exc_info=True)
+            stopped.append(_what_the_index_cost(exc))
+            row = _excluded_measurement(walker, None, key)
+        snap.sizes.append(row)
+    snap.stopped = ", ".join(stopped)
     return snap
+
+
+def _what_the_index_cost(exc: sqlite3.Error) -> str:
+    interrupted = str(exc) == "interrupted"  # by `stop_queries_after`
+    return STOPPED_INDEX if interrupted else INDEX_UNREADABLE
 
 
 def _excluded_measurement(walker: Walker, index: ScanIndex | None, key: str) -> Measurement:
@@ -521,17 +571,13 @@ def _excluded_measurement(walker: Walker, index: ScanIndex | None, key: str) -> 
     for key in sorted(walker.excluded, key=len):
         if not any(is_within(key, o) for o in outer):
             outer.append(key)
-    try:
-        total = sum(index.subtree_size_bytes(Path(walker.excluded[k])) for k in outer)
-        scanned = index.last_completed_scan_at()  # the sizes are as old as the index, say so
-        # ADR-0058: once a scan stops looking inside, they are as old as the last measurement.
-        measured = index.excluded_measured_at([walker.excluded[k] for k in outer])
-        if measured == 0.0:  # one was never measured: the total is a lower bound, not a fact
-            return Measurement(root, total, partial=True)
-        scanned = measured if measured is not None else scanned
-    except sqlite3.Error:
-        logger.warning("growth.index_unreadable", exc_info=True)
-        return Measurement(root, 0, partial=True)
+    total = sum(index.subtree_size_bytes(Path(walker.excluded[k])) for k in outer)
+    scanned = index.last_completed_scan_at()  # the sizes are as old as the index, say so
+    # ADR-0058: once a scan stops looking inside, they are as old as the last measurement.
+    measured = index.excluded_measured_at([walker.excluded[k] for k in outer])
+    if measured == 0.0:  # one was never measured: the total is a lower bound, not a fact
+        return Measurement(root, total, partial=True)
+    scanned = measured if measured is not None else scanned
     return Measurement(root, total, partial=False, observed_at=scanned)
 
 
@@ -656,12 +702,49 @@ class GrowthStore:
         assert_not_real_profile_under_pytest(path, operation="open the growth store at")
         self._path = path
         if read_only:
-            self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            self._conn = self._open_read_only()
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path)
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(snapshots)")}
+        if "stopped" not in columns:  # added 27 Dec 2026; an older build ignores it
+            try:
+                self._conn.execute(
+                    "ALTER TABLE snapshots ADD COLUMN stopped TEXT NOT NULL DEFAULT ''"
+                )
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc):  # another process was first
+                    raise
+            self._conn.commit()
+
+    def _open_read_only(self) -> sqlite3.Connection:
+        """A run killed in the middle of a save leaves a journal that only a writable connection
+        may undo; until then every read fails. So it is undone here: that restores the file to
+        the last finished save and changes nothing else."""
+        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=0)  # a lock is for the caller to wait for
+        try:
+            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        except sqlite3.OperationalError as exc:
+            if "readonly" not in str(exc):
+                return conn  # the caller's first query says what is wrong
+        except sqlite3.DatabaseError:
+            return conn
+        else:
+            return conn
+        finally:
+            conn.execute("PRAGMA busy_timeout = 5000")
+        conn.close()
+        writable = sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=rw", uri=True)
+        with contextlib.closing(writable), contextlib.suppress(sqlite3.Error):
+            writable.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        return sqlite3.connect(uri, uri=True)
+
+    def wait_for_others(self, seconds: float) -> None:
+        """How long a write waits while another program holds the file."""
+        self._conn.execute(f"PRAGMA busy_timeout = {int(seconds * 1000)}")
 
     def close(self) -> None:
         self._conn.close()
@@ -672,13 +755,17 @@ class GrowthStore:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def write(self, snap: Snapshot) -> int:
-        """Stores a snapshot and drops those older than RETENTION_DAYS (and orphaned keys)."""
+    def write(self, snap: Snapshot, *, replaces: int | None = None) -> int:
+        """Stores a snapshot and drops those older than RETENTION_DAYS (and orphaned keys).
+        `replaces`: the id an earlier, shorter save of the same snapshot got."""
         assert_not_real_profile_under_pytest(self._path, operation="write the growth store at")
         with self._conn:
+            if replaces is not None:
+                self._conn.execute("DELETE FROM snapshots WHERE id = ?", (replaces,))
             cur = self._conn.execute(
-                "INSERT INTO snapshots(taken_at, budget_s, complete) VALUES (?,?,?)",
-                (snap.taken_at, snap.budget_s, int(snap.complete)),
+                "INSERT INTO snapshots(id, taken_at, budget_s, complete, stopped) "
+                "VALUES (?,?,?,?,?)",
+                (replaces, snap.taken_at, snap.budget_s, int(snap.complete), snap.stopped),
             )
             snap_id = int(cur.lastrowid or 0)
             for m in snap.sizes:
@@ -733,6 +820,13 @@ class GrowthStore:
             (excluded_key(patterns),),
         )
         return [float(t) for (t,) in rows if isinstance(t, int | float) and math.isfinite(t)]
+
+    def last_cut_off(self) -> str:
+        """What the newest snapshot is missing, in words ("" = nothing)."""
+        row = self._conn.execute(
+            "SELECT stopped FROM snapshots ORDER BY taken_at DESC, id DESC LIMIT 1"
+        ).fetchone()
+        return "" if row is None else str(row[0])
 
     def last_snapshot_time(self) -> float | None:
         row = self._conn.execute("SELECT MAX(taken_at) FROM snapshots").fetchone()
