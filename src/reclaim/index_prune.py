@@ -14,7 +14,7 @@ import structlog
 
 from reclaim.exclusion_guard import require_exclusions
 from reclaim.index import ScanIndex
-from reclaim.safety import first_matching_pattern
+from reclaim.safety import RealFolders, first_matching_pattern
 from reclaim.scanner import long_path
 
 logger = structlog.get_logger(__name__)
@@ -132,14 +132,7 @@ def prune_dead_rows(
     anchor_ok: dict[str | None, bool] = {}
     listings: OrderedDict[str, set[str] | None] = OrderedDict()
 
-    excluded_dirs: dict[str, bool] = {}
-
-    def is_excluded_dir(parent: str) -> bool:
-        hit = excluded_dirs.get(parent)
-        if hit is None:
-            hit = first_matching_pattern(parent, excluded_patterns, is_dir=True) is not None
-            excluded_dirs[parent] = hit
-        return hit
+    folders = RealFolders(excluded_patterns)  # knows where a folder really is, too
 
     def anchor_reachable(path: str) -> bool:
         anchor = _anchor(path)
@@ -192,8 +185,10 @@ def prune_dead_rows(
                 if not sep or not parent:
                     report.unknown_rows_kept += 1
                     continue
-                if is_excluded_dir(parent) or (
+                if (
                     first_matching_pattern(path, excluded_patterns, is_dir=is_dir) is not None
+                    or folders.excluded(parent)
+                    or (folders.excluded(path) if is_dir else folders.excluded_file(path))
                 ):
                     report.excluded_rows_kept += 1
                     continue

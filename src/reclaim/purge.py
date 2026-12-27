@@ -30,7 +30,7 @@ from reclaim.executor import (
 )
 from reclaim.fsverify import verify_removed
 from reclaim.models import REBUILDABLE_CATEGORY_GROUPS, FileRecord, Mode, Verdict
-from reclaim.safety import SafetyValidator
+from reclaim.safety import UNREADABLE_PREFIX, SafetyValidator
 from reclaim.safety_env import RealProfileAccessError
 
 logger = structlog.get_logger(__name__)
@@ -274,10 +274,22 @@ def purge_expired(
         ]
 
     blocked: list[str] = []
+    unchecked: dict[Path, str] = {}
     for entry, _stale in eligible:
-        result = safety.evaluate(_fresh_record_for_purge(entry))
+        # Not what is at the old path now, if anything: that is not what is about to be deleted.
+        result = safety.evaluate(_fresh_record_for_purge(entry), look_inside=False)
         if result.verdict == Verdict.BLOCKED:
             blocked.append(f"{entry.original_path} ({result.reason_code})")
+        elif entry.is_dir and entry.vault_path is not None:
+            # What is about to go for good is the vault copy: something in it may have been
+            # excluded since.
+            hit = safety.held_tree_exclusion(entry.vault_path, entry.original_path)
+            if hit is not None and hit.startswith(UNREADABLE_PREFIX):
+                # No match was found, but not everything could be looked at: this copy stays, and
+                # one such folder must not keep the rest of the vault from being emptied.
+                unchecked[entry.vault_path] = hit
+            elif hit is not None:
+                blocked.append(f"{entry.original_path} (holds a match of {hit})")
     if blocked:
         raise SafetyInvariantError(
             f"purge_expired's pre-purge safety re-check found {len(blocked)} purge-eligible "
@@ -330,6 +342,27 @@ def purge_expired(
                 )
                 continue
             vault_path = entry.vault_path
+
+            if vault_path in unchecked:
+                logger.warning(
+                    "purge.item_not_checked", path=str(vault_path), reason=unchecked[vault_path]
+                )
+                items.append(
+                    PurgeItemResult(
+                        original_path=entry.original_path,
+                        vault_path=vault_path,
+                        category=entry.category,
+                        category_group=entry.category_group,
+                        size_bytes=entry.size_bytes,
+                        succeeded=False,
+                        error=(
+                            "kept: not everything in it could be checked against your exclusions "
+                            f"{unchecked[vault_path]}"
+                        ),
+                        stale=stale,
+                    )
+                )
+                continue
 
             if not apply:
                 items.append(

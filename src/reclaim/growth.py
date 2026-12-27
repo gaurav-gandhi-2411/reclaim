@@ -24,7 +24,13 @@ from reclaim.dirlist import ListingUnsupported, list_directory
 from reclaim.exclusion_guard import require_exclusions
 from reclaim.index import ScanIndex
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
-from reclaim.safety import first_matching_pattern, slug_excluded
+from reclaim.safety import (
+    RealFolders,
+    RootedPatterns,
+    first_matching_pattern,
+    real_path_text,
+    slug_excluded,
+)
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.scanner import long_path
 
@@ -266,11 +272,13 @@ class Walker:
         self._list = list_fn
         self.budget = budget
         self._exclusions = tuple(exclusions)
+        # the same list, also knowing the real path of the root being measured
+        self._rooted: Sequence[str] = self._exclusions
         # Folders whose children are named after a project's path (Claude Code slugs): lower-case
         # with a trailing separator. An excluded project's child there does not carry its path.
         self.slug_parents: tuple[str, ...] = ()
         self._is_reparse = reparse_fn or is_reparse_point
-        self._resolve = resolve_fn or os.path.realpath
+        self._resolve = resolve_fn or real_path_text
         self.marked: set[str] = set()  # norm paths of roots: their totals are memoised
         self.memo: dict[str, int] = {}
         self.excluded: dict[str, str] = {}  # norm path -> real path, internal only (never stored)
@@ -278,7 +286,7 @@ class Walker:
     def is_excluded(self, path: str) -> bool:
         if not self._exclusions:
             return False
-        if first_matching_pattern(path, self._exclusions, is_dir=True) is not None:
+        if first_matching_pattern(path, self._rooted, is_dir=True) is not None:
             return True
         lowered = path.lower()
         return any(
@@ -296,6 +304,17 @@ class Walker:
             self.excluded[norm(path)] = path
             return True
         return False
+
+    def begin(self, root: str) -> bool:
+        """Before the first listing at or below `root`: False when it is excluded as written or
+        where it really is. From here on what is found below it is matched both ways."""
+        if self.note_if_excluded(root):
+            return False
+        real = self._resolve(root)
+        if self.note_if_excluded(real):
+            return False
+        self._rooted = RootedPatterns.for_root(self._exclusions, Path(root))
+        return True
 
     def children(self, path: str) -> tuple[list[tuple[str, str]], list[Entry]]:
         """`(dirs as (name, full path), files)` of `path`; raises OSError if unreadable."""
@@ -337,6 +356,7 @@ class Walker:
             raise SkippedRoot(f"root is a reparse point: {root}")
         if self.is_excluded(self._resolve(root)):
             raise SkippedRoot("root resolves into an excluded path")
+        self._rooted = RootedPatterns.for_root(self._exclusions, Path(root))
         stack = [self._enter(root, root=True)]
         while True:
             frame = stack[-1]
@@ -377,7 +397,7 @@ def _plan_roots(env: Environment, walker: Walker) -> tuple[list[Root], list[Meas
         add(Root(os.path.normpath(cache), "cache", cache_label(cache, env.temp)))
     claude = os.path.join(env.temp, "claude")  # noqa: PTH118 -- str paths
     try:
-        if walker.note_if_excluded(claude):
+        if not walker.begin(claude):
             raise FileNotFoundError(claude)  # same as an absent scratch dir: nothing to list
         projects, _ = walker.children(claude)
         for project, project_dir in projects:
@@ -391,7 +411,7 @@ def _plan_roots(env: Environment, walker: Walker) -> tuple[list[Root], list[Meas
         pass
     parents = [env.profile, *env.volumes, *env.project_roots]
     for parent in parents:
-        if walker.note_if_excluded(str(parent)):
+        if not walker.begin(str(parent)):
             continue  # e.g. a project root that is itself an excluded project
         try:
             dirs, files = walker.children(str(parent))
@@ -413,9 +433,13 @@ def _index_aggregates(index: ScanIndex, env: Environment, walker: Walker) -> lis
     a key of its own: it is remembered for the "Excluded projects" aggregate (spec 1.3)."""
     out: list[Measurement] = []
     seen: set[str] = set()
+    folders = RealFolders(env.exclusions)  # a stored path can lead through a junction
     for base in [env.profile, *env.project_roots]:
         for path, agg, scanned in index.opaque_aggregates(base, limit=_OPAQUE_KEYS_MAX):
             if walker.note_if_excluded(path):
+                continue
+            if env.exclusions and folders.excluded(Path(path).as_posix()):
+                walker.excluded[norm(path)] = path
                 continue
             if norm(path) not in seen:
                 seen.add(norm(path))
@@ -549,6 +573,7 @@ def hide_excluded(series: Mapping[str, KeySeries], patterns: Sequence[str]) -> d
     if not patterns:
         return dict(series)
     aggregate = excluded_key(patterns)
+    folders = RealFolders(patterns)  # stored through a junction, before its target was excluded
 
     def visible(path: str, root: Root) -> bool:
         if root.kind == "excluded":
@@ -557,7 +582,7 @@ def hide_excluded(series: Mapping[str, KeySeries], patterns: Sequence[str]) -> d
             return True
         if first_matching_pattern(path, patterns, is_dir=True) is not None:
             return False
-        return not names_excluded(root, patterns)
+        return not names_excluded(root, patterns) and not folders.excluded(Path(path).as_posix())
 
     return {path: ks for path, ks in series.items() if visible(path, ks.root)}
 

@@ -2111,7 +2111,8 @@ def apply_batch(
         excluded_hits = [
             (c.path, hit)
             for c in candidates
-            if (hit := safety.exclusion_match(c.path, is_dir=c.is_dir)) is not None
+            if (hit := safety.exclusion_match(c.path, is_dir=c.is_dir, removes_links=True))
+            is not None
         ]
         if excluded_hits:
             raise SafetyInvariantError(

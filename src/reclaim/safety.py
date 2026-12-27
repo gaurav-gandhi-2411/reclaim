@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import os
@@ -10,8 +11,9 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from reclaim.config import AgentArtifactsConfig, Config, exclusion_patterns
+from reclaim.config import AgentArtifactsConfig, Config, written_exclusion_patterns
 from reclaim.exclusion_guard import require_exclusions
+from reclaim.exclusion_locations import CurrentPatterns, is_remote_drive, place_below
 from reclaim.models import FileRecord, SafetyResult, Verdict
 
 REASON_PROTECTED_SYSTEM_ROOT = "PROTECTED_SYSTEM_ROOT"
@@ -72,7 +74,8 @@ def _fold(text: str) -> str:
     return os.path.normcase(text.lower())
 
 
-@functools.lru_cache(maxsize=512)
+# Larger than any list: one entry over the size makes every match compile the whole list again.
+@functools.lru_cache(maxsize=16_384)
 def _compile_pattern(pattern: str) -> _CompiledPattern:
     if pattern.startswith("re:"):
         return _CompiledPattern(re.compile(pattern[3:], flags=re.IGNORECASE), None, None)
@@ -142,7 +145,7 @@ def _first_hit_any_form(patterns: Sequence[str], text: str, other: str | None = 
     return None
 
 
-@functools.lru_cache(maxsize=1024)
+@functools.lru_cache(maxsize=16_384)
 def _composed_pattern(pattern: str) -> str | None:
     """The pattern in composed form; None when that is no longer a valid pattern (composing can
     turn a character range around)."""
@@ -196,7 +199,7 @@ class RootedPatterns(tuple[str, ...]):
     def for_root(cls, patterns: Sequence[str], root: Path) -> Sequence[str]:
         """`patterns` unchanged when `root` is already its own real path."""
         typed = _plain_posix(root.as_posix()).rstrip("/")
-        real = _real_path_text(str(root)).replace("\\", "/").rstrip("/")
+        real = _real_path_text(_io_path(str(root))).replace("\\", "/").rstrip("/")
         if typed.lower() == real.lower():
             return patterns
         rooted = cls(patterns)
@@ -208,6 +211,92 @@ class RootedPatterns(tuple[str, ...]):
         if posix_path == self.typed or posix_path.startswith(self.typed + "/"):
             return self.real + posix_path[len(self.typed) :]
         return None
+
+
+def root_exclusion(root: Path, patterns: Sequence[str]) -> tuple[str | None, Sequence[str]]:
+    """For code about to list a folder it was given: `(hit, patterns)`, where `hit` is the pattern
+    that excludes `root` as written or as it really is, and `patterns` also recognise the real
+    path of everything below it. The text is matched before the real path is looked up."""
+    hit = first_matching_pattern(root, patterns, is_dir=True)
+    if hit is not None:
+        return hit, patterns
+    rooted = RootedPatterns.for_root(patterns, root)
+    return first_matching_pattern(root, rooted, is_dir=True), rooted
+
+
+class RealFolders:
+    """Whether a folder known only by a stored path (an index row) is excluded where it really is.
+    A scan of a junction stores paths through that junction, and an exclusion added later may name
+    the target. Works down from the drive and stops at the first excluded folder, so nothing in an
+    excluded folder is touched; one metadata call per distinct folder, remembered."""
+
+    def __init__(self, patterns: Sequence[str]) -> None:
+        self._patterns = tuple(patterns)
+        self._real: dict[str, str | None] = {}  # None: excluded
+        self._remote: dict[str, bool] = {}
+
+    def excluded(self, posix_folder: str) -> bool:
+        return self._locate(posix_folder) is None
+
+    def excluded_file(self, posix_path: str) -> bool:
+        """The same for a file: its folder, then its own name in the real folder."""
+        folder, _, name = posix_path.rpartition("/")
+        real = self._locate(folder)
+        return real is None or (
+            first_matching_pattern(f"{real}/{name}", self._patterns) is not None
+        )
+
+    def _locate(self, folder: str) -> str | None:
+        folder = _plain_posix(folder)
+        pending: list[str] = []
+        current = folder
+        while current not in self._real:
+            pending.append(current)
+            parent = current.rpartition("/")[0]
+            if not parent.strip("/"):
+                break
+            current = parent
+        for path in reversed(pending):
+            self._real[path] = self._locate_one(path)
+        return self._real[folder]
+
+    def _locate_one(self, path: str) -> str | None:
+        if directory_is_excluded(path, self._patterns):
+            return None
+        parent, _, name = path.rpartition("/")
+        if path.startswith("//") or not name or path[1:2] != ":":
+            return path  # a share: matched by its network path only (ADR-0058); or not a path
+        drive = path[:2]
+        if drive not in self._remote:
+            self._remote[drive] = is_remote_drive(drive)
+        if self._remote[drive]:  # a server that is gone: each question can take a minute
+            return path if not parent or self._real[parent] is not None else None
+        if not parent:  # `S:` may stand for a folder
+            place = path + "/"
+        else:
+            above = self._real[parent]
+            if above is None:
+                return None
+            place = f"{above}/{name}"
+            if directory_is_excluded(place, self._patterns):
+                return None
+            io = _io_path(place)
+            try:
+                if not (os.path.isjunction(io) or os.path.islink(io)):  # noqa: PTH114
+                    return place
+            except (OSError, ValueError):
+                return place
+            if _junction_text_hit(io, self._patterns) is not None:
+                return None  # said by the link itself: the target is not looked at
+        try:
+            real = _real_path_text(_io_path(place)).replace("\\", "/").rstrip("/")
+        except (OSError, ValueError):
+            return place.rstrip("/")
+        return None if directory_is_excluded(real, self._patterns) else real
+
+
+def _posix(path: str) -> str:
+    return _plain_posix(path.replace("\\", "/"))
 
 
 def _plain_posix(posix_path: str) -> str:
@@ -365,6 +454,7 @@ def subtree_exclusion_match(
     *,
     match_junction_targets: bool = False,
     tick: Callable[[], None] | None = None,
+    known_as: Sequence[str] = (),
 ) -> str | None:
     """First pattern matched by `root` or by ANY entry (file or directory, by full path) beneath
     it, else None. Name-only `os.scandir` walk (no stat). Used before deleting a whole directory:
@@ -420,16 +510,26 @@ def subtree_exclusion_match(
     of the default mode.
 
     `tick` is called once per directory; it may raise to abandon the walk (the caller's time
-    limit). An abandoned walk has no answer, so nothing may be deleted on the strength of it."""
+    limit). An abandoned walk has no answer, so nothing may be deleted on the strength of it.
+
+    `known_as`: match the tree under these paths and never under its own, for a folder that is kept
+    somewhere else for a while (the vault). Links in it are matched by name only and never gone
+    through: deleting the copy removes the link, and what it leads to is not in the copy."""
     if not patterns:
         return None
-    hit = first_matching_pattern(root, patterns, is_dir=True)
+    ordered = tuple(patterns)
+    if known_as:
+        hits = (_first_hit_any_form(ordered, name, name + "/") for name in known_as)
+        hit = next(filter(None, hits), None)
+        if hit is None and _is_link(_io_path(str(root))):
+            return None
+    else:
+        hit = first_matching_pattern(root, patterns, is_dir=True)
     if hit is not None:
         return hit
-    ordered = tuple(patterns)
     root_text = str(root)
-    root_texts: tuple[str, ...] = (root_text,)
-    if isinstance(patterns, RootedPatterns):
+    root_texts: tuple[str, ...] = tuple(known_as) or (root_text,)
+    if isinstance(patterns, RootedPatterns) and not known_as:
         real_root = patterns.real_spelling(_strip_candidate(Path(root_text)))
         if real_root is not None:
             # every entry is matched under both; `D:` alone would read as "the current
@@ -486,14 +586,29 @@ def subtree_exclusion_match(
                     if unknown_type is not None:
                         raise unknown_type  # fails closed below
                     if not is_dir:
+                        # A symlink to a folder is not a directory to scandir. It is not gone
+                        # through, but it can carry an exclusion as a junction does.
+                        if entry.is_symlink() and not known_as:
+                            links = [prefix + entry.name for prefix in prefixes]
+                            hit = _junction_text_hit(entry.path, ordered) or _junction_carries(
+                                entry.path, links, ordered
+                            )
+                            if hit is not None:
+                                return hit
                         continue
                     child_texts = [os.path.join(t, entry.name) for t in texts]  # noqa: PTH118
                     child_io = os.path.join(current_io, entry.name)  # noqa: PTH118
                     child_entered = entered
                     if entry.is_junction():
+                        if known_as:
+                            continue
                         # Where it leads is matched as text first: a junction into an excluded
                         # folder is a match, and nothing behind it is looked at (ADR-0058).
-                        hit = _junction_text_hit(entry.path, ordered)
+                        # So is one that an exclusion is written through, or that leads to a
+                        # folder above an excluded one: it is not gone through to find that out.
+                        hit = _junction_text_hit(entry.path, ordered) or _junction_carries(
+                            entry.path, child_texts, ordered
+                        )
                         if hit is not None:
                             return hit
                         try:
@@ -511,7 +626,9 @@ def subtree_exclusion_match(
                         # The target as it really is, also as `target/` (a path-shaped
                         # `*/proj/*` needs the separator).
                         plain = _strip_candidate(Path(target_text))
-                        hit = _first_hit_any_form(ordered, plain, plain + "/")
+                        hit = _first_hit_any_form(ordered, plain, plain + "/") or place_below(
+                            _posix(plain), ordered
+                        )
                         if hit is not None:
                             return hit
                         if match_junction_targets:
@@ -541,7 +658,7 @@ def subtree_exclusion_match(
         except (FileNotFoundError, NotADirectoryError):
             # The ROOT missing or being a file (callers pass top-level temp/crash-dump FILES
             # too): nothing below it, its own path was already matched above, as before.
-            if current == root_text:
+            if current == root_texts[0]:
                 return None
             unreadable = unreadable or f"{UNREADABLE_PREFIX}{current}>"
         except OSError:
@@ -549,14 +666,35 @@ def subtree_exclusion_match(
     return unreadable
 
 
+def _link_target(path: str) -> str:
+    """The stored target of a link as POSIX text; a relative one (symlinks only) is made whole."""
+    target = os.readlink(path)  # noqa: PTH115 -- the extended-length str scandir gave
+    if not os.path.splitdrive(target)[0]:  # `..\x`, or `\x` on the same drive
+        whole = os.path.join(os.path.dirname(path), target)  # noqa: PTH118, PTH120
+        target = os.path.normpath(whole)
+    return _posix(target).rstrip("/")
+
+
+def _is_link(path: str) -> bool:
+    return os.path.isjunction(path) or os.path.islink(path)  # noqa: PTH114 -- the exact path
+
+
 def _junction_text_hit(path: str, patterns: Sequence[str]) -> str | None:
     """The first pattern the junction's stored target matches; the target is not touched."""
     try:
-        target = os.readlink(path)  # noqa: PTH115 -- the extended-length str scandir gave
+        plain = _link_target(path)
     except OSError:
         return None  # the checks that follow fail closed
-    plain = _plain_posix(target.replace("\\", "/")).rstrip("/")
     return _first_hit_any_form(patterns, plain, plain + "/")
+
+
+def _junction_carries(path: str, texts: Sequence[str], patterns: Sequence[str]) -> str | None:
+    """For a deletion: the first pattern that is written through the junction `path` (known as
+    `texts`) or names a place below its stored target. Nothing is looked at behind it."""
+    places = [_posix(text) for text in texts]
+    with contextlib.suppress(OSError):  # the checks that follow fail closed
+        places.append(_link_target(path))
+    return next(filter(None, (place_below(p, patterns) for p in places)), None)
 
 
 def _one_component_only(pattern: str) -> bool:
@@ -598,6 +736,11 @@ def _real_path_text(path: str) -> str:
     return real
 
 
+def real_path_text(path: str) -> str:
+    """Where `path` really is, also past 260 characters."""
+    return _real_path_text(_io_path(path))
+
+
 def _child_text_prefix(directory: str) -> str:
     """The text `pathlib` gives a child of `directory`, minus the child's name. Taken from
     pathlib itself with a placeholder name (one `Path` per DIRECTORY, not per entry) because its
@@ -607,6 +750,27 @@ def _child_text_prefix(directory: str) -> str:
     roots; this one is the old text by construction."""
     probe = _strip_candidate(Path(os.path.join(directory, "x")))  # noqa: PTH118 -- same join scandir uses
     return probe[:-1]
+
+
+_LONG_PATH_CHARS = 240  # Windows' limits are 248 for a folder and 260 for a file
+
+
+def _also_resolved(path: Path) -> Path | None:
+    """The other form of a path so long that `_canonical_path` asks for it in the extended form:
+    `resolve()` follows no junction there, but it drops a trailing dot or space, as Windows does."""
+    if len(str(path)) < _LONG_PATH_CHARS or _is_unc_network_path(path):
+        return None
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _either_matches(written: Path, canonical: Path, patterns: Sequence[str]) -> bool:
+    resolved = _also_resolved(written)
+    return _any_pattern_matches(canonical, patterns) or (
+        resolved is not None and _any_pattern_matches(resolved, patterns)
+    )
 
 
 def _canonical_path(path: Path) -> Path:
@@ -654,6 +818,9 @@ def _canonical_path(path: Path) -> Path:
     if _is_unc_network_path(path):
         return path
     try:
+        if os.name == "nt" and path.is_absolute() and len(str(path)) >= _LONG_PATH_CHARS:
+            # `resolve()` follows no junction past 260 characters unless asked in this form
+            return Path(_real_path_text(_io_path(str(path))))
         return path.resolve()
     except OSError:
         return path
@@ -710,10 +877,11 @@ class SafetyValidator:
         self._safety = config.safety
         self._dev_artifacts_enabled = config.categories.dev_artifacts.enabled
         # ADR-0039: `[safety] deny` + one glob per `[exclusions] project_names` entry.
-        self._user_exclusions = exclusion_patterns(config)
+        written = written_exclusion_patterns(config)
+        self._user_exclusions = CurrentPatterns(written)
         # ADR-0054: every pipeline that can walk or delete is built around a validator, so a
         # config without exclusions stops here, before anything is read.
-        require_exclusions(self._user_exclusions, "check files for safety")
+        require_exclusions(written, "check files for safety")
         self._agent_artifacts = config.categories.agent_artifacts
 
     @property
@@ -725,8 +893,34 @@ class SafetyValidator:
     @property
     def exclusion_patterns(self) -> tuple[str, ...]:
         """The live user deny/exclusion patterns this validator enforces (for callers that need
-        the same list outside `evaluate`, e.g. the regenerable tier and the apply report)."""
-        return tuple(self._user_exclusions)
+        the same list outside `evaluate`, e.g. the regenerable tier and the apply report), with
+        the real location of every folder in it as it is at this call."""
+        return self._user_exclusions.fresh()
+
+    def path_exclusion(self, path: Path, *, is_dir: bool = False) -> str | None:
+        """The user pattern that `path` itself matches, as written or as it really is. Says
+        nothing about what is below it. The text comes first: an excluded path is not looked at."""
+        patterns = self._user_exclusions.recent()
+        hit = first_matching_pattern(path, patterns, is_dir=is_dir)
+        if hit is None:
+            hit = first_matching_pattern(_canonical_path(path), patterns, is_dir=is_dir)
+        if hit is None and (resolved := _also_resolved(path)) is not None:
+            hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
+        return hit
+
+    def held_tree_exclusion(self, held: Path, original: Path) -> str | None:
+        """The user pattern matched by anything in `held`, a folder that was moved here from
+        `original`: something in it can have been excluded since. Matched under the old path, as
+        recorded and as it really is; where the copy is kept says nothing about what it is."""
+        forms = (original, _canonical_path(original), _also_resolved(original))
+        names = [_posix(str(_strip_candidate(f))).rstrip("/") for f in forms if f is not None]
+        return subtree_exclusion_match(
+            held, self._user_exclusions.recent(), known_as=tuple(dict.fromkeys(names))
+        )
+
+    def text_exclusion(self, path: Path) -> str | None:
+        """The user pattern that the text of `path` matches; the disk is not asked about it."""
+        return first_matching_pattern(path, self._user_exclusions.recent())
 
     def exclusion_match(
         self,
@@ -735,9 +929,10 @@ class SafetyValidator:
         is_dir: bool = False,
         lexical: bool = False,
         match_junction_targets: bool = False,
+        removes_links: bool = False,
     ) -> str | None:
-        """The user deny/exclusion pattern `path` matches (canonicalised first, like
-        `evaluate`), or -- for a directory -- one matched by anything beneath it; else None.
+        """The user deny/exclusion pattern `path` matches, as written or canonicalised like in
+        `evaluate`, or -- for a directory -- one matched by anything beneath it; else None.
         Stat-free for files; a directory costs one name-only subtree walk, and only when any
         pattern is configured. Never consults the built-in deny list or the allow-list.
 
@@ -748,12 +943,27 @@ class SafetyValidator:
 
         `match_junction_targets=True` also matches the real path of every junction met on the
         walk (see `subtree_exclusion_match`): for callers about to run git there, because git for
-        Windows lists a junction's content as the repository's own. Default off."""
-        patterns = self._user_exclusions
+        Windows lists a junction's content as the repository's own. Default off.
+
+        `removes_links=True`: `path` is about to be removed, so if it is a link itself, an exclusion
+        that is written through it, or that lies behind it, counts too, also when nothing is there
+        now. Default off: after a relocation the old place is a link that stays."""
+        patterns = self._user_exclusions.recent()
         if not patterns:
             return None
+        # As written first: a folder excluded by a name that is a junction keeps that protection
+        # for the files in it, whose real path no longer has the name.
+        hit = first_matching_pattern(path, patterns, is_dir=is_dir)
+        if hit is not None:
+            return hit
         canonical = path if lexical else _canonical_path(path)
         hit = first_matching_pattern(canonical, patterns, is_dir=is_dir)
+        resolved = None if lexical else _also_resolved(path)
+        if hit is None and resolved is not None:
+            hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
+        if hit is None and removes_links and _is_link(_io_path(str(path))):
+            own = [str(path), str(_canonical_path(path.parent) / path.name)]
+            hit = _junction_carries(_io_path(str(path)), own, patterns)
         if hit is None and is_dir:
             hit = subtree_exclusion_match(
                 canonical, patterns, match_junction_targets=match_junction_targets
@@ -765,9 +975,19 @@ class SafetyValidator:
                 hit = subtree_exclusion_match(
                     path, patterns, match_junction_targets=match_junction_targets
                 )
+            if (
+                hit is None
+                and resolved is not None
+                and str(resolved) not in (str(canonical), str(path))
+            ):
+                hit = subtree_exclusion_match(
+                    resolved, patterns, match_junction_targets=match_junction_targets
+                )
         return hit
 
-    def evaluate(self, record: FileRecord) -> SafetyResult:
+    def evaluate(self, record: FileRecord, *, look_inside: bool = True) -> SafetyResult:
+        """`look_inside=False`: judge a folder by its path alone, for one that is no longer there;
+        whatever is at that path now is something else."""
         # D13 second pass: resolved ONCE per record (not once per pattern -- `_canonical_path`
         # is a real OS call, and every pattern-based check below, built-in and user-configured
         # alike, shares this single canonical form) so an alias of `record.path` (subst'd drive,
@@ -792,7 +1012,11 @@ class SafetyValidator:
 
         # ADR-0039: `[exclusions] project_names` (and, for a directory candidate, a user pattern
         # matched by anything INSIDE it -- deleting the directory would delete that content).
-        exclusion_hit = self.exclusion_match(record.path, is_dir=record.is_dir)
+        exclusion_hit = (
+            self.exclusion_match(record.path, is_dir=record.is_dir, removes_links=True)
+            if look_inside
+            else self.path_exclusion(record.path, is_dir=record.is_dir)
+        )
         if exclusion_hit is not None and exclusion_hit.startswith(UNREADABLE_PREFIX):
             return SafetyResult(
                 record=record,
@@ -900,8 +1124,8 @@ class SafetyValidator:
         canonical_path = _canonical_path(path)
         return (
             _is_unc_network_path(canonical_path)
-            or _any_pattern_matches(canonical_path, cfg.protected_roots)
-            or _any_pattern_matches(canonical_path, cfg.docker_wsl_roots)
+            or _either_matches(path, canonical_path, cfg.protected_roots)
+            or _either_matches(path, canonical_path, cfg.docker_wsl_roots)
         )
 
     def _builtin_deny(
@@ -936,7 +1160,7 @@ class SafetyValidator:
                 "file, so no legitimate scan/apply/restore target ever requires UNC form.",
             ), None
 
-        if _any_pattern_matches(canonical_path, cfg.protected_roots):
+        if _either_matches(record.path, canonical_path, cfg.protected_roots):
             return self._blocked(
                 record,
                 REASON_PROTECTED_SYSTEM_ROOT,
@@ -1005,7 +1229,7 @@ class SafetyValidator:
                 "prevent data loss.",
             ), None
 
-        if _any_pattern_matches(canonical_path, cfg.docker_wsl_roots):
+        if _either_matches(record.path, canonical_path, cfg.docker_wsl_roots):
             return self._blocked(
                 record,
                 REASON_DOCKER_WSL_ROOT,

@@ -154,6 +154,9 @@ class Policy:
     # path, so a path pattern naming the original folder would no longer hit (B8 M-B). Hits
     # from either check refuse. None: only `exclusion_match` is applied.
     exclusion_match_text: Callable[[Path], str | None] | None = None
+    # `(folder, original)`: anything in `folder`, checked under the path it was moved away from
+    # (`SafetyValidator.held_tree_exclusion`), for the old copy that is about to be deleted.
+    exclusion_match_held: Callable[[Path, Path], str | None] | None = None
     hardlink_caches: tuple[Path, ...] = ()
     guided: tuple[tuple[Path, str], ...] = ()
     app_dirs: tuple[Path, ...] = ()
@@ -1020,6 +1023,7 @@ def default_policy(
         exclusion_match_text=lambda path: validator.exclusion_match(
             path, is_dir=True, lexical=True
         ),
+        exclusion_match_held=validator.held_tree_exclusion,
         protected=validator.path_is_protected_root,
         hardlink_caches=hardlink,
         guided=tuple(guided),
@@ -2652,7 +2656,18 @@ def _refuse_if_excluded(journal: Journal, policy: Policy) -> None:
 
     The original path is a junction by now, and `exclusion_match` resolves it to the target's
     path; so the journaled path text is checked as well, without following the junction, and
-    so is the old copy's path with its `.reclaim-moved` suffix mapped back to it (B8 M-B)."""
+    so is the old copy's path with its `.reclaim-moved` suffix mapped back to it (B8 M-B).
+    That walks the moved folder behind the junction, so what is only left in the old copy is
+    checked under its original path on its own."""
+    if (
+        policy.exclusion_match_held is not None
+        and _exists(journal.moved)
+        and policy.exclusion_match_held(Path(journal.moved), Path(journal.source)) is not None
+    ):
+        raise RelocateError(
+            f"{journal.moved} is, or contains, an excluded project; nothing deleted. Take it off "
+            "the exclusion list first if the old copy may go"
+        )
     for path in (journal.source, journal.moved):
         if _exists(path) and policy.exclusion_match(Path(path)) is not None:
             raise RelocateError(
