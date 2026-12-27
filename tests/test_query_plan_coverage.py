@@ -84,6 +84,31 @@ _SCOPE = Path("C:/Data/dir1")
 # Every `ScanIndex` method whose source references `self._conn.execute` must have exactly one
 # entry here — see `test_every_sql_issuing_method_is_classified`.
 _CASES: dict[str, Case] = {
+    "iter_paths": Case(
+        _consume(lambda idx: idx.iter_paths()),
+        expect_index=False,
+        reason="streams every row's path on purpose (ADR-0058 looks at each name once)",
+    ),
+    "excluded_aggregates": Case(
+        lambda idx: idx.excluded_aggregates(),
+        expect_index=True,
+        reason="partial index on the few excluded one-row folders",
+    ),
+    "excluded_summary": Case(
+        lambda idx: idx.excluded_summary(),
+        expect_index=True,
+        reason="same partial index; asked for by every dashboard summary",
+    ),
+    "excluded_measured_at": Case(
+        lambda idx: idx.excluded_measured_at(["C:/Data/dir1"]),
+        expect_index=True,
+        reason="primary-key point lookup",
+    ),
+    "collapse_to_excluded": Case(
+        None,
+        expect_index=True,
+        reason="writes; every statement is a primary-key range or point on one folder",
+    ),
     "get_record": Case(
         lambda idx: idx.get_record(Path("C:/Data/dir1/file1.bin")),
         expect_index=True,

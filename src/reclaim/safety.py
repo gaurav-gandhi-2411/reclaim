@@ -177,6 +177,12 @@ def first_matching_pattern(
     return _first_hit_any_form(tuple(patterns), _strip_candidate(base), other)
 
 
+def directory_is_excluded(posix_path: str, patterns: Sequence[str]) -> bool:
+    """`first_matching_pattern(path, patterns, is_dir=True) is not None` for a plain absolute POSIX
+    path that is already text: no `Path` is built, because a scan asks this for every directory."""
+    return _first_hit_any_form(patterns, posix_path, posix_path + "/") is not None
+
+
 def project_slug(path: Path | str) -> str:
     """Claude Code's project slug for a path; every non-alphanumeric becomes `-` (how `_` and `.`
     are mapped is not documented, so BOTH sides are normalised this way before comparing)."""

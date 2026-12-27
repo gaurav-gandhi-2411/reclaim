@@ -2,8 +2,8 @@
 # Assert-NotExcluded with every path parameter before the first Get-ChildItem/Resolve-Path.
 # Text only: nothing here touches the disk. tests/test_exclusions_fail_closed.py keeps the two
 # lists equal to the Python ones.
-$ExcludedPrefixes = @('fr-en-', 'intent-router', 'shipdoc-extract')
-$ExcludedNames = @('fr-en-transformer', 'intent-router', 'shipdoc-extract')
+$ExcludedPrefixes = @('fr-en-', 'intent-router', 'shipdoc')
+$ExcludedNames = @('fr-en-', 'intent-router', 'shipdoc')
 
 function Assert-NotExcluded([string[]]$Paths) {
     if (-not ($ExcludedPrefixes | Where-Object { $_ }) -or -not ($ExcludedNames | Where-Object { $_ })) {
@@ -12,7 +12,7 @@ function Assert-NotExcluded([string[]]$Paths) {
     foreach ($path in @($Paths) + @((Get-Location).Path)) {
         if (-not $path) { continue }
         foreach ($part in ($path -split '[\\/]')) {
-            $low = $part.ToLowerInvariant()
+            $low = $part.ToLowerInvariant() -replace '[_ ]', '-'
             $hit = @($ExcludedPrefixes | Where-Object { $low.StartsWith($_) }) +
                    @($ExcludedNames | Where-Object { $low.Contains($_) })
             # An 8.3 short name (INTENT~1) hides the long name the lists are written in.

@@ -1652,6 +1652,9 @@ def _direct_delete_directory_mismatch(
         record.path.as_posix(): record
         for record in scan_index.candidate_inventory(under=candidate.path)
     }
+    if any(record.excluded_measured_at is not None for record in recorded_by_path.values()):
+        # ADR-0058: refuse before the live walk below, which would list the excluded folder.
+        return "contains a folder on your exclusion list"
     live_by_path = {
         record.path.as_posix(): record for record in _live_subtree_records(candidate.path)
     }

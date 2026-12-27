@@ -88,6 +88,10 @@ class FileRecord:
     # when an entry is added, removed or renamed in it, which no file mtime shows (a rename
     # keeps the file's own mtime). `agg_newest_mtime` stays "newest non-directory entry".
     agg_newest_dir_mtime: float | None = None
+    # ADR-0058: set only on the one row that stands for a folder the user excluded. The scan
+    # never looks inside it, so its `agg_*` sizes are the last ones known and this is when they
+    # were measured; 0.0 = never measured (the sizes read 0, which means unknown, not empty).
+    excluded_measured_at: float | None = None
 
     @property
     def is_cloud_placeholder(self) -> bool:

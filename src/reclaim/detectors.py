@@ -369,6 +369,8 @@ def _restat_newest_mtime(
             newest = max(newest, fresh.mtime)
     if child.is_dir:
         for opaque_root in index.opaque_roots_under(child.path):
+            if opaque_root.excluded_measured_at is not None:
+                return max(newest, now)  # an excluded folder is never re-measured (ADR-0058)
             live = aggregate_tree(
                 opaque_root.path, use_listing=False, max_entries=_OPAQUE_RECHECK_MAX_ENTRIES
             )

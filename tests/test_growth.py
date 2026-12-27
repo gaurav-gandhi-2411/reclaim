@@ -156,6 +156,9 @@ def test_excluded_folder_is_never_listed_or_named(tmp_path: Path) -> None:
     env = _env(tmp_path, volumes=[], project_roots=[Path(root)], exclusions=["*secret-app*"])
 
     class StubIndex:
+        def excluded_measured_at(self, _paths: list[str]) -> float | None:
+            return None
+
         def subtree_size_bytes(self, path: Path) -> int:
             return 4242 if "secret-app" in str(path) else 0
 
@@ -223,6 +226,9 @@ def test_opaque_roots_come_from_index_with_scan_time(tmp_path: Path) -> None:
         def opaque_aggregates(self, *_: object, **__: object) -> list[tuple[str, int, float]]:
             return [(str(tmp_path / "home" / "p" / "node_modules"), 123, 77.0)]
 
+        def excluded_measured_at(self, _paths: list[str]) -> float | None:
+            return None
+
         def subtree_size_bytes(self, path: Path) -> int:
             return 0
 
@@ -247,6 +253,9 @@ class _ExcludedIndex:
 
     def last_completed_scan_at(self) -> float | None:
         return 7.0
+
+    def excluded_measured_at(self, _paths: list[str]) -> float | None:
+        return None
 
     def subtree_size_bytes(self, path: Path) -> int:
         return 4242 if "secret-app" in str(path) else 0
@@ -379,6 +388,9 @@ class _OpaqueIndex:
 
     def __init__(self, rows: list[tuple[str, int, float]]) -> None:
         self.rows = rows
+
+    def excluded_measured_at(self, _paths: list[str]) -> float | None:
+        return None
 
     def subtree_size_bytes(self, path: Path) -> int:
         return 9 * GIB if "secret-app" in str(path) else 0

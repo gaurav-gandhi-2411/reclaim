@@ -1276,6 +1276,7 @@ def build_summary(state: AppState, *, require_warm: bool = True) -> SummaryRespo
         # whose very root was itself unreadable can produce an inaccessible-path row with zero
         # real `files` rows to show for it).
         inaccessible = index.inaccessible_summary()
+        excluded_count, excluded_unmeasured, excluded_measured_at = index.excluded_summary()
         reconciliation_volume, reconciliation_delta_bytes, reconciliation_delta_pct = (
             _reconciliation_fields(index, state)
         )
@@ -1298,6 +1299,9 @@ def build_summary(state: AppState, *, require_warm: bool = True) -> SummaryRespo
                 reconciliation_volume=reconciliation_volume,
                 reconciliation_delta_bytes=reconciliation_delta_bytes,
                 reconciliation_delta_pct=reconciliation_delta_pct,
+                excluded_folder_count=excluded_count,
+                excluded_unmeasured_count=excluded_unmeasured,
+                excluded_measured_at=excluded_measured_at,
             )
         if require_warm:
             require_warm_candidates(state)
@@ -1323,6 +1327,9 @@ def build_summary(state: AppState, *, require_warm: bool = True) -> SummaryRespo
         reconciliation_volume=reconciliation_volume,
         reconciliation_delta_bytes=reconciliation_delta_bytes,
         reconciliation_delta_pct=reconciliation_delta_pct,
+        excluded_folder_count=excluded_count,
+        excluded_unmeasured_count=excluded_unmeasured,
+        excluded_measured_at=excluded_measured_at,
     )
 
 

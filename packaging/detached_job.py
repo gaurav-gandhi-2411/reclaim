@@ -75,8 +75,8 @@ from typing import Any
 
 # Projects no job may read, write or clean. A copy of scripts/hard_exclusion.py's lists, because
 # this file is deployed on its own; tests/test_exclusions_fail_closed.py keeps the two equal.
-EXCLUDED_PREFIXES = ("fr-en-", "intent-router", "shipdoc-extract")
-EXCLUDED_NAMES = ("fr-en-transformer", "intent-router", "shipdoc-extract")
+EXCLUDED_PREFIXES = ("fr-en-", "intent-router", "shipdoc")
+EXCLUDED_NAMES = ("fr-en-", "intent-router", "shipdoc")
 JOBS_ROOT = Path(r"D:\reclaim-build\jobs")
 CLEANUP_ROOT = Path(r"D:\reclaim-build")
 # Every job that does not end `done` gets a copy of its logs and declared --evidence here, kept
@@ -474,7 +474,7 @@ def excluded_problems(paths: Sequence[str]) -> list[str]:
         return ["the hard-exclusion list is empty: refusing to run any job"]
     out = []
     for text in paths:
-        for part in re.split(r"[\\/=,;\s\"']+", text.lower()):
+        for part in re.split(r"[\\/=,;\s\"']+", text.lower().replace("_", "-")):
             if part.startswith(EXCLUDED_PREFIXES) or any(n in part for n in EXCLUDED_NAMES):
                 out.append(f"{text!r} names a protected project")
                 break

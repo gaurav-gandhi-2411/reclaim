@@ -62,7 +62,6 @@ def test_is_excluded_true(path: str) -> None:
         r"C:\Users\gaura\ml-projects\french-notes",
         r"C:\Users\gaura\ml-projects\frontend",
         r"\\?\C:\Users\gaura\AppData\Local\uv\cache",
-        r"C:\Users\gaura\ml-projects\my-fr-en-notes",  # prefix must start a component
         r"C:\x\transformer-fr",
         r"C:\x\router-intent",
         "",
@@ -367,6 +366,7 @@ def test_tripwire_bites_when_prefix_dropped(
     """Non-vacuous: without the fr-en- prefix the recorder DOES see an fr-en path."""
     tree = _build(tmp_path)
     monkeypatch.setattr(hx, "EXCLUDED_PREFIXES", ("intent-router", "shipdoc-extract"))
+    monkeypatch.setattr(hx, "EXCLUDED_NAMES", ("intent-router", "shipdoc-extract"))
     with _instrument() as rec:
         _, result = _run_measure(tree, tmp_path / "out")
     seen = [p for p in rec.paths if "fr-en-fake" in p.lower()]
@@ -1426,3 +1426,29 @@ def test_forward_slash_absolute_roots_are_accepted(tmp_path: Path) -> None:
     assert safe == str(root)
     assert safe.file_id == (os.lstat(root).st_ino, os.lstat(root).st_dev)
     assert hx.require_safe_root("//?/" + slashed) == str(root)
+
+
+# Made-up names, one per shape the older list missed.
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"C:\u\Shipdoc",
+        r"C:\u\some_fr_en_folder",
+        r"C:\u\intent_router_file.txt",
+        r"C:\u\some_fr_en_link.lnk",
+        r"C:\u\fr-en-sibling\x",
+        r"C:\u\.claude\projects\C--Users-u-ml-projects-fr-en-wt-eval",
+        r"C:\u\hub\models--someone--multilingual-intent-router",
+        r"D:\Intent Router notes",
+        r"C:\u\ml-projects\my-fr-en-notes",  # over-exclusion, accepted (owner, 27 Dec 2026)
+    ],
+)
+def test_sibling_and_copied_names_are_excluded(path: str) -> None:
+    assert hx.is_excluded(path)
+
+
+@pytest.mark.parametrize(
+    "path", [r"C:\u\fr-enclosure", r"D:\shipping\doc", r"C:\u\intent\router", r"C:\u\french"]
+)
+def test_unrelated_names_are_not_excluded(path: str) -> None:
+    assert not hx.is_excluded(path)

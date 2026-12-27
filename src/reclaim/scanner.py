@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, replace
@@ -26,6 +26,7 @@ from reclaim.dirlist import (
     list_directory,
 )
 from reclaim.drives import is_network_drive
+from reclaim.excluded_rows import collapse_excluded_rows
 from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.index import InaccessibleEntry, ScanIndex, StoredStat, file_row, is_unchanged
 from reclaim.models import (
@@ -35,7 +36,11 @@ from reclaim.models import (
     FileRecord,
     recorded_attributes,
 )
-from reclaim.safety import first_matching_pattern, subtree_exclusion_match
+from reclaim.safety import (
+    directory_is_excluded,
+    first_matching_pattern,
+    subtree_exclusion_match,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -207,6 +212,52 @@ drive can itself take several seconds, and this is what keeps THAT phase from lo
 too, not just the real scan that follows it."""
 
 
+_ATTRIBUTE_DIRECTORY = 0x10
+
+
+class ExcludedScanRootError(ValueError):
+    """The folder to scan is itself excluded, or leads into an excluded folder (ADR-0058)."""
+
+
+def _is_excluded_dir(posix_path: str, patterns: Sequence[str]) -> bool:
+    """The user's exclusions against a directory's path TEXT: decided before anything about the
+    directory is read (no stat, no listing, no search for a `.git` in it)."""
+    return directory_is_excluded(posix_path, patterns)
+
+
+def _excluded_record(
+    path: Path,
+    known: Mapping[str, FileRecord],
+    *,
+    attributes: int = _ATTRIBUTE_DIRECTORY,
+    mtime: float = 0.0,
+    ctime: float = 0.0,
+) -> FileRecord:
+    """The one row an excluded folder gets (ADR-0058). Its sizes are the last known ones
+    (`known`, from the index), never a new measurement: measuring would mean listing it."""
+    last = known.get(path.as_posix().lower())
+    return FileRecord(
+        path=path,
+        is_dir=True,
+        size_bytes=0,
+        attributes=recorded_attributes(attributes),
+        ext="",
+        git_repo_root=None,
+        git_repo_clean=False,
+        mtime=mtime,
+        ctime=ctime,
+        opaque=True,
+        agg_files=last.agg_files if last is not None else 0,
+        agg_bytes=last.agg_bytes if last is not None else 0,
+        agg_physical_bytes=last.agg_physical_bytes if last is not None else 0,
+        excluded_measured_at=(
+            last.excluded_measured_at
+            if last is not None and last.excluded_measured_at is not None
+            else 0.0
+        ),
+    )
+
+
 def count_entries_fast(
     root: Path,
     *,
@@ -281,6 +332,10 @@ def count_entries_fast(
                 continue
 
             count += 1
+            if is_dir_entry and _is_excluded_dir(
+                (current_dir / entry.name).as_posix(), excluded_patterns
+            ):
+                continue  # one row in the scan, never listed (ADR-0058)
             if is_dir_entry and not is_reparse_point:
                 stack.append(current_dir / entry.name)
 
@@ -963,7 +1018,6 @@ def build_record(
 # Anything the listing can't serve at all (non-NTFS volume, network root, access denied) falls
 # back to the original scandir + `build_record` path for that directory.
 _USE_DIRECTORY_LISTING = True  # flipped off by tests that simulate failures via os.scandir/os.stat
-_ATTRIBUTE_DIRECTORY = 0x10
 # Entries the walk must still `os.stat()` (see the section comment above): directories + risky.
 _LISTING_NEEDS_STAT_ATTRIBUTES = _ATTRIBUTE_DIRECTORY | _RISK_ATTRIBUTES
 
@@ -1143,6 +1197,7 @@ def aggregate_tree(
     max_entries: int | None = None,
     on_entries: Callable[[int], None] | None = None,
     volume_serial: int | None = None,
+    excluded_patterns: Sequence[str] = (),
 ) -> OpaqueAggregate | None:
     """Iterative aggregate walk of `root` (see `OpaqueAggregate`), or `None` when the result
     would not be a COMPLETE measurement: any directory could not be listed, any entry could not
@@ -1158,8 +1213,13 @@ def aggregate_tree(
     `on_entries` receives the number of entries seen in each directory as it is processed
     (progress / ETA accounting). `volume_serial`: the walk's already-known volume serial, so the
     listing is not asked to re-read and re-validate it for every opaque root (see
-    `dirlist.list_directory`); `None` learns it from the first directory."""
+    `dirlist.list_directory`); `None` learns it from the first directory.
+
+    `excluded_patterns` (ADR-0058): a tree that is, or contains, an excluded folder is not
+    measured (`None`), so the excluded folder is never listed."""
     require_loaded("measure a folder")
+    if excluded_patterns and _is_excluded_dir(root.as_posix(), excluded_patterns):
+        return None
     try:
         # Never measure THROUGH a junction/symlink root: os.stat below would follow it.
         if os.lstat(long_path(root)).st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT:
@@ -1203,7 +1263,10 @@ def aggregate_tree(
                 if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
                     files += 1
                 elif attributes & _ATTRIBUTE_DIRECTORY:
-                    stack.append(current / name)
+                    below = current / name
+                    if excluded_patterns and _is_excluded_dir(below.as_posix(), excluded_patterns):
+                        return None
+                    stack.append(below)
                 else:
                     files += 1
                     total_bytes += size
@@ -1241,7 +1304,10 @@ def aggregate_tree(
                 if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
                     files += 1
                 elif attributes & _ATTRIBUTE_DIRECTORY:
-                    stack.append(current / entry.name)
+                    below = current / entry.name
+                    if excluded_patterns and _is_excluded_dir(below.as_posix(), excluded_patterns):
+                        return None
+                    stack.append(below)
                 else:
                     files += 1
                     total_bytes += st.st_size
@@ -1270,6 +1336,7 @@ def _collapse_if_opaque(
     cancel_event: threading.Event | None,
     tracker: _ProgressTracker | None,
     volume_serial: int | None = None,
+    excluded_patterns: Sequence[str] = (),
 ) -> FileRecord | None:
     """The opaque form of `record` (`opaque=True`, aggregates filled in) when it is a walkable
     directory named in `OPAQUE_DIR_NAMES` and its aggregate walk completed; otherwise `None` and
@@ -1287,6 +1354,7 @@ def _collapse_if_opaque(
         cancel_event=cancel_event,
         on_entries=tracker.add if tracker is not None else None,
         volume_serial=volume_serial,
+        excluded_patterns=excluded_patterns,
     )
     if aggregate is None:
         logger.info("scan.opaque_walk_incomplete", path=str(record.path))
@@ -1397,6 +1465,30 @@ def _classify_record(
         pending_upserts.append(record)
 
 
+def _excluded_entry(
+    entry: os.DirEntry[str],
+    parent: Path,
+    patterns: Sequence[str],
+    known: Mapping[str, FileRecord],
+) -> FileRecord | None:
+    """`_excluded_record` for an `os.scandir` entry that is an excluded folder, else None. Uses
+    only what the parent's own listing already returned."""
+    path = parent / entry.name
+    try:
+        if not entry.is_dir(follow_symlinks=False) or not _is_excluded_dir(
+            path.as_posix(), patterns
+        ):
+            return None
+        st = entry.stat(follow_symlinks=False)  # cached from the parent's listing on Windows
+    except OSError:
+        return (
+            _excluded_record(path, known) if _is_excluded_dir(path.as_posix(), patterns) else None
+        )
+    return _excluded_record(
+        path, known, attributes=st.st_file_attributes, mtime=st.st_mtime, ctime=st.st_ctime
+    )
+
+
 def _walk_subtree(
     start: Path,
     *,
@@ -1409,6 +1501,7 @@ def _walk_subtree(
     tracker: _ProgressTracker | None = None,
     cancel_event: threading.Event | None = None,
     excluded_patterns: Sequence[str] = (),
+    excluded_known: Mapping[str, FileRecord] | None = None,
 ) -> _SubtreeResult:
     r"""Iterative (not recursive, to avoid Python's recursion limit on deep trees) walk of one
     top-level directory and everything reachable under it without crossing a reparse point.
@@ -1436,6 +1529,7 @@ def _walk_subtree(
     mid-transaction (see `_BatchIndexWriter`'s docstring).
     """
     require_loaded("scan a folder")
+    excluded_known = excluded_known or {}
     git_cache = GitRepoCache(excluded_patterns)
     skipped: list[SkippedPath] = []
     dirs_visited = 0
@@ -1475,7 +1569,21 @@ def _walk_subtree(
                 if cancel_event is not None and cancel_event.is_set():
                     break
                 name, attributes, size, last_write, creation, id_low, id_high = item
-                if attributes & _LISTING_NEEDS_STAT_ATTRIBUTES or id_high:
+                if attributes & _ATTRIBUTE_DIRECTORY and _is_excluded_dir(
+                    posix_prefix + name, excluded_patterns
+                ):
+                    pending_upserts.append(
+                        _excluded_record(
+                            current_dir / name,
+                            excluded_known,
+                            attributes=attributes,
+                            mtime=filetime_to_unix_seconds(last_write),
+                            ctime=filetime_to_unix_seconds(creation),
+                        )
+                    )
+                    if tracker is not None:
+                        tracker.add(1)
+                elif attributes & _LISTING_NEEDS_STAT_ATTRIBUTES or id_high:
                     built = build_record_from_listing(
                         item,
                         volume_serial=volume_serial,
@@ -1496,6 +1604,7 @@ def _walk_subtree(
                         cancel_event=cancel_event,
                         tracker=tracker,
                         volume_serial=volume_serial,
+                        excluded_patterns=excluded_patterns,
                     )
                     if opaque_record is not None:
                         # Always rewritten, never compared: a directory's own (size, mtime) does
@@ -1582,6 +1691,12 @@ def _walk_subtree(
         for entry in entries:
             if cancel_event is not None and cancel_event.is_set():
                 break
+            excluded_row = _excluded_entry(entry, current_dir, excluded_patterns, excluded_known)
+            if excluded_row is not None:
+                pending_upserts.append(excluded_row)
+                if tracker is not None:
+                    tracker.add(1)
+                continue
             built = build_record(
                 entry,
                 current_dir,
@@ -1600,6 +1715,7 @@ def _walk_subtree(
                 use_listing=_USE_DIRECTORY_LISTING and not force_guard,
                 cancel_event=cancel_event,
                 tracker=tracker,
+                excluded_patterns=excluded_patterns,
             )
             if opaque_record is not None:
                 pending_upserts.append(opaque_record)  # always rewritten (ADR-0042)
@@ -1658,9 +1774,10 @@ def scan_tree(
     silently, without paying a per-file thread-hop cost on the overwhelming majority of entries
     that are never actually at risk of stalling.
 
-    `excluded_patterns` (the user's exclusions, `SafetyValidator.exclusion_patterns`): no git
-    process is started in a repo that is, is inside or contains an excluded project (it reads
-    not-clean). Default `()` = none configured; every production caller passes its own.
+    `excluded_patterns` (the user's exclusions, `SafetyValidator.exclusion_patterns`): an
+    excluded folder gets ONE row and is never listed, stat-ed or searched for a repo
+    (ADR-0058); an excluded `root` raises `ExcludedScanRootError`. No git process is started in
+    a repo that is, is inside or contains an excluded project (it reads not-clean).
 
     `cancel_event` (scan cancellation): optional, shared `threading.Event` — checked in the
     top-level loop below AND passed straight through to every `_walk_subtree` worker (same
@@ -1676,6 +1793,11 @@ def scan_tree(
     this run simply never got to. `ScanStats.cancelled` reports whether this actually happened.
     """
     require_exclusions(excluded_patterns, "scan")
+    # ADR-0058: decided from the path text, then once more on where a link in it leads.
+    if _is_excluded_dir(Path(root).absolute().as_posix(), excluded_patterns) or _is_excluded_dir(
+        Path(os.path.realpath(root)).as_posix(), excluded_patterns
+    ):
+        raise ExcludedScanRootError("this folder is on your exclusion list, so it is never scanned")
     start_time = time.monotonic()
     scanned_at = time.time()
     tracker = _ProgressTracker(
@@ -1702,6 +1824,11 @@ def scan_tree(
     ]
     if enclosing_opaque:
         index.drop_opaque_rows(enclosing_opaque)
+
+    # ADR-0058: rows an older build (or an older, shorter exclusion list) left inside an
+    # excluded folder become its one row first, so its last known size survives.
+    collapse_excluded_rows(index, excluded_patterns, under=root)
+    excluded_known = index.excluded_aggregates(root)
 
     all_skipped: list[SkippedPath] = []
     root_listed = True
@@ -1731,6 +1858,11 @@ def scan_tree(
         for entry in top_level_entries:
             if cancel_event is not None and cancel_event.is_set():
                 break
+            excluded_row = _excluded_entry(entry, root, excluded_patterns, excluded_known)
+            if excluded_row is not None:
+                pending_upserts.append(excluded_row)
+                tracker.add(1)
+                continue
             built = build_record(
                 entry,
                 root,
@@ -1749,6 +1881,7 @@ def scan_tree(
                 use_listing=_USE_DIRECTORY_LISTING and not force_guard,
                 cancel_event=cancel_event,
                 tracker=tracker,
+                excluded_patterns=excluded_patterns,
             )
             if opaque_record is not None:
                 pending_upserts.append(opaque_record)  # always rewritten (ADR-0042)
@@ -1778,6 +1911,7 @@ def scan_tree(
                     tracker=tracker,
                     cancel_event=cancel_event,
                     excluded_patterns=excluded_patterns,
+                    excluded_known=excluded_known,
                 )
                 # as_completed, not executor.map: map()'s iterator yields in SUBMISSION order,
                 # blocking on an earlier-submitted-but-still-pending directory even once every

@@ -63,3 +63,4 @@ it. These numbers are used by more than one ADR: 0032.
 | 0054 | [Exclusions fail closed: nothing walks the disk without a loaded list](0054-exclusions-fail-closed.md) |
 | 0055 | [The weekly clean stops itself before its time limit](0055-clean-time-limit.md) |
 | 0056 | [Forecast from uneven snapshots, and catch up after sign-in](0056-forecast-from-uneven-snapshots.md) |
+| 0058 | [Scans do not look inside excluded folders](0058-scans-do-not-look-inside-excluded-folders.md) |

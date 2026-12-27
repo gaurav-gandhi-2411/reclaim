@@ -170,7 +170,9 @@ def test_cli_scan_passes_the_config_exclusions_to_the_git_cache(
     with ScanIndex(tmp_path / "idx" / "index.sqlite3") as index:
         records = {r.path: r for r in index.full_inventory(under=root)}
     assert records[root / "ordinary" / "node_modules"].git_repo_clean is True
-    assert records[root / f"{_NAME}-app" / "node_modules"].git_repo_clean is False
+    # ADR-0058: the protected one is a single row; nothing in it is recorded at all.
+    assert records[root / f"{_NAME}-app"].excluded_measured_at is not None
+    assert root / f"{_NAME}-app" / "node_modules" not in records
 
 
 def test_cli_scan_without_exclusions_still_runs_git_everywhere(

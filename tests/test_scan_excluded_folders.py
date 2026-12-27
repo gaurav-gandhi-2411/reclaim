@@ -1,0 +1,348 @@
+from __future__ import annotations
+
+# ADR-0058: a scan records each excluded folder as ONE row and never looks inside it.
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from reclaim import scanner
+from reclaim.detectors import _restat_newest_mtime
+from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
+from reclaim.growth import EXCLUDED_KEY, Environment, collect_snapshot
+from reclaim.index import ScanIndex
+from reclaim.reconciliation import compute_disk_reconciliation
+from reclaim.safety import directory_is_excluded, first_matching_pattern
+from reclaim.scanner import ExcludedScanRootError, aggregate_tree, count_entries_fast, scan_tree
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+
+PATTERNS = ("*secret-proj*", "*sib-*")
+# Matches nothing on purpose: the way an older build saw the same tree.
+NONE_MATCH = ("*no-such-folder-name*",)
+EXCLUDED_DIRS = ("work/secret-proj", "work/sib-wt-eval", "secret-proj-backup")
+
+
+def _run(*command: str) -> None:
+    subprocess.run(command, check=True, capture_output=True)  # noqa: S603 -- fixed commands
+
+
+def _write(path: Path, size: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
+    root = tmp_path / "disk"
+    _write(root / "loose.txt", 10)
+    _write(root / "work/ordinary/a.txt", 100)
+    _write(root / "work/ordinary/node_modules/pkg/index.js", 200)
+    for name in EXCLUDED_DIRS:
+        _write(root / name / "private.txt", 1000)
+        _write(root / name / "deep/er/model.bin", 5000)
+        _write(root / name / "node_modules/pkg/i.js", 300)
+        (root / name / ".git").mkdir()
+    return root
+
+
+@pytest.fixture
+def index(tmp_path: Path) -> Iterator[ScanIndex]:
+    with ScanIndex(tmp_path / "db" / "index.sqlite3") as opened:
+        yield opened
+
+
+@pytest.fixture(autouse=True)
+def _db_dir(tmp_path: Path) -> None:
+    (tmp_path / "db").mkdir()
+
+
+_watch: list[str] | None = None
+
+
+def _audit(event: str, args: tuple[object, ...]) -> None:
+    if _watch is not None and event in ("open", "os.scandir", "os.listdir") and args:
+        _watch.append(f"{event}|{args[0]}")
+
+
+sys.addaudithook(_audit)  # cannot be removed; does nothing unless a test sets `_watch`
+
+
+@pytest.fixture
+def tripwire(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Every open, listing and stat during the test, as `call|path`. The interpreter's own audit
+    events catch opens and listings however they are reached; stat has no audit event, and the
+    native directory listing goes through ctypes, so those are wrapped."""
+    global _watch
+    seen: list[str] = []
+
+    def wrap(owner: object, name: str) -> None:
+        real = getattr(owner, name)
+
+        def spy(path: object, *args: object, **kwargs: object) -> object:
+            seen.append(f"{name}|{path}")
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(owner, name, spy)
+
+    for name in ("stat", "lstat"):
+        wrap(os, name)
+    for name in ("isdir", "isfile", "exists", "islink"):
+        wrap(os.path, name)
+    wrap(scanner, "list_directory")
+    _watch = seen
+    yield seen
+    _watch = None
+
+
+def _touched_inside(seen: list[str]) -> list[str]:
+    """Calls that opened/listed an excluded folder, or touched anything below one in any way."""
+    hits = []
+    for call in seen:
+        kind, _, raw = call.partition("|")
+        path = raw.replace("\\", "/").lower()
+        for name in ("secret-proj", "sib-wt-eval"):
+            at = path.find(name)
+            if at < 0:
+                continue
+            below = "/" in path[at:].rstrip("/")
+            if below or kind in ("open", "os.scandir", "os.listdir", "list_directory"):
+                hits.append(call)
+                break
+    return hits
+
+
+@pytest.mark.parametrize("native_listing", [True, False])
+@pytest.mark.parametrize("incremental", [True, False])
+def test_tripwire_nothing_inside_an_excluded_folder_is_opened_listed_or_statted(
+    tree: Path,
+    index: ScanIndex,
+    tripwire: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    native_listing: bool,
+    incremental: bool,
+) -> None:
+    monkeypatch.setattr(scanner, "_USE_DIRECTORY_LISTING", native_listing)
+    count_entries_fast(tree, excluded_patterns=PATTERNS)
+    scan_tree(tree, index, excluded_patterns=PATTERNS, incremental=incremental)
+    assert any("ordinary" in call for call in tripwire)  # the wire is live
+    assert _touched_inside(tripwire) == []
+
+
+def test_the_tripwire_itself_fires_when_the_folder_is_not_excluded(
+    tree: Path, index: ScanIndex, tripwire: list[str]
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    assert len(_touched_inside(tripwire)) > 5
+
+
+def test_an_unlistable_excluded_folder_is_not_even_noticed(tree: Path, index: ScanIndex) -> None:
+    """Windows itself as the witness: the folder denies listing, and the scan reports nothing."""
+    target = str(tree / "work" / "secret-proj")
+    user = os.environ["USERNAME"]
+    _run("icacls", target, "/deny", f"{user}:(RD)")
+    try:
+        with pytest.raises(PermissionError):
+            list(Path(target).iterdir())
+        stats = scan_tree(tree, index, excluded_patterns=PATTERNS)
+    finally:
+        _run("icacls", target, "/remove:d", user)
+    assert stats.skipped_unreadable_count == 0
+
+
+def _rows(index: ScanIndex) -> dict[str, bool]:
+    return dict(index.iter_paths())
+
+
+def test_each_excluded_folder_gets_exactly_one_row(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    base = tree.as_posix()
+    hits = sorted(p for p in _rows(index) if "secret-proj" in p or "sib-" in p)
+    assert hits == sorted(f"{base}/{name}" for name in EXCLUDED_DIRS)
+    assert rows_inside_excluded(index, PATTERNS) == {}
+    record = index.get_record(tree / "work" / "secret-proj")
+    assert record is not None
+    assert record.opaque and record.is_dir
+    assert record.excluded_measured_at == 0.0  # never measured: unknown, and said so
+    assert record.agg_bytes == 0
+    assert index.excluded_summary() == (3, 3, None)
+
+
+def test_old_rows_collapse_to_one_row_with_the_same_totals(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    logical = index.subtree_size_bytes(tree)
+    physical = index.physical_size_bytes_total(tree)
+    one = index.subtree_size_bytes(tree / "work" / "secret-proj")
+    assert one == 6300
+    inside = rows_inside_excluded(index, PATTERNS)
+    assert set(inside) == {f"{tree.as_posix()}/{n}" for n in EXCLUDED_DIRS}
+    before = len(_rows(index))
+
+    folders, removed = collapse_excluded_rows(index, PATTERNS)
+
+    assert (folders, removed) == (3, sum(inside.values()))
+    assert len(_rows(index)) == before - removed
+    assert rows_inside_excluded(index, PATTERNS) == {}
+    assert index.subtree_size_bytes(tree) == logical
+    assert index.physical_size_bytes_total(tree) == physical
+    record = index.get_record(tree / "work" / "secret-proj")
+    assert record is not None
+    assert (record.agg_bytes, record.agg_files) == (6300, 3)
+    assert record.excluded_measured_at
+    assert collapse_excluded_rows(index, PATTERNS) == (0, 0)  # idempotent
+
+
+def test_the_last_known_size_survives_scans_and_is_never_refreshed(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    first = index.get_record(tree / "work" / "secret-proj")
+    assert first is not None and first.agg_bytes == 6300
+    _write(tree / "work/secret-proj/new.bin", 9999)
+    scan_tree(tree, index, excluded_patterns=PATTERNS, incremental=False)
+    again = index.get_record(tree / "work" / "secret-proj")
+    assert again is not None
+    assert (again.agg_bytes, again.excluded_measured_at) == (6300, first.excluded_measured_at)
+
+
+def test_rows_of_a_root_scanned_directly_have_no_row_of_their_own_and_still_collapse(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree / "work" / "secret-proj", index, excluded_patterns=NONE_MATCH)
+    assert index.get_record(tree / "work" / "secret-proj") is None
+    collapse_excluded_rows(index, PATTERNS)
+    assert list(_rows(index)) == [f"{tree.as_posix()}/work/secret-proj"]
+    assert index.subtree_size_bytes(tree) == 6300
+    assert index.completed_scan_roots() == [tree / "work" / "secret-proj"]
+
+
+def test_unreadable_paths_inside_an_excluded_folder_are_forgotten_too(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    inner = f"{tree.as_posix()}/work/secret-proj/locked"
+    con = sqlite3.connect(index.db_path)
+    con.execute("INSERT INTO inaccessible_paths VALUES (?, 'x', NULL, 0, 1.0)", (inner,))
+    con.commit()
+    con.close()
+    collapse_excluded_rows(index, PATTERNS)
+    assert index.inaccessible_summary().path_count == 0
+
+
+@pytest.mark.parametrize("via", ["itself", "inside", "junction"])
+def test_scanning_an_excluded_folder_is_refused(
+    tree: Path, index: ScanIndex, tripwire: list[str], via: str
+) -> None:
+    root = tree / "work" / "secret-proj"
+    if via == "inside":
+        root = root / "deep"
+    elif via == "junction":
+        link = tree / "innocent"
+        _run("cmd", "/c", "mklink", "/J", str(link), str(root))
+        root = link
+    tripwire.clear()
+    with pytest.raises(ExcludedScanRootError):
+        scan_tree(root, index, excluded_patterns=PATTERNS)
+    assert [c for c in _touched_inside(tripwire) if not c.startswith(("stat", "lstat"))] == []
+    assert _rows(index) == {}
+
+
+def test_an_excluded_folder_inside_a_dependency_tree_is_not_measured_with_it(
+    tree: Path, index: ScanIndex, tripwire: list[str]
+) -> None:
+    _write(tree / "work/ordinary/node_modules/secret-proj/private.js", 70)
+    tripwire.clear()
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    assert _touched_inside(tripwire) == []
+    assert aggregate_tree(tree / "work/ordinary", excluded_patterns=PATTERNS) is None
+    # Walked the ordinary way instead: its other files still count.
+    assert index.subtree_size_bytes(tree / "work/ordinary") == 300
+
+
+def test_removing_the_exclusion_brings_the_folder_back(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    record = index.get_record(tree / "work" / "secret-proj")
+    assert record is not None
+    assert not record.opaque and record.excluded_measured_at is None
+    assert index.subtree_size_bytes(tree / "work" / "secret-proj") == 6300
+
+
+@pytest.mark.parametrize(
+    "pattern", ["*proj*", "*/a/proj/*", "re:/pro[jk]$", "C:/a/*", "*caf\u00e9*"]
+)
+@pytest.mark.parametrize(
+    "path", ["C:/a/proj", "C:/a/PROJ/x", "C:/a", "C:/b/pro", "D:/cafe\u0301", "D:/x y/proj.d"]
+)
+def test_the_text_only_match_agrees_with_the_general_one(path: str, pattern: str) -> None:
+    general = first_matching_pattern(path, (pattern,), is_dir=True) is not None
+    assert directory_is_excluded(path, (pattern,)) is general
+
+
+def test_a_deleted_excluded_folder_leaves_the_index(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    shutil.rmtree(tree / "work" / "secret-proj")
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    assert index.get_record(tree / "work" / "secret-proj") is None
+
+
+def test_an_index_from_an_older_build_gains_the_column(tmp_path: Path, tree: Path) -> None:
+    path = tmp_path / "db" / "old.sqlite3"
+    with ScanIndex(path) as index:
+        scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    con = sqlite3.connect(path)
+    con.execute("DROP INDEX idx_files_excluded")
+    con.execute("ALTER TABLE files DROP COLUMN excluded_measured_at")
+    con.commit()
+    con.close()
+    with ScanIndex(path, read_only=True) as old:  # the snapshot task can meet it first
+        assert old.excluded_measured_at([str(tree / "work" / "secret-proj")]) is None
+    with ScanIndex(path) as index:
+        assert collapse_excluded_rows(index, PATTERNS)[0] == 3
+
+
+def test_a_temp_folder_holding_an_excluded_one_is_never_old_enough(
+    tree: Path, index: ScanIndex, tripwire: list[str]
+) -> None:
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    child = index.get_record(tree / "work")
+    assert child is not None
+    tripwire.clear()
+    assert _restat_newest_mtime(index, child, 1.0, now=4e9) == 4e9
+    assert _touched_inside(tripwire) == []
+
+
+def test_growth_keeps_one_aggregate_line(tree: Path, index: ScanIndex) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    env = Environment(
+        profile=tree,
+        temp=tree / "none",
+        cache_paths=[],
+        project_roots=[tree / "work"],
+        volumes=[],
+        exclusions=list(PATTERNS),
+    )
+    snap = collect_snapshot(env, index=index)
+    lines = [m for m in snap.sizes if m.root.kind == "excluded"]
+    assert len(lines) == 1 and lines[0].root.path.startswith(EXCLUDED_KEY)
+    assert lines[0].bytes == 3 * 6300
+    record = index.get_record(tree / "work" / "secret-proj")
+    assert record is not None and lines[0].observed_at == record.excluded_measured_at
+    assert not any("secret" in m.root.path or "sib-" in m.root.path for m in snap.sizes)
+
+
+def test_disk_totals_still_reconcile(
+    tree: Path, index: ScanIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("reclaim.reconciliation.is_volume_root", lambda _p: True)
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    before = compute_disk_reconciliation(index, tree).indexed_bytes
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    assert compute_disk_reconciliation(index, tree).indexed_bytes == before
