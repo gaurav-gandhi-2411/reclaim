@@ -3064,14 +3064,15 @@ function renderBatchList(batches) {
   }
 }
 
-// A restore can finish with some items still in the vault: say which and why, above the list.
+// A restore can finish with some items still in the vault: say which and why. It has its own
+// place, so a reload of the list does not take it away; the next restore does.
 export function renderRestoreFailures(report) {
   const failed = (report?.items ?? []).filter((item) => !item.succeeded && !item.restore_unsupported);
+  const box = document.getElementById("restore-failures");
+  box.replaceChildren();
   if (failed.length === 0) return;
-  const box = document.createElement("div");
-  box.className = "rc-restore-blocked";
-  box.setAttribute("role", "alert");
   const title = document.createElement("p");
+  title.className = "rc-restore-blocked";
   title.textContent =
     failed.length === 1
       ? "1 item could not be restored:"
@@ -3088,7 +3089,6 @@ export function renderRestoreFailures(report) {
     more.textContent = `and ${(failed.length - 10).toLocaleString()} more.`;
     box.appendChild(more);
   }
-  document.getElementById("batch-list").prepend(box); // the next loading of the list clears it
 }
 
 async function restoreBatch(batchId) {
@@ -3099,13 +3099,14 @@ async function restoreBatch(batchId) {
     // runs in the background — pollUntilDone renders live progress (this view's loading state)
     // in place of the batch list until the restore completes or fails.
     await api(`/api/restore/${encodeURIComponent(batchId)}`, { method: "POST" });
+    renderRestoreFailures(null);
     contentEl.hidden = true;
     const status = await pollUntilDone("/api/restore/status", stateEl);
     if (status.status === "failed") {
       throw new ApiError(status.error || "restore failed", 500);
     }
-    await loadQuarantineView();
     renderRestoreFailures(status.result);
+    loadQuarantineView();
   } catch (err) {
     renderState(stateEl, "error", {
       title: `Restore failed for ${batchId}`,

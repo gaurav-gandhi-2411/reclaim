@@ -3,9 +3,11 @@ from __future__ import annotations
 # ADR-0048, now for Undo too: Windows refuses to move a folder while any program has a file in it
 # open. A brief hold (a virus scanner) is waited out. A lasting one leaves the item whole in the
 # vault, says so, and the next Undo works. The holds are real open handles, no patched rename.
+import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -111,7 +113,7 @@ def test_a_batch_behind_one_busy_program_does_not_wait_for_every_item(
 ) -> None:
     waited: list[float] = []
     monkeypatch.setattr(executor.time, "sleep", waited.append)
-    monkeypatch.setattr(executor, "_RESTORE_HOLD_BUDGET_S", 2 * sum(RENAME_HOLD_WAITS_S))
+    monkeypatch.setattr(executor, "_RESTORE_HOLD_BUDGET_S", 2 * sum(RENAME_HOLD_WAITS_S) + 0.01)
     handles = [_held(tmp_path, f"n{n}", KINDS[0]).open("rb") for n in range(5)]
     try:
         report = _restore(tmp_path)
@@ -133,3 +135,98 @@ def test_something_at_the_old_place_is_not_waited_for_or_overwritten(tmp_path: P
     assert report.files_failed == 1
     assert (tmp_path / "home/taken/new.txt").read_bytes() == b"new"
     assert _whole(tmp_path / "vault/batch/taken")
+
+
+def _refuse(
+    times: int, code: int, during: Callable[[], None] = lambda: None
+) -> Callable[..., None]:
+    """An `os.rename` that is refused with a Windows error `times` times, then the real one."""
+    real, left = os.rename, [times]
+
+    def rename(src: str, dst: str) -> None:
+        if left[0] > 0:
+            left[0] -= 1
+            during()
+            raise OSError(None, "refused", src, code)
+        real(src, dst)
+
+    return rename
+
+
+def test_waits_that_end_well_count_towards_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waited: list[float] = []
+    monkeypatch.setattr(executor.time, "sleep", waited.append)
+    monkeypatch.setattr(executor, "_RESTORE_HOLD_BUDGET_S", 0.12)
+    for n in range(4):
+        _held(tmp_path, f"n{n}", KINDS[0])
+    calls: dict[str, int] = {}
+    real = os.rename
+
+    def once(src: str, dst: str) -> None:
+        calls[src] = calls.get(src, 0) + 1
+        if calls[src] == 1:
+            raise OSError(None, "refused", src, 5)
+        real(src, dst)
+
+    monkeypatch.setattr(executor.os, "rename", once)
+    report = _restore(tmp_path)
+    assert (report.files_succeeded, report.files_failed) == (2, 2)
+    assert waited == [0.05, 0.05]
+
+
+def test_something_that_appears_at_the_old_place_while_waiting_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _held(tmp_path, "one", KINDS[1])
+    new = tmp_path / "home/one"
+
+    def appear() -> None:
+        new.mkdir(parents=True, exist_ok=True)
+        (new / "new.txt").write_bytes(b"new")
+
+    monkeypatch.setattr(executor.os, "rename", _refuse(1, 5, appear))
+    report = _restore(tmp_path)
+    assert report.files_failed == 1
+    assert [x.name for x in new.iterdir()] == ["new.txt"]
+    assert _whole(tmp_path / "vault/batch/one")
+
+
+def test_it_never_says_safe_in_the_vault_when_the_vault_copy_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _held(tmp_path, "one", KINDS[0])
+    monkeypatch.setattr(executor, "_RESTORE_HOLD_BUDGET_S", 0.0)
+    real = os.rename
+
+    def moved_but_raised(src: str, dst: str) -> None:
+        real(src, dst)
+        raise OSError(None, "refused", src, 5)
+
+    monkeypatch.setattr(executor.os, "rename", moved_but_raised)
+    (item,) = _restore(tmp_path).items
+    assert item.error is not None and "safe in the vault" not in item.error
+    assert _whole(tmp_path / "home/one")  # nothing cleaned it up
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_vault_on_another_drive_still_restores_by_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """winerror 17 (not the same drive) is no hold: no waiting, the copy path as before."""
+    copy = _held(tmp_path, "one", KINDS[1])
+    fh = copy.open("rb") if held else None
+    monkeypatch.setattr(executor.os, "rename", _refuse(99, 17))
+    try:
+        (item,) = _restore(tmp_path).items
+    finally:
+        if fh is not None:
+            fh.close()
+    assert _whole(tmp_path / "home/one")
+    if held:  # copied, but the vault copy could not be removed: both exist, and it says so
+        assert not item.succeeded
+        assert item.error is not None and "still safe in the vault" not in item.error
+    else:
+        assert item.succeeded
+        assert not (tmp_path / "vault/batch/one").exists()

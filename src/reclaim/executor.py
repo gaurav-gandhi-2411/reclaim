@@ -50,7 +50,7 @@ from reclaim.preflight import (
     check_within_allowed_scope,
     enumerate_directory_identity,
 )
-from reclaim.rename_hold import RENAME_HOLD_WAITS_S, is_hold
+from reclaim.rename_hold import HoldBudget, is_hold
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import RealProfileAccessError, assert_not_real_profile_under_pytest
 from reclaim.scanner import GitRepoCache, aggregate_tree, build_record_for_path
@@ -754,8 +754,8 @@ def _remove_source_after_copy(src: Path, dst: Path, long_src: str, *, is_dir: bo
         )
 
 
-# What one restore call may wait in all for folders that stay held: the ones after that get one
-# try each, so a batch of thousands behind one busy program still ends.
+# What one restore call may wait in all for held items: the ones after that get one try each, so
+# a batch of thousands behind one busy program still ends.
 _RESTORE_HOLD_BUDGET_S = 30.0
 
 
@@ -765,7 +765,7 @@ def _atomic_move(
     *,
     is_dir: bool,
     allow_copy_fallback: bool = True,
-    hold_waits: Sequence[float] | None = None,
+    hold_waits: Iterable[float] | None = None,
 ) -> None:
     r"""Moves `src` to `dst` with an "either fully succeeds, or `src` is left completely
     untouched with zero orphaned debris at `dst`" guarantee — never a partial state, and never
@@ -830,30 +830,26 @@ def _atomic_move(
                 "executor.vault_cleanup_incomplete", path=long_dst, error=str(cleanup_exc)
             )
 
-    for wait in hold_waits or ():
+    waits = iter(hold_waits or ())
+    while True:
         try:
             os.rename(long_src, long_dst)  # noqa: PTH104
-        except OSError as held_exc:
-            if not is_hold(held_exc):
-                break  # the try below meets it again and decides
-            time.sleep(wait)
+        except OSError as rename_exc:
+            held = is_hold(rename_exc)
+            wait = next(waits, None) if held else None
+            if wait is not None:
+                time.sleep(wait)
+                continue
+            rename_error = rename_exc  # the `as` name is unbound after this block
+            if not allow_copy_fallback or (held and hold_waits is not None):
+                # Agent artifacts (docs/specs/agent-artifacts.md): a refused rename is the OS
+                # telling us something still holds the directory. Never copy-then-delete a tree
+                # that may be live; leave it untouched and report. A restore does the same.
+                _cleanup_dst_and_empty_parent()
+                raise
+            break
         else:
             return
-    try:
-        os.rename(long_src, long_dst)  # noqa: PTH104
-    except OSError as rename_exc:
-        rename_error = rename_exc  # the `as` name is unbound after this block
-        if hold_waits is not None and is_hold(rename_exc):
-            _cleanup_dst_and_empty_parent()
-            raise
-        if not allow_copy_fallback:
-            # Agent artifacts (docs/specs/agent-artifacts.md): a refused rename is the OS
-            # telling us something still holds the directory. Never copy-then-delete a tree
-            # that may be live; leave it untouched and report.
-            _cleanup_dst_and_empty_parent()
-            raise
-    else:
-        return
 
     # ADR-0047 addendum (second review, pre-existing data loss): a rename that RAISED may still
     # have moved the entry (a redirector reporting an error after the move), so `dst` may BE the
@@ -2781,7 +2777,7 @@ def restore_batch(
     manifest_fh = _open_manifest_for_sync(resolved_manifest_path) if vault_entries else None
     total_vault_entries = len(vault_entries)
     last_heartbeat = time.monotonic()
-    waited_for_holds = 0.0
+    holds = HoldBudget(_RESTORE_HOLD_BUDGET_S)
     try:
         for index, entry in enumerate(vault_entries, start=1):
             # fix/apply-progress-feedback: interval-gated, not per-item (see `ProgressCallback`).
@@ -2874,15 +2870,19 @@ def restore_batch(
                     entry.vault_path,
                     entry.original_path,
                     is_dir=entry.is_dir,
-                    hold_waits=(
-                        RENAME_HOLD_WAITS_S if waited_for_holds < _RESTORE_HOLD_BUDGET_S else ()
-                    ),
+                    hold_waits=holds.waits(),
                     **_rename_only(entry.category_group, entry.category),
                 )
             except (OSError, VaultIntegrityError) as exc:
                 error_text = str(exc)
-                if isinstance(exc, OSError) and is_hold(exc):
-                    waited_for_holds += sum(RENAME_HOLD_WAITS_S)
+                # Say "safe in the vault" only when the disk shows it: there, and not also at
+                # the old place (a copy from another drive that could not be cleaned up).
+                if (
+                    isinstance(exc, OSError)
+                    and is_hold(exc)
+                    and entry_state(long_path(entry.vault_path)) == "present"
+                    and entry_state(long_path(entry.original_path)) == "absent"
+                ):
                     error_text = (
                         "Windows did not let it be moved back: a program has it open, or its old "
                         "folder may not be written to. It is still safe in the vault. Close the "
