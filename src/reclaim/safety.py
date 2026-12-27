@@ -961,7 +961,7 @@ class SafetyValidator:
         resolved = None if lexical else _also_resolved(path)
         if hit is None and resolved is not None:
             hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
-        if hit is None and is_dir and removes_links and _is_link(_io_path(str(path))):
+        if hit is None and removes_links and _is_link(_io_path(str(path))):
             own = [str(path), str(_canonical_path(path.parent) / path.name)]
             hit = _junction_carries(_io_path(str(path)), own, patterns)
         if hit is None and is_dir:

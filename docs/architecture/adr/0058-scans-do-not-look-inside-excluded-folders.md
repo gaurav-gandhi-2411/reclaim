@@ -99,10 +99,12 @@ An exclusion written as a folder path now covers the folder, not only that spell
   too: a move to another drive would have copied what is behind it.
 - **The vault.** Before a folder in the vault is deleted for good, what is in it is checked against
   today's list, under its old path, as recorded and as it really is now. Where the vault itself lies
-  plays no part, nor does what is at the old path today. Links in the copy are matched by name and
+  plays no part, nor does what is in a folder at the old path today. Links in the copy are matched by name and
   not gone through: only the link goes. Before, only the old path of the folder itself was checked, so
   something in it that was excluded later was lost. As with every other refusal, that purge deletes
   nothing. A copy that cannot be read completely is kept and reported as failed, and the others go.
+- **The old copy after a relocation** is checked the same way before it is deleted. Before, something
+  excluded that was only left in the old copy could go, after a confirmation that files are missing.
 - **The assistant's model search** no longer enters an excluded folder through a junction.
 - **What it touches.** Finding where an entry leads opens that folder to ask for its path. Nothing in
   it is listed or read. Entries that are only a name (`project_names`) are never looked up.
@@ -121,6 +123,8 @@ Limits that remain:
   excluded that appears during the deletions is not seen.
 - A file that went to the vault through a junction which has been removed since is known only by its
   old path. An exclusion of the target does not keep it there.
+- A move to a vault on another drive stores what is behind a link as ordinary files, known only by
+  their old path. An exclusion of the real place, added later, keeps that place but not the copy.
 - The list is read when the app starts. A new entry in `config.toml` needs a restart.
 - A junction to a whole drive makes the entry cover that drive.
 - An entry on a mapped network drive is not looked up, because a server that is gone can take a
