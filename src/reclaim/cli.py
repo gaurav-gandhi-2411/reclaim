@@ -25,6 +25,11 @@ from reclaim.config import Config, exclusion_patterns, load_config, load_effecti
 from reclaim.dedup import generate_duplicate_candidates, materiality_exclusion_stats
 from reclaim.detectors import generate_candidates
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
+from reclaim.exclusion_guard import (
+    ExclusionsNotLoadedError,
+    refusal_text,
+    require_exclusions,
+)
 from reclaim.executor import (
     DEFAULT_MANIFEST_PATH,
     BatchNotFoundError,
@@ -82,6 +87,7 @@ _DB_HELP = (
 _DEFAULT_CONFIG_PATH = default_config_path()
 _DEFAULT_HOST = "127.0.0.1"
 _DEFAULT_PORT = 8420
+_DIGEST_FRAGMENT = "/#digest"  # read by app.js
 
 # Hardcoded rather than read via `importlib.metadata.version("reclaim")`: the Nuitka standalone
 # build (packaging/build_installer.ps1) never bundles a dist-info directory, so that lookup
@@ -628,6 +634,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "server is up — the one-command way to launch Reclaim as an installed tool.",
     )
     _add_serve_like_arguments(dashboard_parser)
+    dashboard_parser.add_argument(
+        "--open-digest",
+        action="store_true",
+        help='Open the page at "Your week". This is what the weekly notification\'s button '
+        "runs, through the registered 'reclaim-digest:' link; a dashboard that is already "
+        "running is used instead of starting another one.",
+    )
 
     mcp_serve_parser = subparsers.add_parser(
         "mcp-serve",
@@ -783,6 +796,54 @@ def _load_config_or_none(
         return None
 
 
+# The only commands that may run without an exclusion list: `mode` reads and writes its own log and
+# never looks at the user's files. Everything else, a future command included, passes the gate.
+COMMANDS_WITHOUT_EXCLUSIONS = frozenset({"mode"})
+
+
+def _exclusions_gate(args: argparse.Namespace) -> int | None:
+    """ADR-0054: the one place every command passes before it runs. Returns an exit code when the
+    command must not start because the exclusion list is missing or empty, else None.
+
+    A config.toml that cannot be parsed is left to the commands that load it themselves (they
+    refuse, in their own words and records); a command with no `--config` of its own is refused
+    here."""
+    if args.command in COMMANDS_WITHOUT_EXCLUSIONS:
+        return None
+    own_config: Path | None = getattr(args, "config", None)
+    config_path = own_config if own_config is not None else default_config_path()
+    try:
+        config = load_config(config_path if config_path.exists() else None)
+    except (ValueError, OSError) as exc:
+        if own_config is not None:
+            return None
+        print(  # noqa: T201
+            f"reclaim {args.command}: config.toml is invalid ({config_path}): {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        require_exclusions(exclusion_patterns(config), args.command)
+    except ExclusionsNotLoadedError:
+        print(f"reclaim {args.command}: {refusal_text(config_path)}", file=sys.stderr)  # noqa: T201
+    else:
+        return None
+    # The scheduled runs also leave a record, so the dashboard says the task is failing.
+    if args.command == "check-disk-space":
+        from reclaim.notifications import DEFAULT_STATE_PATH
+
+        state = args.state if args.state is not None else DEFAULT_STATE_PATH
+        task_health.record_run("disk_check", "exclusions_missing", ok=False, directory=state.parent)
+    elif args.command == "growth" and getattr(args, "scheduled", False):
+        db: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
+        task_health.record_run(
+            "growth_snapshot", "exclusions_missing", ok=False, directory=db.parent
+        )
+    elif args.command == "auto-clean":
+        _auto_clean_status_json(args, "error", "exclusions_missing")
+    return 1
+
+
 def _on_scan_progress_printer(processed: int, _estimated_total: int | None, elapsed: float) -> None:
     """Wave 1 finding #2 (2026-07-30 real-disk diagnosis): the raw `reclaim scan` CLI command
     used to call `scan_tree` with no `on_progress` at all -- a real 2.67M-file scan sat silent
@@ -867,11 +928,20 @@ def _run_index_prune(args: argparse.Namespace) -> int:
     if args.vacuum and not args.apply:
         print("reclaim index-prune: --vacuum requires --apply.", file=sys.stderr)  # noqa: T201
         return 2
+    config = _load_config_or_none("index-prune", default_config_path())
+    if config is None:
+        return 1
     roots = [Path(root).as_posix() for root in args.root] if args.root else None
     size_before = args.db.stat().st_size
     try:
         with ScanIndex(args.db) as index:
-            report = prune_dead_rows(index, apply=args.apply, root_prefixes=roots, deep=args.deep)
+            report = prune_dead_rows(
+                index,
+                apply=args.apply,
+                root_prefixes=roots,
+                deep=args.deep,
+                excluded_patterns=exclusion_patterns(config),
+            )
             if args.apply and report.dead_rows:
                 # Same reason a scan refreshes them: planner statistics describe the table as
                 # it was; a large delete changes row counts per prefix.
@@ -886,7 +956,8 @@ def _run_index_prune(args: argparse.Namespace) -> int:
         f"reclaim index-prune: {verb} {report.dead_rows} of {report.rows_examined} rows "
         f"({report.dead_bytes} bytes); {report.dirs_checked} directories checked, "
         f"{report.dirs_missing} missing; {report.unknown_rows_kept} rows kept because their "
-        f"existence could not be verified; {report.seconds:.1f}s"
+        f"existence could not be verified; {report.excluded_rows_kept} rows in excluded "
+        f"folders kept without looking; {report.seconds:.1f}s"
     )
     for prefix, count in report.dead_by_prefix.most_common(10):
         print(f"reclaim index-prune:   {count:>9} dead rows under {prefix}")  # noqa: T201
@@ -1560,8 +1631,10 @@ def _record_autoclean_state(
         previous,
         plan,
         native,
-        [spec.key for spec in regenerable.NATIVE_TOOLS],
+        regenerable.ITEM_KEYS,
         autoclean_state.utc_now(),
+        other_items=[item.key for item in items if item.kind != "native_command"],
+        unfinished=getattr(response, "unfinished", []),
     )
     try:
         autoclean_state.write_state(new_state, autoclean_state.default_state_path())
@@ -1577,9 +1650,9 @@ def _auto_clean_status_json(
     are not JSON; KeyboardInterrupt/SystemExit are deliberately not caught). Paths that never
     reach the run's own response write this minimal, schema-stable object instead: `status`
     ("skipped" | "error"; `--reconcile-task` adds "ok"), `reason` (autoclean_disabled |
-    nothing_to_do | busy | config_invalid | elevated | run_failed; `--reconcile-task` adds
-    task_registered), `applied` (always false -- nothing ran) and, for exceptions,
-    `error_type` (the exception class name only: the text may hold paths, so it stays on
+    nothing_to_do | busy | config_invalid | exclusions_missing | elevated | run_failed;
+    `--reconcile-task` adds task_registered), `applied` (always false -- nothing ran) and, for
+    exceptions, `error_type` (the exception class name only: the text may hold paths, so it stays on
     stderr). The normal-path document is the `RegenerableCleanResponse` and has no `status` key.
     Human text goes to stderr."""
     if not args.json:
@@ -1686,10 +1759,11 @@ def _run_auto_clean(args: argparse.Namespace) -> int:
 
 def _digest_growth_line(config: Config) -> str | None:
     """The week's growth sentence for the weekly toast (ADR-0053); None when there is nothing to
-    say. `recent_growth_line` never raises and only reads the stored snapshots."""
+    say. `recent_growth_line` never raises and only reads the stored snapshots, which are older
+    than the clean that just ran: the line says so, or it would contradict "Freed X"."""
     from reclaim import digest, growth_alerts
 
-    return growth_alerts.recent_growth_line(
+    line = growth_alerts.recent_growth_line(
         config,
         data_root() / "data" / "growth.sqlite3",
         time.time(),
@@ -1697,6 +1771,7 @@ def _digest_growth_line(config: Config) -> str | None:
         window_h=digest.WINDOW_H,
         max_end_age_h=config.growth.view_max_end_age_h,
     )
+    return None if line is None else f"Before this clean: {line}"
 
 
 def _run_auto_clean_inner(args: argparse.Namespace) -> int:
@@ -1747,9 +1822,8 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     scheduled_state: autoclean_state.AutoCleanState | None = None
     plan: autoclean_state.ScheduledRunPlan | None = None
     if args.scheduled and apply:
-        known_tools = [spec.key for spec in regenerable.NATIVE_TOOLS]
         scheduled_state = autoclean_state.read_state(
-            autoclean_state.default_state_path(), known_tools=known_tools
+            autoclean_state.default_state_path(), known_tools=regenerable.ITEM_KEYS
         )
         plan = autoclean_state.decide_scheduled_run(scheduled_state, autoclean_state.utc_now())
         if plan.mode == "noop":
@@ -1772,6 +1846,9 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             only_keys=plan.only_keys if plan is not None else None,
             pytest_temp=pytest_temp,
             trigger="auto-clean-scheduled" if args.scheduled else "auto-clean-manual",
+            time_budget_seconds=(
+                regenerable.SCHEDULED_RUN_BUDGET_SECONDS if args.scheduled and apply else None
+            ),
         )
     except service.RegenerableCleanBusyError as exc:
         print(f"reclaim auto-clean: {exc}", file=sys.stderr)  # noqa: T201
@@ -1845,6 +1922,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.bytes_removed > 0
             or response.files_skipped_in_use > 0
             or response.entries_failed > 0
+            or response.unfinished
         )
     ):
         # The exit code stays 0 for item-level partials (F5, ADR-0047); the toast carries the count.
@@ -1854,11 +1932,12 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.files_skipped_in_use,
             response.entries_failed,
             _digest_growth_line(config) if args.scheduled else None,
+            stopped=bool(response.unfinished),
         )
     return 0
 
 
-def _run_serve(args: argparse.Namespace, *, open_browser: bool = False) -> int:
+def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment: str = "") -> int:
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
@@ -1914,7 +1993,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False) -> int:
         # elapses the server is up in the near-totality of real runs (startup is sub-second);
         # if it isn't, the browser's own connection retry/error page covers the gap, same as
         # opening a bookmark half a second before your server finishes starting normally would.
-        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+        threading.Timer(1.0, webbrowser.open, args=(url + fragment,)).start()
     try:
         uvicorn.run(app, host=args.host, port=args.port)
     except OSError as exc:
@@ -1943,7 +2022,19 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False) -> int:
 
 
 def _run_dashboard(args: argparse.Namespace) -> int:
-    return _run_serve(args, open_browser=True)
+    if not getattr(args, "open_digest", False):
+        return _run_serve(args, open_browser=True)
+    from reclaim import tray
+
+    if tray.DefaultActions.dashboard_is_up(args.host, args.port):
+        try:
+            assert_not_elevated()  # or the browser would run elevated too
+        except ElevatedProcessError as exc:
+            print(f"reclaim dashboard: {exc}", file=sys.stderr)  # noqa: T201
+            return 1
+        tray._open_browser(f"http://{args.host}:{args.port}{_DIGEST_FRAGMENT}")
+        return 0
+    return _run_serve(args, open_browser=True, fragment=_DIGEST_FRAGMENT)
 
 
 def _run_mcp_serve(args: argparse.Namespace) -> int:
@@ -2294,6 +2385,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
             # The command loads the same config next and reports the problem in its own words.
             args.db = _DEFAULT_DB_PATH
+    refused = _exclusions_gate(args)
+    if refused is not None:
+        return refused
     if args.command == "scan":
         return _run_scan(args)
     if args.command == "agent-artifacts":

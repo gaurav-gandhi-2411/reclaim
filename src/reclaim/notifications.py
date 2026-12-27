@@ -52,6 +52,11 @@ DEFAULT_STATE_PATH = data_root() / "data" / "notification_state.json"
 _SECONDS_PER_HOUR = 3600.0
 _SECONDS_PER_DAY = 86400.0
 
+# The weekly toast's button: opens the dashboard at the digest (ADR-0053). Registered by
+# packaging/reclaim.iss [Registry] with a fixed command that takes nothing from the URI.
+DIGEST_SCHEME = "reclaim-digest"
+DIGEST_LAUNCH_URI = f"{DIGEST_SCHEME}:open"
+
 # The custom URI scheme the toast's Snooze button launches (via `ToastButton(launch=...)`'s
 # OS-level protocol activation -- see this module's own docstring above for why protocol
 # activation, not an in-process on_activated callback, is the right mechanism for a short-lived
@@ -214,6 +219,9 @@ def apply_snooze(
     return updated
 
 
+_FUTURE_SKEW_S = 600.0
+
+
 def is_snoozed(state: NotificationState, *, now: float) -> bool:
     """True while `now` is still before a previously-recorded `snoozed_until` -- pure, so it's
     trivially testable without touching the filesystem."""
@@ -225,7 +233,8 @@ def _should_renotify(state: NotificationState, *, now: float, renotify_after_hou
     fired) to fire again for a still-crossed threshold. This is the debounce spec item 2 asks
     for: a scheduled task running several times a day must not re-fire the same
     threshold-crossing alert on every single run while the disk stays full."""
-    if state.last_notified_at is None:
+    # a time in the future (a corrected clock, a damaged file) must not silence the alert for good
+    if state.last_notified_at is None or state.last_notified_at > now + _FUTURE_SKEW_S:
         return True
     return (now - state.last_notified_at) >= (renotify_after_hours * _SECONDS_PER_HOUR)
 
@@ -441,7 +450,10 @@ def send_growth_toast(text: str) -> bool:
 
 
 def autoclean_toast_body(
-    freed_bytes: int, percent_used: float | None, entries_failed: int = 0
+    freed_bytes: int,
+    percent_used: float | None,
+    entries_failed: int = 0,
+    stopped: bool = False,
 ) -> str:
     """`Freed X, C: now Y% used.` -- the second half is omitted when usage is unknown. When
     entries failed, ` N item(s) could not be removed.` is appended (F5, ADR-0047: the exit code
@@ -455,14 +467,33 @@ def autoclean_toast_body(
     if entries_failed > 0:
         noun = "item" if entries_failed == 1 else "items"
         body += f" {entries_failed:,} {noun} could not be removed."
+    if stopped:
+        body += " Stopped at the time limit; the rest is left for the next clean."
     return body
 
 
-def autoclean_toast_title(freed_bytes: int, entries_failed: int = 0) -> str:
+def autoclean_toast_title(freed_bytes: int, entries_failed: int = 0, stopped: bool = False) -> str:
     """ "Reclaim cleaned your disk" is false when nothing was freed and items failed: say so."""
     if freed_bytes <= 0 and entries_failed > 0:
         return f"{PRODUCT_NAME} could not clean some items"
+    if stopped:
+        return f"{PRODUCT_NAME} did not finish cleaning"
     return f"{PRODUCT_NAME} cleaned your disk"
+
+
+def digest_link_registered() -> bool:
+    """Whether Windows knows what to do with `DIGEST_LAUNCH_URI`. Only the installer registers
+    it, so a copy run from source, or one updated without the installer, shows no button
+    rather than one that asks which app to use."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, rf"Software\Classes\{DIGEST_SCHEME}\shell\open\command"
+        ):
+            return True
+    except OSError:
+        return False
 
 
 def send_autoclean_toast(
@@ -471,6 +502,8 @@ def send_autoclean_toast(
     skipped_in_use: int,
     entries_failed: int = 0,
     growth_line: str | None = None,
+    *,
+    stopped: bool = False,
 ) -> bool:
     """Fires the "weekly auto-clean finished" toast (ADR-0034). Same reliability posture as
     `send_disk_space_toast`: NEVER raises, `windows_toasts` imported lazily, `True` only means
@@ -493,12 +526,17 @@ def send_autoclean_toast(
         ensure_toast_aumid()
         toaster = InteractableWindowsToaster(PRODUCT_NAME, TOAST_AUMID)
         lines: list[str | None] = [
-            autoclean_toast_title(freed_bytes, entries_failed),
-            autoclean_toast_body(freed_bytes, percent_used, entries_failed),
+            autoclean_toast_title(freed_bytes, entries_failed, stopped),
+            autoclean_toast_body(freed_bytes, percent_used, entries_failed, stopped),
         ]
         if growth_line:
             lines.append(growth_line)
-        return _show_toast_checked(toaster, Toast(lines))
+        toast = Toast(lines)
+        if digest_link_registered():
+            from windows_toasts import ToastButton
+
+            toast.AddAction(ToastButton("See your week", launch=DIGEST_LAUNCH_URI))
+        return _show_toast_checked(toaster, toast)
     except Exception:
         logger.info("notifications.autoclean_toast_failed", exc_info=True)
         return False

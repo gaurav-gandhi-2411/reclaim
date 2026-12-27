@@ -9,12 +9,21 @@ from mcp_gates import auto_approve
 from test_mcp import _build_power_mode_state, _poll_scan_status_until_completed, _write
 
 from reclaim import relocate
+from reclaim.api import relocate_routes
 from reclaim.api.relocate_routes import journal_dir as relocate_journal_dir
 from reclaim.api.relocate_routes import relocation_candidates
 from reclaim.config import CategoriesConfig, Config, DevArtifactsConfig, ExclusionsConfig
+from reclaim.mcp import server as mcp_server
 from reclaim.mcp.server import build_mcp_server
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="scanner targets Windows/NTFS only")
+
+
+@pytest.fixture(autouse=True)
+def _one_fixture_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Reading this machine's real drive list is refused under pytest (ADR-0054)."""
+    for module in (mcp_server, relocate_routes):
+        monkeypatch.setattr(module, "list_fixed_drives", lambda: [Path(tmp_path.anchor)])
 
 
 def _config() -> Config:

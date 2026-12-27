@@ -124,3 +124,26 @@ Facts found in the code before deciding (all on `main`, 20 Dec 2026):
   scheduled run already re-reads.
 - **File-change notification** (`ReadDirectoryChangesW`) instead of a timer: instant updates, but a
   handle and a wait loop for state that changes every few hours.
+
+## Addendum (26 Dec 2026, second review)
+
+- **The window is a hidden top-level window, not a message-only one.** Explorer announces a new taskbar
+  with a broadcast, which message-only windows never receive, so the icon was gone for good after an
+  Explorer restart. Checked with a real window and a real broadcast on a private desktop.
+- **A refused icon is tried again every 10 seconds**, and the 5-minute timer puts back an icon that
+  disappeared. At sign-in this process can start before the taskbar exists.
+- **No double-click action.** Its first click already opens the menu; the second then closed the menu or
+  started a second dashboard. A dashboard that is still starting is not started twice.
+- **A failed menu action shows a notification.** "Pause auto-clean" that failed left no trace.
+- "Today" and "yesterday" follow the user's calendar, the percentage is rounded down so it never
+  contradicts the icon, and an unreadable record reads "unknown" instead of "none recorded yet".
+- The Win32 layer now has tests, driven through its window procedure with stand-ins. `run` refuses under
+  pytest.
+
+## Addendum (27 Dec 2026): starts at sign-in
+
+- The installer adds a per-user `Run` entry (`reclaim.exe tray`). It opens no window, because the exe is
+  built with `--windows-console-mode=attach`. The user can switch it off under Settings > Apps > Startup.
+- A first install does not start the tray; the next sign-in does.
+- An upgrade asks a running tray to close through its own window, then starts the new one.
+- The uninstaller already ended every `reclaim.exe` before removing files; it now removes the entry too.

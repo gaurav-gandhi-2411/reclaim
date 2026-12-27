@@ -166,15 +166,19 @@ def _manifest_entries(tmp_path: Path) -> list[dict]:  # type: ignore[type-arg]
     return [json.loads(x) for f in files for x in f.read_text("utf-8").splitlines() if x.strip()]
 
 
-def test_folder_unlistable_only_at_walk_time_keeps_its_contents(
+@pytest.mark.parametrize("fails", [1, 2, 3])
+def test_folder_unlistable_only_once_keeps_its_contents(
+    fails: int,
     machine: Machine,
     config_on: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Unlistable on the walk, listable a moment later: its contents were never examined, so they
-    must survive (review of #274: a mutant that rmtree'd the folder survived the other tests,
-    because they keep the folder unlistable for every scandir, rmtree's included)."""
+    """Unlistable once, listable a moment later: its contents were not examined, so they must
+    survive (review of #274: a mutant that rmtree'd the folder survived the other tests, because
+    they keep the folder unlistable for every scandir, rmtree's included). Listing 1 is the first
+    look for a repository, 2 the age scan, 3 the delete walk. Only the first may fail without
+    consequence: the age scan reads the same folder again and looks for a repository too."""
     real = os.scandir
     listings: list[str] = []
 
@@ -182,9 +186,7 @@ def test_folder_unlistable_only_at_walk_time_keeps_its_contents(
         p = os.fspath(path)
         if p.endswith("old_build"):
             listings.append(p)
-            # Listing 1 is the planner's age scan (`_scan_tree`), listing 2 the delete walk
-            # (`_delete_tree_contents`): fail only the walk's, so any later listing succeeds.
-            if len(listings) == 2:
+            if len(listings) == fails:
                 raise PermissionError("no list, once")
         return real(path)
 
@@ -192,25 +194,31 @@ def test_folder_unlistable_only_at_walk_time_keeps_its_contents(
 
     doc = _run(machine, config_on, capsys)
 
-    assert len(listings) >= 2, "the delete walk listed the folder"
+    assert len(listings) >= fails
+    if fails == 1:
+        assert not (machine.temp / "old_build").exists()
+        return
     assert (machine.temp / "old_build" / "artifact.bin").exists()
     assert doc["entries_failed"] == 1, _failed_paths(doc)
 
 
-def test_empty_unlistable_folder_is_still_removed(
+def test_a_tree_with_an_unlistable_folder_is_left_whole(
     machine: Machine,
     config_on: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The fix changes counting only: the rmdir is still attempted on an unlistable folder, so an
-    empty one goes (review of #274: skipping the rmdir survived the other tests)."""
+    """Nobody can tell what is in the unlistable folder (a repository, something from yesterday),
+    so nothing of the tree goes. With exclusions loaded this was already so; the age scan now
+    says the same instead of ignoring the folder."""
     (machine.temp / "old_build" / "emptyu").mkdir()
     _unlistable(monkeypatch, "emptyu")
 
-    _run(machine, config_on, capsys)
+    doc = _run(machine, config_on, capsys)
 
-    assert not (machine.temp / "old_build" / "emptyu").exists()
+    assert (machine.temp / "old_build" / "emptyu").is_dir()
+    assert (machine.temp / "old_build" / "artifact.bin").exists()
+    assert doc["entries_failed"] == 1, _failed_paths(doc)
 
 
 def test_unlistable_folder_has_one_failed_manifest_line_and_no_deleted_line(

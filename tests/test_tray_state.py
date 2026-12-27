@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from reclaim import tray_icons, tray_state
 from reclaim.tray_state import (
+    LAST_CLEAN_UNREADABLE,
     DiskUsage,
     GrowthSummary,
     LastClean,
@@ -132,6 +133,10 @@ def test_menu_pause_item_when_auto_clean_is_off_or_unknown() -> None:
             "Last weekly clean: 6 days ago (2 tools still in use)",
         ),
         (LastClean(NOW + timedelta(days=2)), "Last weekly clean: date unreadable"),
+        (LastClean(NOW + timedelta(seconds=1)), "Last weekly clean: today"),
+        # 23:00 the evening before is less than 24 h ago and still not today
+        (LastClean(NOW - timedelta(hours=13)), "Last weekly clean: yesterday"),
+        (LAST_CLEAN_UNREADABLE, "Last weekly clean: unknown (its record cannot be read)"),
     ],
 )
 def test_last_clean_label(last: LastClean | None, expected: str) -> None:
@@ -165,3 +170,16 @@ def test_placeholder_icons_are_distinct_opaque_shapes(state: str) -> None:
 def test_the_four_icons_differ_in_colour_and_shape() -> None:
     renders = {s: tray_icons.render_icon_bgra(s) for s in ("ok", "warn", "critical", "unknown")}  # type: ignore[arg-type]
     assert len(set(renders.values())) == 4
+
+
+def test_days_follow_the_users_calendar_not_utc() -> None:
+    east = timezone(timedelta(hours=5, minutes=30))
+    morning = datetime(2026, 12, 20, 1, 0, tzinfo=east)  # 19:30 UTC the day before
+    late = datetime(2026, 12, 19, 16, 0, tzinfo=UTC)  # 21:30 there, the evening before
+    assert last_clean_label(LastClean(late), morning) == "Last weekly clean: yesterday"
+
+
+def test_the_percentage_is_rounded_down_so_it_never_contradicts_the_icon() -> None:
+    almost = inputs(disk=DiskUsage("C:", 1000, 799))
+    assert icon_state(almost.disk) == "ok"
+    assert "79% used" in tooltip_text(almost, PRODUCT)

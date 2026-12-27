@@ -162,6 +162,9 @@ def test_excluded_folder_is_never_listed_or_named(tmp_path: Path) -> None:
         def opaque_aggregates(self, *_: object, **__: object) -> list[tuple[str, int, float]]:
             return []
 
+        def last_completed_scan_at(self) -> float | None:
+            return None
+
     snap = collect_snapshot(env, list_fn=fs, disk_usage=_usage, index=StubIndex())  # type: ignore[arg-type]
     assert not any("secret" in c.lower() for c in fs.calls)
     assert not any("secret" in m.root.path.lower() for m in snap.sizes)
@@ -242,6 +245,9 @@ def test_opaque_roots_come_from_index_with_scan_time(tmp_path: Path) -> None:
 class _ExcludedIndex:
     """Index stub: the excluded folders hold 4242 bytes, nothing is opaque."""
 
+    def last_completed_scan_at(self) -> float | None:
+        return 7.0
+
     def subtree_size_bytes(self, path: Path) -> int:
         return 4242 if "secret-app" in str(path) else 0
 
@@ -289,7 +295,11 @@ def test_excluded_aggregate_has_the_excluded_kind_and_key(tmp_path: Path) -> Non
     fs.add(str(tmp_path / "home"))
     snap = collect_snapshot(env, list_fn=fs, disk_usage=_usage, index=_ExcludedIndex())  # type: ignore[arg-type]
     agg = next(m for m in snap.sizes if m.root.label == "Excluded projects")
-    assert (agg.root.kind, agg.root.path) == ("excluded", growth.EXCLUDED_KEY)
+    assert (agg.root.kind, agg.root.path) == (
+        "excluded",
+        growth.excluded_key(["*secret-app*"]),
+    )
+    assert agg.observed_at == 7.0  # as old as the index scan it was read from
 
 
 def _junction(link: Path, target: Path) -> None:
@@ -363,6 +373,9 @@ def test_cache_root_below_a_junction_into_an_excluded_tree_is_not_walked(tmp_pat
 
 class _OpaqueIndex:
     """Index stub with fixed opaque roots; a subtree under `secret-app` holds 9 GiB."""
+
+    def last_completed_scan_at(self) -> float | None:
+        return 7.0
 
     def __init__(self, rows: list[tuple[str, int, float]]) -> None:
         self.rows = rows
@@ -1012,3 +1025,91 @@ def test_cli_snapshot_then_report_smoke(tmp_path: Path, capsys: pytest.CaptureFi
     assert '"rows"' in capsys.readouterr().out
     assert cli.main([*args, "report"]) == 0
     assert "reclaim growth report" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- review of 2026-12-26
+
+
+@pytest.mark.parametrize(
+    ("patterns", "slug"),
+    [
+        (["*secret_proj*"], "C--work-secret-proj"),
+        (["*/work/hidden.app/*"], "C--Users-g-work-hidden-app"),
+        ([r"re:work[\\/]hidden"], "C--Users-g-work-hidden"),
+    ],
+    ids=["underscore", "deny-path-glob", "regex"],
+)
+def test_the_scratch_folder_of_an_excluded_project_is_never_listed_measured_or_named(
+    tmp_path: Path, patterns: list[str], slug: str
+) -> None:
+    fs = FakeFS()
+    home = tmp_path / "home"
+    temp = home / "Temp"
+    claude = str(temp / "claude")
+    history = str(home / ".claude" / "projects")
+    fs.add(str(home), (".claude", DIR, 0), ("Temp", DIR, 0))
+    fs.add(str(home / ".claude"), ("projects", DIR, 0))
+    fs.add(history, (slug, DIR, 0), ("C--work-fine", DIR, 0))
+    fs.add(os.path.join(history, "C--work-fine"), ("f", 0, 11))
+    fs.add(os.path.join(history, slug), ("f", 0, 1000))
+    fs.add(str(temp), ("claude", DIR, 0))
+    fs.add(claude, (slug, DIR, 0), ("C--work-fine", DIR, 0))
+    fs.add(os.path.join(claude, "C--work-fine"), ("s1", DIR, 0))
+    fs.add(os.path.join(claude, "C--work-fine", "s1"), ("f", 0, 7))
+    fs.add(os.path.join(claude, slug), ("s2", DIR, 0))
+    fs.add(os.path.join(claude, slug, "s2"), ("f", 0, 1000))
+    env = _env(tmp_path, volumes=[], temp=temp, cache_paths=[str(temp)], exclusions=patterns)
+    snap = collect_snapshot(env, list_fn=fs, disk_usage=_usage)
+    assert not any(slug.lower() in call.lower() for call in fs.calls), fs.calls
+    assert not any(slug.lower() in str(m.root).lower() for m in snap.sizes)
+    sizes = {m.root.path: m.bytes for m in snap.sizes}
+    assert sizes[str(temp)] == 7  # nor counted under the generic name of the folder it sits in
+    assert sizes[str(home / ".claude")] == 11
+
+
+def test_hide_excluded_checks_names_and_slugs_for_every_consumer() -> None:
+    base = "C:\\Users\\g\\AppData\\Local\\Temp\\claude\\"
+    slug = "C--work-secret-proj"
+    series = {
+        r.path: growth.KeySeries(r, [(0.0, 1)])
+        for r in (
+            Root(f"{base}{slug}\\s1", "scratch", f"{slug}\\s1", slug, "s1"),
+            Root(f"{base}{slug}\\s2", "opaque", ".venv"),  # only the path carries the slug
+            Root(f"{base}C--work-fine\\s3", "scratch", "x", "C--work-fine", "s3"),
+            Root("C:\\", "volume", "C:\\"),
+        )
+    }
+    left = growth.hide_excluded(series, ["*secret_proj*"])
+    assert sorted(ks.root.label for ks in left.values()) == ["C:\\", "x"]
+
+
+def test_a_damaged_row_costs_only_its_own_sample(tmp_path: Path) -> None:
+    db = tmp_path / "g.sqlite3"
+    root = Root("C:\\", "volume", "C:\\")
+    with GrowthStore(db) as store:
+        for t in (1.0, 2.0, 3.0, 4.0):
+            store.write(Snapshot(t, 1.0, True, [Measurement(root, int(t) * 10)]))
+        store._conn.execute("UPDATE sizes SET bytes = 'x' WHERE snapshot_id = 2")
+        store._conn.execute("UPDATE sizes SET observed_at = 9e999 WHERE snapshot_id = 3")
+        store._conn.commit()
+        assert store.load_series()["C:\\"].points == [(1.0, 10), (4.0, 40)]
+
+
+def test_a_newly_listed_parent_does_not_make_its_folders_new() -> None:
+    def ks(path: str, kind: str, first: float) -> growth.KeySeries:
+        return growth.KeySeries(Root(path, kind, Path(path).name), [(first, 5), (9.0, 6)])
+
+    series = {
+        k.root.path: k
+        for k in (
+            ks("C:\\old\\a", "toplevel", 1.0),
+            ks("C:\\old\\b", "toplevel", 5.0),
+            ks("C:\\added-root\\c", "toplevel", 5.0),
+            ks("C:\\cache", "cache", 5.0),
+        )
+    }
+    out = growth.with_new_folders(series, [1.0, 3.0, 5.0, 9.0])
+    assert out["C:\\old\\b"].points[:3] == [(1.0, 0), (3.0, 0), (5.0, 5)]
+    assert out["C:\\old\\b"].root.label == "b (new folder)"
+    for same in ("C:\\old\\a", "C:\\added-root\\c", "C:\\cache"):
+        assert out[same] is series[same]

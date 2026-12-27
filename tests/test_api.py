@@ -201,6 +201,23 @@ def test_license_route_serves_the_data_deletion_notice_then_the_license(tmp_path
     assert response.text.rstrip().endswith("limitations under the License.")
 
 
+def test_license_pages_open_whatever_folder_the_dashboard_was_started_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The toast button starts the app with System32 as its folder: both pages were 404."""
+    install, elsewhere = tmp_path / "install", tmp_path / "elsewhere"
+    install.mkdir()
+    elsewhere.mkdir()
+    for name in ("LICENSE", "NOTICE", "NOTICES.md"):
+        (install / name).write_text(f"{name} text", encoding="utf-8")
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    monkeypatch.setattr("reclaim.api.app.data_root", lambda: install)
+    monkeypatch.chdir(elsewhere)
+    assert "LICENSE text" in client.get("/LICENSE").text
+    assert "NOTICE text" in client.get("/LICENSE").text
+    assert client.get("/NOTICES").text == "NOTICES.md text"
+
+
 def test_license_route_serves_the_license_alone_without_a_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -663,9 +680,12 @@ def test_apply_excludes_an_outside_home_root_once_its_scan_is_past_the_ttl(
 # below still apply unchanged to it.
 
 
-def test_scan_fixed_drives_endpoint_returns_a_real_drive_list(tmp_path: Path) -> None:
+def test_scan_fixed_drives_endpoint_returns_a_real_drive_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Real machine, real Win32 call (this test file already targets Windows/NTFS only) -- every
     CI runner and real dev machine has at least a fixed C:\\ drive."""
+    monkeypatch.setenv("RECLAIM_TEST_ALLOW_REAL_PROFILE", "1")  # reads drive letters only
     client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
     response = client.get("/api/scan/fixed-drives")
     assert response.status_code == 200

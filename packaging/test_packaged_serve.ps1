@@ -29,6 +29,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "..\scripts\exclusion_guard.ps1")
+Assert-NotExcluded $DistDir
 $exe = Join-Path (Resolve-Path $DistDir) "reclaim.exe"
 if (-not (Test-Path $exe)) { throw "reclaim.exe not found at $exe -- build it first." }
 
@@ -84,6 +86,7 @@ Set-Content -Path (Join-Path $fixture "report_v2.txt") -Value ($para + " Final r
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
 $base = "http://127.0.0.1:$port"
+Set-Content -Path "$work\config.toml" -Encoding ascii -Value "[exclusions]`nproject_names = ['.ssh', '.gnupg']"
 $serverArgs = "serve --port $port --db `"$work\index.sqlite3`" --config `"$work\config.toml`""
 $server = Start-Process -FilePath $exe -ArgumentList $serverArgs -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput "$work\serve_stdout.txt" -RedirectStandardError "$work\serve_stderr.txt"

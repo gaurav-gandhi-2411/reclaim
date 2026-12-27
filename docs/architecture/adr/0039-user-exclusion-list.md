@@ -67,3 +67,11 @@ for an excluded-origin entry (ADR-0001's re-check) and still does.
 - Prune excluded directories in the scanner: rejected, the index is persistent and incremental (stale
   rows from before the exclusion would survive) and the treemap would silently under-report disk use.
 - Treat excluded files as valid keepers: rejected, see Decision.
+
+## Addendum (26 Dec 2026)
+
+- **`*/name/*` now matches the folder `name` itself**, as documented. The trailing slash was added
+  through `Path`, which drops it, so only the folder's content was protected: an empty excluded folder
+  could be removed as old temp, and the folder could be listed. Present since 5 Oct 2026 (#129).
+  Exclusions entered as project names use another form and were not affected.
+- Names with accents match in composed and decomposed form.

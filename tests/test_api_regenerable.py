@@ -82,7 +82,7 @@ def fake_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             disk_anchor=tmp_path,
         )
 
-    monkeypatch.setattr(service, "regenerable_clean_env", env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: env())
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     return temp
 
@@ -152,7 +152,7 @@ def test_job_lifecycle_shows_live_items_waiting_item_and_single_flight(
             disk_anchor=tmp_path,
         )
 
-    monkeypatch.setattr(service, "regenerable_clean_env", env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: env())
     client = _client(tmp_path)
 
     assert client.post("/api/clean/regenerable", json={"apply": True}).status_code == 202
@@ -180,7 +180,7 @@ def test_job_lifecycle_shows_live_items_waiting_item_and_single_flight(
 def test_unexpected_job_error_is_reported_as_failed_and_releases_the_lock(
     tmp_path: Path, fake_machine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def boom() -> RegenerableEnv:
+    def boom(_patterns: object) -> RegenerableEnv:
         raise RuntimeError("env exploded")
 
     monkeypatch.setattr(service, "regenerable_clean_env", boom)

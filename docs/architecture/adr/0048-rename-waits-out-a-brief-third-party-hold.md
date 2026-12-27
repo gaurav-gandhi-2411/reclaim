@@ -123,3 +123,10 @@ The same command finished in all five once the handle was closed. The second and
 tests (`tests/test_relocate_rename_hold.py`). The relocate tests' own renames go through one helper
 that waits for a hold (`_rename_settled`), so a scanner cannot fail them; it is separate from
 `relocate._rename`, which stays under test.
+
+### Addendum 2026-12-27: the journal save
+
+The journal is written to a temp file that then replaces the old one. That step did not wait for a hold.
+In a full test run on 27 Dec 2026, with other test jobs keeping the CPU at 100% for half an hour, it was
+refused with winerror 5 in five tests. Each move rolled back or stopped with its journal intact; no data
+was lost, but the move failed for no good reason. It now uses the same waits as the renames.

@@ -678,6 +678,21 @@ function reviewLinkElement(row) {
 
 // --- "Your week" panel (weekly digest, ADR-0053): GET /api/digest, read-only ----------------------
 
+// The weekly notification's button opens the page at #digest. The panel only exists in the advanced
+// view, so that view is shown for this visit; the saved choice stays what it was.
+async function showDigestFromLink() {
+  if (window.location.hash !== "#digest") return;
+  document.documentElement.setAttribute("data-mode", "advanced");
+  updateDashboardModeButtonLabel();
+  activateTab("overview");
+  const heading = document.getElementById("digest-heading");
+  const show = () => heading.scrollIntoView({ block: "start" });
+  heading.focus({ preventScroll: true });
+  show();
+  await loadDigestPanel();
+  show(); // the panels above it have grown meanwhile
+}
+
 function digestRow(label, value) {
   const li = document.createElement("li");
   li.className = "rc-growth-row";
@@ -700,7 +715,27 @@ function digestSummaryText(d) {
   if (d.excluded_entries > 0) left.push(`${d.excluded_entries} excluded by you`);
   if (left.length > 0) parts.push(`Left alone: ${left.join(", ")}.`);
   if (d.entries_failed > 0) parts.push(`${d.entries_failed} could not be removed.`);
+  if (d.unfinished > 0) {
+    parts.push("The last clean stopped at its time limit; the rest is left for the next one.");
+  }
   return parts.join(" ");
+}
+
+// The snapshot behind the sentence can be older than the last clean: say when it was taken, so
+// "grew 20 GiB" next to "Freed 5 GB" is not read as one moment.
+function digestGrowthText(d) {
+  if (!d.growth) {
+    return "Growth this week: too few snapshots yet, or no folder grew by 1 GB or more.";
+  }
+  const taken = d.growth_as_of ? new Date(d.growth_as_of) : null;
+  if (!taken || Number.isNaN(taken.getTime())) return `${d.growth}.`;
+  const when = taken.toLocaleString(undefined, {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const before = d.last_run_at && taken < new Date(d.last_run_at) ? ", before the last clean" : "";
+  return `${d.growth} (measured ${when}${before}).`;
 }
 
 async function loadDigestPanel() {
@@ -727,9 +762,7 @@ async function loadDigestPanel() {
     document
       .getElementById("digest-skipped")
       .replaceChildren(...d.skipped.map((s) => digestRow(s.label, `Skipped: ${s.reason}`)));
-    document.getElementById("digest-growth").textContent =
-      d.growth ??
-      "Growth this week: too few snapshots yet, or no folder grew by 1 GB or more.";
+    document.getElementById("digest-growth").textContent = digestGrowthText(d);
     document.getElementById("digest-review").replaceChildren(
       ...d.review.map((r) => {
         const li = digestRow(r.label, signedBytes(r.growth_bytes));
@@ -826,41 +859,11 @@ function simpleGrowthLineText(data) {
   if (vol.change_bytes < 0) {
     return `${name} shrank ${formatFromBytes(-vol.change_bytes)} this week.`;
   }
-  // /api/growth without `volume` returns rows from every volume: keep this volume's own (the
-  // server's rule: case-insensitive, slash-insensitive prefix of "<volume>\\").
-  const root = `${name}\\`.toLowerCase();
-  const norm = (r) => String(r.path ?? "").replace(/\//g, "\\").toLowerCase();
-  const onVolume = (r) => norm(r) === name.toLowerCase() || norm(r).startsWith(root);
-  const growing = (data.rows ?? []).filter((r) => r.growth_bytes > 0 && onVolume(r));
-  // The API lists nested folders too (Users, Users\g\AppData, ...\Docker), so the biggest row is
-  // usually an ancestor. Mirror growth.drill_down (src/reclaim/growth.py, _DRILL_SHARE = 0.6) and
-  // keep the two in sync: from the biggest row, while a strictly-inside descendant has at least
-  // 60% of the current growth, move to the largest such one (ties: longer path).
-  const DRILL_SHARE = 0.6;
-  let top = growing.reduce((a, b) => (a && a.growth_bytes >= b.growth_bytes ? a : b), null);
-  while (top) {
-    const p = norm(top);
-    const parent = p.replace(/\\+$/, "");
-    const inner = growing.filter(
-      (r) =>
-        norm(r) !== p &&
-        (norm(r) === parent || norm(r).startsWith(`${parent}\\`)) &&
-        r.growth_bytes >= DRILL_SHARE * top.growth_bytes
-    );
-    if (inner.length === 0) break;
-    top = inner.reduce((a, b) =>
-      b.growth_bytes > a.growth_bytes ||
-      (b.growth_bytes === a.growth_bytes && String(b.path).length > String(a.path).length)
-        ? b
-        : a
-    );
-  }
-  let line = `${name} grew ${formatFromBytes(vol.change_bytes)} this week`;
-  if (top) {
-    const who = top.kind === "excluded" ? data.excluded_aggregate.label : top.label;
-    line += top.growth_bytes * 2 >= vol.change_bytes ? `, mostly ${who}` : `, biggest: ${who}`;
-  }
-  return `${line}.`;
+  // The cause is worded by the server, by the same rule as the alerts (ADR-0050): the page must not
+  // decide on its own what "mostly" means.
+  const cause = data.cause_line;
+  if (typeof cause === "string" && cause.startsWith(`${name} `)) return `${cause}.`;
+  return `${name} grew ${formatFromBytes(vol.change_bytes)} this week.`;
 }
 
 async function loadSimpleGrowthLine(el) {
@@ -1397,6 +1400,7 @@ const REGENERABLE_STATUS_TEXT = {
   skipped_browser_running: "Skipped — browser is open",
   skipped_no_access: "Skipped — needs administrator rights",
   partial: "Partly cleaned — some files could not be removed",
+  stopped_time_limit: "Not finished — the clean reached its time limit",
   failed: "Failed",
 };
 
@@ -2333,6 +2337,7 @@ export {
   loadGrowthPanel,
   initGrowthPanel,
   loadDigestPanel,
+  showDigestFromLink,
   simpleGrowthLineText,
   reviewFilterFromLink,
   loadQuickClean,
@@ -4105,7 +4110,9 @@ function init() {
   initMcpApprovals();
   initUpdateCheck();
   initSettings();
-  activateTab("overview");
+  if (window.location.hash === "#digest") showDigestFromLink();
+  else activateTab("overview");
+  window.addEventListener("hashchange", showDigestFromLink);
 }
 
 document.addEventListener("DOMContentLoaded", init);

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -161,4 +162,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     raise SystemExit(main())

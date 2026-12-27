@@ -70,3 +70,32 @@ def test_notify_protocol_handler_command_still_present_and_nonempty() -> None:
         "check-disk-space --apply-snooze invocation -- the extraction regex may be matching "
         "the wrong thing, which would make the placeholder-token gate above meaningless."
     )
+
+
+def test_every_registered_link_runs_a_fixed_command() -> None:
+    """Any web page may try to open these links, so none may pass anything on (all schemes, not
+    only the first one: the digest button added a second)."""
+    iss_text = (_REPO_ROOT / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
+    commands = dict(
+        re.findall(
+            r'^Root:[^\n]*Classes\\([\w-]+)\\shell\\open\\command";[^\n]*ValueData:\s*"((?:[^"]|"")*)"',
+            iss_text,
+            re.MULTILINE,
+        )
+    )
+    assert set(commands) == {"reclaim-notify", "reclaim-digest"}
+    for command in commands.values():
+        assert not [token for token in _PLACEHOLDER_TOKENS if token in command]
+    assert commands["reclaim-digest"] == (
+        '""{app}\\{#MyAppExeName}"" dashboard --open-digest --config ""{app}\\config.toml""'
+    )
+
+
+def test_the_link_the_toast_opens_is_the_one_the_installer_registers() -> None:
+    from reclaim import notifications
+
+    iss_text = (_REPO_ROOT / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
+    for uri in (notifications.DIGEST_LAUNCH_URI, notifications.SNOOZE_LAUNCH_URI):
+        scheme = uri.partition(":")[0]
+        for name in ("", "URL Protocol"):
+            assert f'Classes\\{scheme}"; ValueType: string; ValueName: "{name}"' in iss_text

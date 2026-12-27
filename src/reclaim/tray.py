@@ -13,6 +13,7 @@ import logging
 import socket
 import subprocess
 import sys
+import time
 import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -22,6 +23,12 @@ from typing import Protocol
 from reclaim import tray_sources
 from reclaim.app_paths import compiled_exe_dir, data_root
 from reclaim.branding import PRODUCT_NAME
+from reclaim.exclusion_guard import (
+    ExclusionsNotLoadedError,
+    names_in_config,
+    refusal_text,
+    require_exclusions,
+)
 from reclaim.safety_env import refuse_real_side_effect_under_pytest
 from reclaim.tray_state import (
     ITEM_CLEAN,
@@ -44,6 +51,10 @@ DASHBOARD_PORT = 8420
 # is no polling loop and no file watcher: between ticks the process sleeps in GetMessage.
 REFRESH_INTERVAL_MS = 5 * 60 * 1000
 
+# A dashboard this tray started needs a moment to answer; a second click in that time must not
+# start another one.
+DASHBOARD_START_S = 60.0
+
 logger = logging.getLogger(__name__)
 
 
@@ -51,6 +62,8 @@ class TrayUi(Protocol):
     """The thin UI layer. Tests inject a fake; the real one is `tray_win32.Win32TrayUi`."""
 
     def show(self, view: TrayView) -> None: ...
+
+    def message(self, title: str, text: str) -> None: ...
 
     def run(self, controller: TrayController) -> None: ...
 
@@ -114,13 +127,33 @@ class TrayController:
                 self._ui.quit()
         except Exception:  # deliberately broad: an action failure must not kill the tray
             logger.warning("tray.action_failed", extra={"item": item_id}, exc_info=True)
+            self._say_it_failed(item_id)
+
+    def _say_it_failed(self, item_id: str) -> None:
+        """A click that did nothing must say so: "Pause auto-clean" that silently failed would
+        leave the user believing the weekly clean is off."""
+        text = (
+            "Auto-clean could not be paused and is still on. Turn it off in Settings."
+            if item_id == ITEM_PAUSE
+            else "The dashboard could not be opened. Try the Start Menu shortcut."
+        )
+        try:
+            self._ui.message(self._product_name, text)
+        except Exception:
+            logger.warning("tray.message_failed", exc_info=True)
 
 
-def _start_dashboard(argv: list[str], cwd: str | None) -> None:
+def _open_browser(url: str) -> None:
+    refuse_real_side_effect_under_pytest("open a real browser")
+    if not webbrowser.open(url):
+        raise OSError("no browser could be started")
+
+
+def _start_dashboard(argv: list[str], cwd: str | None) -> subprocess.Popen[bytes]:
     """`dashboard` opens the browser itself once the server is up. New console, like the Start
     Menu shortcut, so the server can be closed the usual way."""
     refuse_real_side_effect_under_pytest("start a real dashboard process")
-    subprocess.Popen(  # noqa: S603 -- fixed argv, shell=False
+    return subprocess.Popen(  # noqa: S603 -- fixed argv, shell=False
         argv, cwd=cwd, creationflags=subprocess.CREATE_NEW_CONSOLE
     )
 
@@ -128,6 +161,7 @@ def _start_dashboard(argv: list[str], cwd: str | None) -> None:
 class DefaultActions:
     def __init__(self, root: Path | None = None) -> None:
         self._root = root if root is not None else data_root()
+        self._starting: tuple[subprocess.Popen[bytes], float] | None = None
 
     @staticmethod
     def dashboard_is_up(host: str = DASHBOARD_HOST, port: int = DASHBOARD_PORT) -> bool:
@@ -149,10 +183,14 @@ class DefaultActions:
     def open_dashboard(self) -> None:
         url = f"http://{DASHBOARD_HOST}:{DASHBOARD_PORT}"
         if self.dashboard_is_up():
-            webbrowser.open(url)
+            _open_browser(url)
             return
+        if self._starting is not None:
+            process, since = self._starting
+            if process.poll() is None and time.monotonic() - since < DASHBOARD_START_S:
+                return  # it opens the browser itself as soon as it is up
         argv, cwd = self.launcher_argv()
-        _start_dashboard(argv, cwd)
+        self._starting = (_start_dashboard(argv, cwd), time.monotonic())
 
     def pause_auto_clean(self) -> None:
         """Switch `[autoclean] enabled` off through the existing config writer. The weekly task
@@ -169,6 +207,13 @@ def main(argv: list[str] | None = None) -> int:
     del argv
     if sys.platform != "win32":
         print("tray: Windows only", file=sys.stderr)  # noqa: T201
+        return 1
+    # ADR-0054: same rule as every command. Stdlib-only read: no config models in this process.
+    config_path = data_root() / tray_sources.CONFIG_NAME
+    try:
+        require_exclusions(names_in_config(config_path), "start the tray")
+    except ExclusionsNotLoadedError:
+        print(f"tray: {refusal_text(config_path)}", file=sys.stderr)  # noqa: T201
         return 1
     from reclaim.tray_win32 import Win32TrayUi
 

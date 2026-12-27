@@ -105,12 +105,13 @@ def test_labels_never_carry_a_path_and_always_encode(tmp_path: Path) -> None:
         _row("a", 1, "temp0", bytes_removed=5, label="Old temp files (C:\\t (x86)\\tmp)"),
         _row("a", 1, "temp1", bytes_removed=3, label="Old temp files (D:\\secretproj\\tmp)"),
         _row("a", 1, "crash0", "skipped_excluded", label="Old crash dumps (D:\\secretproj)"),
+        _row("a", 1, "temp2", bytes_removed=2, label="Old temp files (secretproj)"),
         _row("a", 1, "npm", bytes_removed=1, label="npm cache (old)\ud800"),
         _row("a", 1, "big", bytes_removed=10**400),
     )
     d = digest.clean_digest(log, NOW)
     assert [(c.label, c.bytes_removed) for c in d.cleaned] == [
-        ("Old temp files", 8),
+        ("Old temp files", 10),
         ("npm cache (old)?", 1),
     ]
     assert [(s.label, s.reason) for s in d.skipped] == [("Old crash dumps", "you excluded it")]
@@ -186,3 +187,43 @@ def test_the_toast_carries_the_growth_line_only_when_there_is_one(
     monkeypatch.setattr(notifications, "_show_toast_checked", lambda *_a: True)
     assert notifications.send_autoclean_toast(2048, 61.4, 0, 0, line)
     assert shown[0][2:] == ([line] if line else [])
+
+
+def test_rows_from_a_slightly_wrong_clock_count_and_far_ones_do_not(tmp_path: Path) -> None:
+    near, far = _row("a", 0, "npm", bytes_removed=5), _row("b", 0, "uv", bytes_removed=7)
+    near["ts"], far["ts"] = NOW + 300, NOW + 3600
+    assert digest.clean_digest(_log(tmp_path, near, far), NOW).bytes_removed == 5
+
+
+def test_the_review_list_is_a_week_of_the_system_drive_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reclaim import growth
+
+    monkeypatch.setattr(growth_alerts, "system_volume", lambda: "C:\\")
+    gib = growth.GIB
+    store = tmp_path / "g.sqlite3"
+    with growth.GrowthStore(store) as db:
+        # c-old grew 5 days ago and not since: it belongs in a week, not in a day
+        for age_days, c_old, d_new in ((7.1, 1, 1), (4.0, 9, 1), (1.1, 9, 1), (0.01, 9, 40)):
+            db.write(
+                growth.Snapshot(
+                    NOW - age_days * DAY,
+                    1.0,
+                    True,
+                    [
+                        growth.Measurement(growth.Root("C:\\", "volume", "C:\\"), c_old * gib),
+                        growth.Measurement(growth.Root("D:\\", "volume", "D:\\"), d_new * gib),
+                        growth.Measurement(
+                            growth.Root("C:\\t\\s", "scratch", "c-old", "p", "s"), c_old * gib
+                        ),
+                        growth.Measurement(
+                            growth.Root("D:\\t\\s", "scratch", "d-new", "p", "s"), d_new * gib
+                        ),
+                    ],
+                )
+            )
+    state = _client(tmp_path, store).app.state.reclaim  # type: ignore[attr-defined]
+    out = digest_api.build_digest(state, NOW, audit_log=tmp_path / "none.jsonl")
+    assert [r.label for r in out.review] == ["c-old"]
+    assert out.growth_as_of is not None

@@ -81,6 +81,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Exclusions fail closed (ADR-0054): before anything is listed or stat-ed.
+. (Join-Path $PSScriptRoot "..\scripts\exclusion_guard.ps1")
+Assert-NotExcluded $BuildVenvPath, $LogPath, $TelemetryPath
 $RepoRoot = Resolve-Path "$PSScriptRoot\.."
 Set-Location $RepoRoot
 New-Item -ItemType Directory -Force -Path "$PSScriptRoot\build" | Out-Null

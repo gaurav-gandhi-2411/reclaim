@@ -6,6 +6,8 @@ import struct
 import threading
 from ctypes import wintypes
 
+from reclaim.exclusion_guard import require_loaded
+
 # Directory listing that returns each entry's FILE ID, size, attributes and times straight from
 # the directory enumeration itself (`GetFileInformationByHandleEx` with
 # `FileIdExtdDirectoryInfo`), instead of the `os.scandir` + one `os.stat()` per entry the scan
@@ -181,6 +183,7 @@ def list_directory(path: str, volume_serial: int | None = None) -> tuple[int, li
     when the directory can't be opened or read, and `ListingUnsupported` when the volume isn't
     NTFS or the info class isn't available -- the only two outcomes a caller needs to
     distinguish."""
+    require_loaded("list a folder")
     kernel32 = _kernel32()
     handle = kernel32.CreateFileW(
         path,

@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from reclaim.app_paths import data_root
+from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.models import Candidate, FileRecord, Tier
 from reclaim.models import Verdict as SafetyVerdict
 from reclaim.procscan import ProcessScan, current_pid, normalize_path, scan_processes
@@ -232,6 +233,9 @@ class AgentEnv:
     newest_mtime_hint: Callable[[Path], float | None] | None = None
     cache: dict[str, object] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        require_exclusions(self.exclusion_patterns, "look for agent leftovers")
+
 
 @dataclass(frozen=True, slots=True)
 class ArtifactVerdict:
@@ -344,6 +348,7 @@ def walk_facts(root: Path, *, stop_at_reparse: bool = True) -> TreeFacts:
     """Live walk of `root` (never following links): newest mtime of ANY file or directory, the
     first reparse point (junction, symlink or any reparse attribute), every `.git` entry, and the
     first error. The root itself being a reparse point counts."""
+    require_loaded("inspect a folder")
     from reclaim.scanner import long_path  # local import: scanner is heavy and imports models
 
     newest = 0.0
@@ -405,6 +410,7 @@ def walk_facts(root: Path, *, stop_at_reparse: bool = True) -> TreeFacts:
 
 def _remotes(env: AgentEnv, repo: Path) -> list[str]:
     """Names of the remotes whose URL is a real remote. Raises on a git failure."""
+    require_loaded("read a repository")
     # Git still honours the legacy `$GIT_COMMON_DIR/remotes/<name>` and `branches/<name>` files:
     # such a remote is missing from `git remote` and from `remote.*.fetch`, yet its `Pull:` line
     # can write into refs/remotes/origin/* (A3b review, N1). Not parsed: refused.
@@ -490,6 +496,7 @@ def _ns_overlap(dst: str, namespace: str) -> bool:
 def _prove_clean(env: AgentEnv, repo: Path, held: list[str], *, gitdir_state: bool = True) -> Path:
     """W2/C2: nothing uncommitted or hidden, no submodule, no operation in progress. Returns the
     absolute per-worktree git dir."""
+    require_loaded("read a repository")
     gitdir = Path(_must(env, repo, "W2", "rev-parse", "--absolute-git-dir").strip())
     toplevel = Path(_must(env, repo, "W2", "rev-parse", "--show-toplevel").strip())
     if not _posix_eq(toplevel, repo):
@@ -757,6 +764,7 @@ def _nested_git_excluded(env: PatternView, entry: Path) -> bool:
 def _has_linked_worktrees(gitdir: Path) -> bool:
     """`gitdir/worktrees` has any entry (an unreadable one counts: fail closed). Read from the
     filesystem, so it also sees a worktree git itself would list as prunable."""
+    require_loaded("read a repository")
     try:
         return any((gitdir / "worktrees").iterdir())
     except FileNotFoundError:
@@ -774,6 +782,7 @@ def _has_lfs_objects(gitdir: Path) -> bool:
     """Any file in a large-file store (Git LFS or git-annex) of `gitdir`. A skipped or failed
     `git lfs push`/`git annex copy`, or the tool missing when pushing, leaves the only copy here;
     without a network call nothing proves otherwise."""
+    require_loaded("read a repository")
     for parts in _LARGE_FILE_STORES:
         store = gitdir.joinpath(*parts)
         if not store.exists():
@@ -840,6 +849,7 @@ def _gitdir_excluded(env: PatternView, gitdir: Path, depth: int = 0) -> bool:
     `objects/info/alternates` (`clone --shared`), or a `core.worktree` it names (A3b review, N4:
     these held for `.git` FILES only, so a `.git` DIRECTORY with a commondir read the excluded
     repository). A file that exists but cannot be read counts as excluded (fail closed)."""
+    require_loaded("read a repository")
     if depth > 4:
         return True  # an alternates chain this long is not a normal repository
     targets = [gitdir, gitdir.parent]
@@ -967,6 +977,7 @@ def _prove_vault_volume(env: AgentEnv, path: Path, held: list[str]) -> None:
 def _recent_transcript(env: AgentEnv, slug_source: Path | str, name: str | None) -> str | None:
     """A Claude Code transcript for this project (or this session) modified within the idle
     window, or None. Directory names are compared after the same normalisation as `_slug`."""
+    require_loaded("list Claude projects")
     wanted = _slug(slug_source)
     try:
         for entry in os.scandir(env.claude_projects_dir):
@@ -1390,6 +1401,7 @@ def _admin_tips_not_on_a_remote(admin: Path, repo: Path, run: GitRunner) -> str 
     remote-tracking ref, else what is not (or why it could not be checked). A HEAD that names a
     branch is fine: the branch lives in the repository, not here. Commits reachable only from
     this worktree's reflog or ORIG_HEAD are the accepted reflog class (ADR-0043)."""
+    require_loaded("read a repository")
     tips: list[str] = []
     try:
         head = (admin / "HEAD").read_text(encoding="utf-8", errors="replace").strip()

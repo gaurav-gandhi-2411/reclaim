@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from reclaim import growth
+from reclaim import growth, growth_alerts
 from reclaim.api.schemas import (
     GrowthAnomalyOut,
     GrowthExcludedOut,
@@ -168,6 +168,14 @@ def build_growth_response(
         rows=rows,
         excluded_aggregate=GrowthExcludedOut(label="Excluded projects", bytes=excluded),
         anomalies=_anomalies(series, volume, now, state.config),
+        cause_line=growth_alerts.recent_growth_line(
+            state.config,
+            path,
+            now,
+            growth_alerts.system_volume(),
+            window_h=round(_WINDOW_S[window] / 3600),
+            max_end_age_h=cfg.view_max_end_age_h,
+        ),
     )
 
 

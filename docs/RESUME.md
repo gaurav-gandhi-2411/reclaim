@@ -413,6 +413,25 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     3. Tray packaging (installer entry, start with Windows), after the name is chosen.
     4. The digest button in the toast (needs an installer protocol change).
     5. End the growth-alert evaluation on 15 Jan 2027 and score the forecasters again.
+- 27 Dec checkpoint 34 (GG's second 26 Dec brief: exclusions, clean time limit, reviews, forecast with gaps, naming round 4).
+  - **MERGE LOG since checkpoint 33:** #288 job runner (`da829bf`, self-merged under the gate), #290 weekly release (`d944bcf`, GG, 26 Dec), #296 one-year license keys (`0aa3603`, self-merged under the gate after an independent review, licensing still off). #290, like #282 and #285, was **squash-merged**, not merged with a merge commit: its tree equals the verified head `6398f9e`, but the single commits are only on the branch. Main CI green (ci, eval, scale-nightly, pages). Its component PRs #286, #287, #289 and #291 to #294 were closed with a note.
+  - **Waiting for GG: weekly release PR #299** (`release/2027-01-17`), please with "Create a merge commit". Full verify on its head: in the text of #299. In order of risk:
+    1. #295 exclusions fail closed (ADR-0054). Before it, no command refused an empty list. 45 of 48 planted faults caught; the other 3 are spare guards.
+    2. #298 the clean stops itself after 38 of its 45 minutes and reads less (ADR-0055), the review fixes of 2c/2d/2a, the digest button, and the tray at sign-in.
+    3. #297 forecast from uneven snapshots (ADR-0056). **Fails the gate**, so nothing is shown in the product. The review found that the ADR credited the new sign-in trigger with a gain the old task already gave (corrected), and that one snapshot a day never gives a forecast (known fault).
+    4. Relocate: saving the journal waits out a brief hold (ADR-0048). Five moves failed for lack of it in a test run on an overloaded PC; no data was lost.
+  - **Reviews found faults in my own fixes twice.** The worst: putting a folder's old date back after a time limit would have let the next clean delete a file the user had copied in during the run. Removed before any build; a test covers it. The last review (license delta, delete path, digest button, tray at sign-in) cleared all four parts with three low findings: the pytest step did not watch the clock while looking, the license pages gave 404 when the toast button had started the dashboard, and a walk order that must not change. The first two are fixed with tests, the third has a comment.
+  - **Incident (fifth exclusion slip, no change to any file):** a review agent switched off the pytest guard in a mutated copy, and one test then almost certainly listed the real drives for 143 s without exclusions. Folder listings only, nothing opened or deleted; whether excluded folders were listed cannot be ruled out. ADR-0054 now refuses this at the source.
+  - **Slow clean explained:** the amount of work (4.8 GB against 62 MB) and TEMP leftovers read twice. Low priority explains part: 1.2 times slower idle, 1.8 with a busy CPU, 2.5 with a busy disk. Choosing in TEMP: 242 s before, 23 and 29 s after, same 71 entries. A real scheduled run with the change is not measured yet.
+  - **Forecast, real data:** 3.09 of 7 observed days on 26 Dec 20:30. First real forecast possible about the evening of 30 Dec if the PC is used daily.
+  - **Known gaps:** 18 eval files are run by neither `verify.py` nor CI. One of them fails on main: the dedup memory test, 525 MB against 150 MB.
+  - **All release code has had an independent review**, except the small fixes made to answer the reviews themselves; those have tests.
+  - **Naming round 4 is done**; the list is private and not in this public repo.
+  - **Next:**
+    1. GG merges the release PR.
+    2. Build 18 from main, rows 1 to 12, upgrade with a running tray, rollback kept.
+    3. Beta report, second part: record alerts shown and "useful / not useful" (ADR-0057).
+    4. End the growth-alert evaluation on 15 Jan 2027.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above

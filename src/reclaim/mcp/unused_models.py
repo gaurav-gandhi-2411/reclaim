@@ -17,6 +17,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from reclaim.exclusion_guard import require_loaded
+
 _TEXT_SUFFIXES = frozenset(
     {".py", ".ipynb", ".yaml", ".yml", ".json", ".toml", ".cfg", ".ini", ".txt", ".md", ".sh"}
 )
@@ -57,6 +59,7 @@ class ModelReport:
 
 
 def _tree_bytes(root: str) -> int:
+    require_loaded("size a cached model")
     total = 0
     stack = [root]
     while stack:
@@ -80,6 +83,7 @@ def cached_models(hub: Path, excluded: Callable[[Path], bool]) -> list[tuple[str
     """`(repo_id, folder)` for every `models--<org>--<name>` folder in the hub cache, except
     those whose own path matches an exclusion (a model named after an excluded project is not
     sized or reported)."""
+    require_loaded("list cached models")
     out = []
     try:
         with os.scandir(hub) as it:
@@ -97,6 +101,7 @@ def cached_models(hub: Path, excluded: Callable[[Path], bool]) -> list[tuple[str
 
 
 def _project_files(roots: Iterable[Path], excluded: Callable[[Path], bool]) -> Iterable[Path]:
+    require_loaded("read project files")
     for root in roots:
         if excluded(root):
             continue
@@ -132,6 +137,7 @@ def find_unused_models(
 
     `excluded(path)` is the user's exclusion check on a path's text; it is asked before any
     directory is listed or file opened, and a hit skips that subtree whole."""
+    require_loaded("look for unused models")
     models = cached_models(hub, excluded)
     refs: dict[str, list[str]] = {repo: [] for repo, _ in models}
     needles = {repo: repo.casefold() for repo in refs}

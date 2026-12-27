@@ -40,6 +40,7 @@ from typing import Any, BinaryIO
 import structlog
 
 from reclaim.config import Config
+from reclaim.exclusion_guard import require_loaded
 from reclaim.executor import rmtree_reparse_point_safe
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
 from reclaim.safety import SafetyValidator
@@ -264,7 +265,7 @@ class Journal:
             json.dump(data, fh, indent=1)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, self.path)  # noqa: PTH105 -- str paths, see module note
+        _replace_file(tmp, self.path)
 
     @classmethod
     def load(cls, path: Path | str) -> Journal:
@@ -692,6 +693,23 @@ def _rename(src: str, dst: str) -> None:
     _rename_once(src, dst)
 
 
+def _replace_file(tmp: str, path: str) -> None:
+    """Put a finished temp file in place of `path`, waiting out a brief hold like `_rename`: a
+    scanner opens a file the moment it is written. Either the whole new file is there afterwards
+    or the old one still is, so trying again is safe. A hold that persists is raised unchanged."""
+    assert_not_real_profile_under_pytest(path, operation="replace a file")
+    for wait in _RENAME_HOLD_WAITS_S:
+        try:
+            os.replace(tmp, path)  # noqa: PTH105 -- str paths, see module note
+        except OSError as exc:
+            if not _is_hold(exc):
+                raise
+            time.sleep(wait)
+        else:
+            return
+    os.replace(tmp, path)  # noqa: PTH105
+
+
 def _is_hold(exc: OSError) -> bool:
     """A Windows access-denied / sharing-violation: what a brief third-party hold looks like."""
     return getattr(exc, "winerror", None) in (_ERROR_ACCESS_DENIED, _ERROR_SHARING_VIOLATION)
@@ -704,6 +722,7 @@ def _walk(root: str) -> Iterable[tuple[str, os.DirEntry[str], bool]]:
     """(relative path, entry, is_dir) for everything under `root`, never following a reparse
     point. Raises OSError for an unreadable directory: callers that copy or verify must not
     treat "could not list" as "empty"."""
+    require_loaded("read a folder")
     base = long_path(Path(root))
     stack = [("", base)]
     while stack:
@@ -724,6 +743,7 @@ def _walk(root: str) -> Iterable[tuple[str, os.DirEntry[str], bool]]:
 
 def scan_tree(root: str) -> TreeScan:
     """One read-only pass: counts, bytes, and everything that makes a tree unsafe to move."""
+    require_loaded("read a folder that would be moved")
     out = TreeScan()
     base = long_path(Path(root))
     stack = [("", base)]
@@ -968,6 +988,7 @@ def default_policy(
     """The production policy: the user's exclusions and the built-in protected roots (via
     `SafetyValidator`), the hardlink caches that must stay with their environments, Docker and
     WSL as guided moves, the profile roots as too broad, and Reclaim's own data."""
+    require_loaded("list app folders")
     validator = SafetyValidator(config)
     home = Path(environ.get("USERPROFILE", str(Path.home())))
     local = Path(environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
@@ -1618,7 +1639,7 @@ def _write_manifest(journal: Journal, digests: Mapping[str, str]) -> str:
         json.dump(record, fh)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)  # noqa: PTH105
+    _replace_file(tmp, path)
     return path
 
 
@@ -2302,6 +2323,7 @@ def _is_original(journal: Journal, path: str) -> bool:
 
 def _is_empty(path: str) -> bool:
     """No entries and no named streams of its own (a folder can carry data in a stream)."""
+    require_loaded("list a folder")
     with os.scandir(long_path(Path(path))) as it:
         if next(it, None) is not None:
             return False

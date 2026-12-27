@@ -45,3 +45,21 @@ Local only. Excluded projects must never be named.
 
 - Store a digest file after each clean: rejected, a second copy of the same facts that can go stale.
 - A separate tab: rejected for now, the panel sits beside "What changed", which it summarises.
+
+## Addendum (26 Dec 2026, second review)
+
+- The growth sentence says when it was measured, and that it predates the last clean when it does. In the
+  toast it starts with "Before this clean:".
+- The forecast line says the feature is still being tested. "Not enough history" was not the reason.
+- One damaged row in the snapshot store no longer breaks the page.
+
+## Addendum (27 Dec 2026): the toast opens the digest
+
+- The weekly toast has a "See your week" button. The installer registers `reclaim-digest:` for the
+  current user with the fixed command `reclaim.exe dashboard --open-digest`, and the uninstaller removes
+  it. Any web page may try to open the link; all it can do is open the local dashboard.
+- A dashboard that is already running is used. Otherwise one is started, as from the Start menu.
+- The page shows the advanced view for that visit, because the panel is only there, and does not change
+  the saved choice.
+- The button is left out where the link is not registered (a run from source, or a copy updated without
+  the installer).

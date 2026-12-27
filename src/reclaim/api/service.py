@@ -998,7 +998,10 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
                         )
 
                 entries_estimated_total = count_entries_fast(
-                    root, on_progress=on_count_progress, cancel_event=state.cancel_scan_event
+                    root,
+                    excluded_patterns=state.safety.exclusion_patterns,
+                    on_progress=on_count_progress,
+                    cancel_event=state.cancel_scan_event,
                 )
 
                 if state.cancel_scan_event.is_set():
@@ -3017,9 +3020,9 @@ class RegenerableCleanBusyError(RuntimeError):
 _regenerable_clean_lock = threading.Lock()
 
 
-def regenerable_clean_env() -> regenerable.RegenerableEnv:
-    """Seam for tests: the real machine's roots/processes. Never takes caller input."""
-    return regenerable.RegenerableEnv.from_os_environment()
+def regenerable_clean_env(excluded_patterns: Sequence[str]) -> regenerable.RegenerableEnv:
+    """Seam for tests: the real machine's roots/processes. The exclusions are its only input."""
+    return regenerable.RegenerableEnv.from_os_environment(excluded_patterns)
 
 
 def _regenerable_item_out(item: regenerable.RegenerableItemResult) -> RegenerableItemOut:
@@ -3051,11 +3054,13 @@ def _execute_regenerable_clean(
     only_keys: frozenset[str] | None = None,
     pytest_temp: regenerable.PytestTempMode = "off",
     trigger: str = "unknown",
+    time_budget_seconds: float | None = None,
 ) -> RegenerableCleanResponse:
     """Runs the allow-list and shapes the report. The caller owns `_regenerable_clean_lock`.
     `pytest_temp` (ADR-0034 addendum) is "off" unless the caller was told the user opted in."""
-    env = regenerable_clean_env()
+    env = regenerable_clean_env(excluded_patterns)
     env.pytest_temp_mode = pytest_temp
+    env.time_budget_seconds = time_budget_seconds
     # ADR-0039: required (no default) so no caller can run the tier without stating its exclusions.
     env.excluded_patterns = tuple(excluded_patterns)
     report = regenerable.run_regenerable_clean(
@@ -3094,6 +3099,7 @@ def _execute_regenerable_clean(
         excluded_applied=regenerable.count_excluded_applied(
             report.applied_paths, env.excluded_patterns
         ),
+        unfinished=report.unfinished_keys,
     )
 
 
@@ -3256,6 +3262,7 @@ def regenerable_clean_response(
     only_keys: frozenset[str] | None = None,
     pytest_temp: regenerable.PytestTempMode = "off",
     trigger: str = "auto-clean",
+    time_budget_seconds: float | None = None,
 ) -> RegenerableCleanResponse:
     """State-free synchronous run shared by `reclaim auto-clean` (which blocks, so it may wait on
     uv's lock) and the preview: same shape, same audit log as the dashboard endpoint."""
@@ -3269,6 +3276,7 @@ def regenerable_clean_response(
             only_keys=only_keys,
             pytest_temp=pytest_temp,
             trigger=trigger,
+            time_budget_seconds=time_budget_seconds,
         )
     finally:
         _regenerable_clean_lock.release()

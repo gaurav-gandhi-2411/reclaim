@@ -19,6 +19,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -310,8 +311,10 @@ class DeletionManifest:
             logger.warning("regenerable.manifest_entry_failed", run_id=self.run_id, exc_info=True)
             self.incomplete = True
 
-    def close(self, finished_at: float) -> ManifestSummary:
-        """Writes the footer, closes the file and rotates old manifests. Never raises."""
+    def close(self, finished_at: float, items: Mapping[str, str] | None = None) -> ManifestSummary:
+        """Writes the footer, closes the file and rotates old manifests. Never raises. `items`
+        (item key -> status) says which steps of the run finished; one that reached the time
+        limit is `stopped_time_limit`."""
         try:
             self._emit(
                 {
@@ -328,6 +331,8 @@ class DeletionManifest:
                     "truncated": self.truncated,
                     "unlisted": self.unlisted,
                     "incomplete": self.incomplete,
+                    "items": dict(items or {}),
+                    "stopped_at_time_limit": "stopped_time_limit" in (items or {}).values(),
                 }
             )
             self._flush()

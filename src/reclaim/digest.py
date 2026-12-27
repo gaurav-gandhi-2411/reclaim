@@ -12,6 +12,10 @@ from pathlib import Path
 WINDOW_S = 7 * 86400.0
 WINDOW_H = 168
 _PATH_SUFFIX = re.compile(r"\s*\([^()]*[\\/].*\)\s*$", re.DOTALL)
+# The items whose label ends in the folder they clean, whatever that folder looks like.
+_FOLDER_ITEM = re.compile(
+    r"^(Old (?:temp files|crash dumps|pytest temp folders))\s*\(.*\)\s*$", re.DOTALL
+)
 _FUTURE_SKEW_S = 600.0  # a row stamped further ahead than this is a clock error, not this week
 
 # Statuses worth telling the user about, in the words the digest shows. The others (a tool that
@@ -21,6 +25,7 @@ SKIP_REASONS: Mapping[str, str] = {
     "skipped_in_use": "it was in use",
     "skipped_no_access": "it needs administrator rights",
     "skipped_excluded": "you excluded it",
+    "stopped_time_limit": "the clean reached its time limit first",
     "failed": "it could not be cleaned",
 }
 
@@ -44,6 +49,7 @@ class CleanDigest:
     bytes_removed: int = 0
     files_in_use: int = 0
     entries_failed: int = 0
+    unfinished: int = 0  # items the time limit left for the next clean
     excluded_entries: int = 0  # a count only: excluded paths are never named here
     cleaned: list[Cleaned] = field(default_factory=list)
     skipped: list[Skipped] = field(default_factory=list)
@@ -58,7 +64,8 @@ def _label(row: Mapping[str, object], key: str) -> str:
     """The item's label without the folder some labels carry ("Old temp files (D:\\x\\tmp)"):
     that folder can be an excluded one, and the digest never shows a path. Characters that
     cannot be sent as UTF-8 become "?"."""
-    text = _PATH_SUFFIX.sub("", str(row.get("label") or key))
+    text = _FOLDER_ITEM.sub(r"\1", str(row.get("label") or key))
+    text = _PATH_SUFFIX.sub("", text)
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
@@ -118,6 +125,7 @@ def clean_digest(audit_log: Path, now: float) -> CleanDigest:
         bytes_removed=sum(freed.values()),
         files_in_use=sum(_count(r.get("files_skipped_in_use")) for r in newest.values()),
         entries_failed=sum(_count(r.get("entries_failed")) for r in newest.values()),
+        unfinished=sum(r.get("status") == "stopped_time_limit" for r in newest.values()),
         excluded_entries=sum(len(e) for e in excluded if isinstance(e, list)),
         cleaned=sorted(
             (Cleaned(name, n) for name, n in by_label.items()),

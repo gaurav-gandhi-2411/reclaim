@@ -96,6 +96,9 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "auto-clean --reconcile-task"; Wo
 ; scheduled command does no growth IO while growth is off), never deleted, and a task owned by
 ; another still-present install is left alone. Failure detail: data\task_registration_diagnostic.log.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "growth reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
+; An upgrade stops a running tray (PrepareToInstall below); this starts the new one. A first install
+; does not: the tray comes with the next sign-in.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "tray"; WorkingDir: "{app}"; Flags: nowait skipifdoesntexist runasoriginaluser; Check: TrayWasStopped
 Filename: "{app}\{#MyAppExeName}"; Parameters: "dashboard"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent unchecked
 
 [Registry]
@@ -112,11 +115,21 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "dashboard"; WorkingDir: "{app}";
 Root: HKCU; Subkey: "Software\Classes\reclaim-notify"; ValueType: string; ValueName: ""; ValueData: "URL:Reclaim Notification Action"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\reclaim-notify"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\reclaim-notify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" check-disk-space --apply-snooze --config ""{app}\config.toml"" --state ""{app}\data\notification_state.json"""
+; The weekly toast's "See your week" button. Same rules as above: a fixed command, nothing taken
+; from the URI (any web page may try to open it, and all it can do is open the local dashboard).
+Root: HKCU; Subkey: "Software\Classes\reclaim-digest"; ValueType: string; ValueName: ""; ValueData: "URL:Reclaim Weekly Digest"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\reclaim-digest"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\reclaim-digest\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" dashboard --open-digest --config ""{app}\config.toml"""
 ; Toast sender identity (src/reclaim/notifications.py TOAST_AUMID): without its own registered
 ; AUMID the toast library falls back to Command Prompt's, and Windows drops every toast when that
 ; sender is switched off (diagnosed 2026-10-10). The app also registers it at runtime; this makes
 ; the entry exist, and be removed again, with the install.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Reclaim.DiskCleanup"; ValueType: string; ValueName: "DisplayName"; ValueData: "Reclaim"; Flags: uninsdeletekey
+; ADR-0052: the tray starts at sign-in, for this user, without admin rights. No window opens: the
+; exe is built with --windows-console-mode=attach. Windows lists it under Settings > Apps >
+; Startup, where the user can switch it off; an upgrade does not switch it back on (Windows keeps
+; that choice in a value of its own).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" tray"; Flags: uninsdeletevalue
 
 [Code]
 // R5 (80%-threshold disk-space notification): a per-user, non-elevated Task Scheduler entry
@@ -566,6 +579,37 @@ begin
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
+end;
+
+var
+  TrayStopped: Boolean;
+
+function TrayWasStopped(): Boolean;
+begin
+  Result := TrayStopped;
+end;
+
+// The tray keeps {app}'s files open for the whole session, so an upgrade has to end it first. It is
+// asked to close through its own window (class name: src/reclaim/tray_win32.py WINDOW_CLASS), which
+// also takes its icon away; nothing is force-ended here. 16 is WM_CLOSE.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Wnd: HWND;
+  Tries: Integer;
+begin
+  Result := '';
+  Wnd := FindWindowByClassName('DiskSpaceTrayWindow');
+  if Wnd = 0 then
+    exit;
+  TrayStopped := True;
+  PostMessage(Wnd, 16, 0, 0);
+  for Tries := 1 to 50 do
+  begin
+    if FindWindowByClassName('DiskSpaceTrayWindow') = 0 then
+      break;
+    Sleep(100);
+  end;
+  Sleep(500);  // the process ends, and frees its files, a moment after its window
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

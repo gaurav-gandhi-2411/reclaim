@@ -11,7 +11,6 @@ import structlog
 from reclaim import cause_text, growth
 from reclaim.config import Config, exclusion_patterns
 from reclaim.index import ScanIndex
-from reclaim.safety import first_matching_pattern, slug_excluded
 from reclaim.safety_env import refuse_real_side_effect_under_pytest
 
 logger = structlog.get_logger(__name__)
@@ -83,6 +82,7 @@ def scheduled_snapshot(
 # ---------------------------------------------------------------- toast text (spec §1.5)
 
 RECENT_WINDOW_H = 72  # "the top contributors over the last 3 days"
+_FUTURE_SKEW_S = 600.0
 _ALERT_STATE_NAME = "growth_alert_state.json"  # the anomaly toast's own debounce, not the 80%'s
 GROWTH_TOAST_TITLE = "Your disk is growing fast"
 
@@ -96,29 +96,6 @@ def _same(a: str, b: str) -> bool:
     return growth.norm(a) == growth.norm(b)
 
 
-def names_excluded(root: growth.Root, patterns: list[str]) -> bool:
-    """True when a key's display text (label, project, session) itself matches an exclusion
-    pattern, as written or as a Claude project slug (`_` and `/` become `-`: an excluded
-    `secret_proj` or `*/work/proj/*` appears as `secret-proj` / `C--work-proj`). The path was
-    already tested by `hide_excluded`; this is the second line of defence for a key whose path
-    does not carry the name its label does (ADR-0050). Fails closed: a text that cannot be
-    checked counts as excluded, so the key is not named."""
-    try:
-        for text in (root.label, root.project, root.session):
-            if not text:
-                continue
-            if first_matching_pattern(text, patterns, is_dir=True) is not None:
-                return True
-            # a label is "<project>\<session>": each part is a slug of its own
-            parts = text.replace("/", "\\").split("\\")
-            if any(slug_excluded(part, patterns) for part in parts if part):
-                return True
-    except Exception:
-        logger.warning("growth.name_check_failed", exc_info=True)
-        return True
-    return False
-
-
 def _excluded_growth(
     config: Config, store_path: Path, window_s: float, now: float, max_end_age_h: float
 ) -> tuple[int, int]:
@@ -127,11 +104,13 @@ def _excluded_growth(
     This number is the only thing an alert may say about excluded projects. The aggregate is one
     series for the whole machine, not per volume: it is reported only when the store tracks
     exactly one volume (then it can only be that volume's); with several it is never shown, and
-    only stops a folder from being called the main cause."""
+    only stops a folder from being called the main cause. Only the series of the CURRENT exclusion
+    list counts (`growth.excluded_key`), and its samples are as old as the index scan they came
+    from: after a change of the list, or without a recent scan, nothing is claimed."""
     g = config.growth
     try:
         with growth.GrowthStore(store_path, read_only=True) as store:
-            series = store.load_series()
+            series = growth.hide_excluded(store.load_series(), exclusion_patterns(config))
     except sqlite3.Error:
         return 0, 0
     one_volume = sum(1 for ks in series.values() if ks.root.kind == "volume") == 1
@@ -152,29 +131,40 @@ def _cause_sentence(
     volume: str,
     window_h: int,
     now: float,
-    total: int | None,
+    total: int,
     *,
     need_cause: bool = False,
     max_end_age_h: float | None = None,
 ) -> str | None:
     """The cause-named sentence for the net growth `total` of `volume` over `window_h` hours
-    (ADR-0050), from the already exclusion-filtered `series`. `total=None` (the volume has no
-    fresh figure) falls back to the sum of the growing folders. With `need_cause`, None when no
-    folder reaches 1 GiB (the 80% line then stays silent, as before)."""
+    (ADR-0050), from the already exclusion-filtered `series`. A folder created inside the window
+    counts from zero. With `need_cause`, None when no folder reaches 1 GiB (the 80% line then
+    stays silent, as before)."""
     g = config.growth
     end_h = g.max_end_age_h if max_end_age_h is None else max_end_age_h
+    try:
+        with growth.GrowthStore(store_path, read_only=True) as store:
+            complete = store.complete_snapshot_times(exclusion_patterns(config))
+    except sqlite3.Error:
+        complete = []
     rows = growth.growth_report(
-        series, window_h * 3600.0, now, g.max_start_slack_h * 3600.0, end_h * 3600.0
+        growth.with_new_folders(series, complete),
+        window_h * 3600.0,
+        now,
+        g.max_start_slack_h * 3600.0,
+        end_h * 3600.0,
     ).rows
     positive = sum(r.growth for r in growth.non_nested(rows) if r.growth > 0)
-    net = positive if total is None else total
+    shrunk = max((-r.growth for r in rows), default=0)
     top = growth.contributors(rows, cause_text.MAX_NAMED)
     if need_cause and not any(c.growth >= cause_text.MIN_ITEM_BYTES for c in top):
         return None
     excluded, unplaced = _excluded_growth(config, store_path, window_h * 3600.0, now, end_h)
-    cause = cause_text.classify(net, top, positive, excluded=excluded, unplaced=unplaced)
+    cause = cause_text.classify(
+        total, top, positive, excluded=excluded, unplaced=unplaced, shrunk=shrunk
+    )
     name = volume.rstrip("\\/") or volume
-    return cause_text.describe(name, net, window_h / 24, cause, excluded)
+    return cause_text.describe(name, total, window_h / 24, cause, excluded)
 
 
 def _load_visible_series(
@@ -195,9 +185,7 @@ def _load_visible_series(
     out: dict[str, growth.KeySeries] = {}
     patterns = exclusion_patterns(config)
     for path, ks in growth.hide_excluded(series, patterns).items():
-        if ks.root.kind == "excluded" or (
-            ks.root.kind not in ("volume", "volume_total") and names_excluded(ks.root, patterns)
-        ):
+        if ks.root.kind == "excluded":
             continue
         if ks.root.kind in ("volume", "volume_total"):
             if _same(path.removesuffix(growth.TOTAL_SUFFIX), volume):
@@ -251,6 +239,8 @@ def recent_growth_line(
         delta = next(
             (v for v in report.volumes if v.status == "ok" and _same(v.volume, volume)), None
         )
+        if delta is None:  # no figure for the drive itself: the folders' sum is not one
+            return None
         return _cause_sentence(
             config,
             store_path,
@@ -258,7 +248,7 @@ def recent_growth_line(
             volume,
             window_h,
             now,
-            None if delta is None else delta.delta,
+            delta.delta,
             need_cause=True,
             max_end_age_h=end_h,
         )
@@ -327,7 +317,8 @@ def maybe_send_growth_toast(
         alert_state_path = state_path.with_name(_ALERT_STATE_NAME)
         last = notifications.load_state(alert_state_path).last_notified_at
         renotify_s = config.notifications.renotify_after_hours * 3600.0
-        if last is not None and current - last < renotify_s:
+        # a time in the future (a corrected clock, a damaged file) must not silence it for good
+        if last is not None and last <= current + _FUTURE_SKEW_S and current - last < renotify_s:
             return "debounced"
         text = growth_anomaly_text(config, store_path, current, volume or system_volume())
         if text is None:

@@ -270,7 +270,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
         (target / "blob").write_bytes(b"x" * 100)
     (local / "Temp").mkdir(parents=True)
     r = Rig(home)
-    monkeypatch.setattr(service, "regenerable_clean_env", r.env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: r.env())
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     monkeypatch.setattr(cli, "DEFAULT_LOG_PATH", tmp_path / "reclaim.log")
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)

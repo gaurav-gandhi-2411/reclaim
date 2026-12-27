@@ -9,7 +9,7 @@ from __future__ import annotations
 # The product name is NOT in this module: every string takes it as a parameter so the rename
 # touches one constant (`reclaim.branding.PRODUCT_NAME`).
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 IconState = Literal["ok", "warn", "critical", "unknown"]
@@ -62,6 +62,10 @@ class LastClean:
 
     last_full_run_utc: datetime | None
     pending_tools: int = 0
+    readable: bool = True
+
+
+LAST_CLEAN_UNREADABLE = LastClean(None, readable=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,8 +140,9 @@ def tooltip_text(inputs: TrayInputs, product_name: str) -> str:
     disk = inputs.disk
     if disk is None or disk.total <= 0:
         return f"{product_name}: disk state unknown"
+    # Rounded down: 79.6% is not yet the 80% at which the icon and the alert change.
     head = (
-        f"{product_name}: {disk.volume} {disk.percent_used:.0f}% used, "
+        f"{product_name}: {disk.volume} {int(disk.percent_used)}% used, "
         f"{format_bytes(disk.free)} free"
     )
     lines = [head, growth_text(inputs.growth)]
@@ -152,10 +157,12 @@ def tooltip_text(inputs: TrayInputs, product_name: str) -> str:
 
 
 def _age_text(then: datetime, now: datetime) -> str:
-    days = (now - then).days
-    if days < 0:
+    """By calendar day in `now`'s own time zone (the caller passes local time): a clean at 23:00 is
+    "yesterday" the next morning, not "today"."""
+    if then > now + timedelta(minutes=10):  # a small clock correction is not an error
         return "date unreadable"
-    if days == 0:
+    days = (now.date() - then.astimezone(now.tzinfo).date()).days
+    if days <= 0:
         return "today"
     if days == 1:
         return "yesterday"
@@ -163,6 +170,8 @@ def _age_text(then: datetime, now: datetime) -> str:
 
 
 def last_clean_label(last: LastClean | None, now: datetime) -> str:
+    if last is not None and not last.readable:
+        return "Last weekly clean: unknown (its record cannot be read)"
     if last is None or last.last_full_run_utc is None:
         return "Last weekly clean: none recorded yet"
     label = f"Last weekly clean: {_age_text(last.last_full_run_utc, now)}"

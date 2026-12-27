@@ -356,4 +356,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     sys.exit(main())

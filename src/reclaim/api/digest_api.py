@@ -20,7 +20,7 @@ from reclaim.config import exclusion_patterns
 MAX_REVIEW = 3
 # No forecaster has passed the ship gate in evals/forecast, so the digest says so instead of
 # printing a date. Replace this only together with a forecaster that has.
-FORECAST_NOTE = "No forecast yet: there is not enough history to predict when the drive fills up."
+FORECAST_NOTE = "No forecast yet: this feature is still being tested."
 
 
 def build_digest(
@@ -44,6 +44,7 @@ def build_digest(
         bytes_removed=done.bytes_removed,
         files_in_use=done.files_in_use,
         entries_failed=done.entries_failed,
+        unfinished=done.unfinished,
         excluded_entries=done.excluded_entries,
         cleaned=[
             DigestCleanedOut(label=c.label, bytes_removed=c.bytes_removed) for c in done.cleaned
@@ -57,12 +58,14 @@ def build_digest(
             window_h=digest.WINDOW_H,
             max_end_age_h=state.config.growth.view_max_end_age_h,
         ),
+        growth_as_of=next((v.as_of for v in grown.volumes), None),
         forecast=FORECAST_NOTE,
         review=[
             DigestReviewOut(label=r.label, growth_bytes=r.growth_bytes, review_link=r.review_link)
             for r in grown.rows
             if r.review_link is not None
-            and not growth_alerts.names_excluded(
+            # `hide_excluded` already dropped these: a second look, because this list is shown
+            and not growth.names_excluded(
                 growth.Root(r.path, r.kind, r.label, r.project, r.session), patterns
             )
         ][:MAX_REVIEW],

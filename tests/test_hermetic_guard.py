@@ -82,7 +82,7 @@ def test_from_os_environment_roots_are_not_the_real_profile(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     base = tmp_path_factory.getbasetemp()
-    env = RegenerableEnv.from_os_environment()
+    env = RegenerableEnv.from_os_environment(("*zz-none*",))
     redirected = [
         env.home,
         env.local_appdata,
@@ -287,7 +287,7 @@ def test_a_later_monkeypatch_still_wins_over_the_autouse_redirect(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "mine"))
-    assert RegenerableEnv.from_os_environment().local_appdata == tmp_path / "mine"
+    assert RegenerableEnv.from_os_environment(("*zz-none*",)).local_appdata == tmp_path / "mine"
 
 
 # --- (f) outside pytest the guard is a no-op --------------------------------------------------

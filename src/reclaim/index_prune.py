@@ -12,7 +12,9 @@ from pathlib import Path
 
 import structlog
 
+from reclaim.exclusion_guard import require_exclusions
 from reclaim.index import ScanIndex
+from reclaim.safety import first_matching_pattern
 from reclaim.scanner import long_path
 
 logger = structlog.get_logger(__name__)
@@ -46,6 +48,7 @@ class PruneReport:
     dirs_checked: int = 0
     dirs_missing: int = 0
     unknown_rows_kept: int = 0
+    excluded_rows_kept: int = 0  # at or under an excluded path: kept, never probed
     seconds: float = 0.0
     dead_by_prefix: Counter[str] = field(default_factory=Counter)
 
@@ -103,6 +106,7 @@ def prune_dead_rows(
     root_prefixes: Sequence[str] | None = None,
     deep: bool = False,
     probe_dir: Callable[[str], _Dir] = _probe_dir,
+    excluded_patterns: Sequence[str] = (),
 ) -> PruneReport:
     """Finds (and with `apply=True` deletes) index rows that no longer exist on disk, checking
     DIRECTORIES rather than files: a row is dead when its parent directory is positively gone
@@ -117,12 +121,25 @@ def prune_dead_rows(
     This only covers rows by path; it knows nothing about scan roots (the index doesn't record
     them) -- callers who just rescanned a root need not exclude it, since its rows are already
     reconciled and dead ones were removed by the scan itself.
+
+    `excluded_patterns` (ADR-0054, required to be non-empty): a row at or under an excluded
+    path is kept without its folder being stat-ed or listed (`excluded_rows_kept`).
     """
+    require_exclusions(excluded_patterns, "check the index against the disk")
     start = time.monotonic()
     report = PruneReport(applied=apply)
     dir_state: dict[str, _Dir] = {}
     anchor_ok: dict[str | None, bool] = {}
     listings: OrderedDict[str, set[str] | None] = OrderedDict()
+
+    excluded_dirs: dict[str, bool] = {}
+
+    def is_excluded_dir(parent: str) -> bool:
+        hit = excluded_dirs.get(parent)
+        if hit is None:
+            hit = first_matching_pattern(parent, excluded_patterns, is_dir=True) is not None
+            excluded_dirs[parent] = hit
+        return hit
 
     def anchor_reachable(path: str) -> bool:
         anchor = _anchor(path)
@@ -174,6 +191,11 @@ def prune_dead_rows(
                 parent, sep, name = path.rpartition("/")
                 if not sep or not parent:
                     report.unknown_rows_kept += 1
+                    continue
+                if is_excluded_dir(parent) or (
+                    first_matching_pattern(path, excluded_patterns, is_dir=is_dir) is not None
+                ):
+                    report.excluded_rows_kept += 1
                     continue
                 state = state_of(parent)
                 is_dead = state is _Dir.MISSING

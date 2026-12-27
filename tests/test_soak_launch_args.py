@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -40,11 +41,11 @@ def _flag_value(cmd: list[str], flag: str) -> str:
     return cmd[cmd.index(flag) + 1]
 
 
-def test_default_config_is_an_empty_file_in_out_dir(tmp_path: Path) -> None:
+def test_default_config_in_out_dir_holds_only_an_exclusion_list(tmp_path: Path) -> None:
     cfg = soak.resolve_soak_config(tmp_path, None)
     assert cfg == tmp_path / "config.toml"
     assert cfg.is_file()
-    assert cfg.read_bytes() == b""
+    assert tomllib.loads(cfg.read_text(encoding="utf-8")).keys() == {"exclusions"}
 
 
 def test_operator_config_is_passed_through_and_nothing_is_written(tmp_path: Path) -> None:

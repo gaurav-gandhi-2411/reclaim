@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import sys
 import tarfile
 import urllib.request
 from pathlib import Path
@@ -91,4 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     raise SystemExit(main())

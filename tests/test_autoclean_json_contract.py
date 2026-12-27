@@ -54,7 +54,7 @@ def _response(*, apply: bool, excluded_applied: int = 0) -> RegenerableCleanResp
 def _isolate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)
     monkeypatch.setattr(autoclean_state, "utc_now", lambda: NOW)
-    monkeypatch.setattr(notifications, "send_autoclean_toast", lambda *_a: True)
+    monkeypatch.setattr(notifications, "send_autoclean_toast", lambda *_a, **_k: True)
 
 
 def _config(tmp_path: Path, *, enabled: bool) -> Path:
@@ -285,7 +285,7 @@ def test_exception_after_the_document_is_written_is_not_followed_by_a_second_doc
 ) -> None:
     _fake_service(monkeypatch)
 
-    def toast_boom(*_a: object) -> bool:
+    def toast_boom(*_a: object, **_k: object) -> bool:
         raise RuntimeError("toast")
 
     monkeypatch.setattr(notifications, "send_autoclean_toast", toast_boom)

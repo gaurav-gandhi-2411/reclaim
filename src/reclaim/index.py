@@ -951,6 +951,11 @@ class ScanIndex:
         )
         self._conn.commit()
 
+    def last_completed_scan_at(self) -> float | None:
+        """When the newest completed scan finished (what index-only sizes are as fresh as)."""
+        row = self._conn.execute("SELECT MAX(completed_at) FROM completed_scan_roots").fetchone()
+        return None if row is None or row[0] is None else float(row[0])
+
     def completed_scan_roots(self) -> list[Path]:
         """Every root recorded by `record_completed_scan_root`, sorted by its POSIX form."""
         rows = self._conn.execute("SELECT root FROM completed_scan_roots ORDER BY root")

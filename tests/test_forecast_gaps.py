@@ -1,0 +1,158 @@
+"""The gap-tolerant forecaster and the PCs-that-are-not-always-on scenarios (evals/forecast)."""
+
+from __future__ import annotations
+
+import json
+import random
+import statistics
+from itertools import pairwise
+from pathlib import Path
+
+import pytest
+
+from evals.forecast import gap_tolerant as gt
+from evals.forecast import gaps, heldout, run_gap_eval, synthetic
+from evals.forecast.evaluate import forbidden_import
+from evals.forecast.forecaster import Estimate, LastWeekDelta, LinearTrend7d, Unclear
+from evals.forecast.series import DAY_S, History
+
+HOUR = 3600.0
+GB = 1e9
+
+
+def _history(hours: list[float], rate_gb_day: float = 2.0, total_gb: float = 1000.0) -> History:
+    """Exact linear growth from 500 GB, sampled at `hours`, asked right after the last sample."""
+    t = tuple(h * HOUR for h in hours)
+    used = tuple((500 + rate_gb_day * h / 24) * GB for h in hours)
+    return History("k", t[-1] + 60, t, used, (total_gb * GB,) * len(t))
+
+
+def _workdays(days: int) -> list[float]:
+    """On 09:00-21:00, Monday to Friday, a snapshot every 4 h."""
+    return [d * 24.0 + h for d in range(days) if d % 7 < 5 for h in (9, 13, 17, 21)]
+
+
+def test_a_laptop_that_is_off_at_night_and_at_weekends_gets_a_forecast() -> None:
+    h = _history(_workdays(12))
+    f = gt.GapTolerantTheilSen(0.5, 2.0).forecast(h)
+    assert isinstance(f, Estimate)
+    gap = 900 - h.used[-1] / GB
+    assert f.point_days == pytest.approx(gap / 2.0)
+    assert (f.lo_days, f.hi_days) == (pytest.approx(gap / 4.0), pytest.approx(gap))
+    # the rule it replaces says nothing here, and never would
+    assert isinstance(LinearTrend7d().forecast(h), Unclear)
+    assert isinstance(LastWeekDelta().forecast(h), Unclear)
+
+
+def test_a_long_hole_is_not_counted_as_observed() -> None:
+    before = [4.0 * i for i in range(12)]  # 1.83 days
+    after = [44 + 120 + 4.0 * i for i in range(12)]
+    h = _history(before + after)
+    assert gt.observed_days(h.t) == pytest.approx(2 * 44 / 24)
+    f = gt.GapTolerantTheilSen().forecast(h)
+    assert isinstance(f, Unclear) and "observed days" in f.reason
+
+
+def test_enough_days_with_too_few_snapshots_is_not_enough() -> None:
+    f = gt.GapTolerantTheilSen().forecast(_history([24.0 * d for d in range(12)]))
+    assert f == Unclear("12 snapshots, needs 20")
+
+
+def test_nothing_older_than_the_window_is_used() -> None:
+    old = [4.0 * i for i in range(60)]  # ten days, long ago
+    new = [40 * 24 + 4.0 * i for i in range(12)]
+    h = _history(old + new)
+    assert gt.window_start(h.t) == len(old)
+    assert isinstance(gt.GapTolerantTheilSen().forecast(h), Unclear)
+
+
+def test_a_stale_newest_snapshot_gives_no_forecast() -> None:
+    h = _history(_workdays(12))
+    late = History(h.key, h.t[-1] + 13 * HOUR, h.t, h.used, h.total)
+    assert isinstance(gt.GapTolerantTheilSen().forecast(late), Unclear)
+
+
+def test_pairs_count_by_the_time_between_them() -> None:
+    assert gt.weighted_median([(1.0, 1.0), (2.0, 1.0), (9.0, 5.0)]) == 9.0
+    assert gt.weighted_median([(3.0, 1.0)]) == 3.0
+
+
+def test_the_candidate_does_not_import_the_generator() -> None:
+    assert forbidden_import(gt.GapTolerantTheilSen()) is None
+
+
+@pytest.mark.parametrize("pattern", gaps.PATTERNS, ids=lambda p: p.name)
+def test_no_snapshot_is_taken_while_the_pc_is_off(pattern: gaps.Pattern) -> None:
+    g = gaps.generate(synthetic.SPECS[0], 5, pattern)
+    assert len(g.series) > 100
+    assert all(g.is_on(t) for t in g.series.t)
+    assert all(b - a >= gaps.MIN_INTERVAL_H * HOUR - 1 for a, b in pairwise(g.series.t))
+    longest = max(b - a for a, b in pairwise(g.series.t)) / DAY_S
+    floor = {"nights_off": 0.3, "weekends_off": 2.0, "five_day_hole": 5.0, "laptop": 5.0}
+    assert longest >= floor[pattern.name]
+
+
+def test_the_disk_stands_still_while_the_pc_is_off() -> None:
+    quiet = synthetic.Spec("quiet", 0.5, 0.004, 0.0)
+    g = gaps.generate(quiet, 3, gaps.Pattern("hole", hole_days=5.0))
+    steps = [
+        ((b - a) / DAY_S, (v - u) / tot)
+        for (a, b), (u, v), tot in zip(
+            pairwise(g.series.t), pairwise(g.series.used), g.series.total, strict=False
+        )
+    ]
+    days, grown = max(steps)
+    assert days > 5
+    assert grown < 0.004 / 2  # less than half a day's growth over five days
+    assert statistics.median(x / d for d, x in steps) == pytest.approx(0.004)
+
+
+def test_habits_keep_the_weekly_rate_of_the_scenario() -> None:
+    quiet = synthetic.Spec("quiet", 0.3, 0.004, 0.0)
+    for pattern in gaps.PATTERNS[:2]:
+        s = gaps.generate(quiet, 3, pattern).series
+        rate = (s.used[-1] - s.used[0]) / s.total[0] / s.span_days()
+        assert rate == pytest.approx(0.004, rel=0.05), pattern.name
+
+
+def test_a_catch_up_snapshot_shortens_the_wait_after_switching_on() -> None:
+    p = gaps.PATTERNS[3]
+
+    def waits(catch_up: bool) -> float:
+        g = gaps.generate(synthetic.SPECS[0], 8, p, catch_up)
+        first = [min((t - a for t in g.series.t if a <= t < b), default=None) for a, b in g.on]
+        return statistics.median(w for w in first if w is not None) / 60
+
+    assert waits(True) <= 10
+    assert waits(False) > 30
+
+
+def test_on_periods_are_ordered_and_apart() -> None:
+    for p in gaps.PATTERNS:
+        on = gaps.on_periods(p, 120, random.Random(1))  # noqa: S311
+        assert all(a < b for a, b in on)
+        assert all(x[1] < y[0] for x, y in pairwise(on))
+
+
+def test_origins_while_the_pc_is_off_are_left_out() -> None:
+    res = run_gap_eval.one_seed("weekends_off", 11, 0, [gt.GapTolerantTheilSen()], True)
+    per = res["theil_sen_gaps"]
+    assert set(per) == {heldout.series_name(f"{s.name}+weekends_off", 11) for s in synthetic.SPECS}
+    pattern = gaps.PATTERNS[1]
+    for spec in synthetic.SPECS:
+        g = gaps.generate(spec, 11, pattern)
+        rs = per[heldout.series_name(g.series.name, 11)]
+        assert rs and all(g.is_on(r.origin_t) for r in rs)
+
+
+def test_the_report_names_the_gate_verdict_for_every_setting(tmp_path: Path) -> None:
+    out = tmp_path / "gaps.json"
+    argv = ["--out", str(out), "--base-seed", "3", "--n-seeds", "1", "--jobs", "1"]
+    argv += ["--settings", "laptop", "--allow-dirty"]
+    assert run_gap_eval.main(argv) == 0
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    sec = rep["settings"]["laptop"]
+    assert sec["table"]["baseline_linear_7d"]["disks_answered"] == 0
+    assert sec["table"]["theil_sen_gaps"]["disks_answered"] >= 5
+    assert sec["gate"][0]["status"] in ("ship", "fail", "inconclusive")
+    assert "Gate against" in out.with_suffix(".md").read_text(encoding="utf-8")

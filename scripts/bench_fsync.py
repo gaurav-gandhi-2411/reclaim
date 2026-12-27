@@ -8,6 +8,7 @@ from __future__ import annotations
 #
 # Usage: uv run python scripts/bench_fsync.py
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -108,4 +109,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from hard_exclusion import require_ready
+
+    require_ready(*sys.argv[1:])
     main()

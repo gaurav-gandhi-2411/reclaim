@@ -104,7 +104,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
             local / "Microsoft" / "Edge" / "User Data" / "Default" / "Login Data", 50, age_days=60
         ),
     ]
-    monkeypatch.setattr(service, "regenerable_clean_env", m.env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: m.env())
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     monkeypatch.setattr(cli, "DEFAULT_LOG_PATH", tmp_path / "reclaim.log")
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)
@@ -138,10 +138,13 @@ class ToastRecorder:
         skipped_in_use: int,
         entries_failed: int = 0,
         growth_line: str | None = None,
+        *,
+        stopped: bool = False,
     ) -> bool:
         self.growth_lines.append(growth_line)
         self.calls.append((freed_bytes, percent_used, skipped_in_use))
         self.failed.append(entries_failed)
+        assert stopped is False  # no time limit is reached in this file
         return True
 
 
@@ -223,7 +226,7 @@ def test_only_a_scheduled_run_adds_the_weeks_growth_to_the_toast(
     monkeypatch.setattr(growth_alerts, "recent_growth_line", line)
     flags = ["--scheduled"] if scheduled else []
     assert cli.main(["auto-clean", "--apply", "--notify", *flags, "--config", str(config_on)]) == 0
-    assert toast.growth_lines == (["C: grew"] if scheduled else [None])
+    assert toast.growth_lines == (["Before this clean: C: grew"] if scheduled else [None])
     assert windows == ([168] if scheduled else [])
 
 
@@ -361,7 +364,7 @@ def test_toast_not_fired_when_nothing_happened(
     home = tmp_path / "empty_home"
     (home / "AppData" / "Local" / "Temp").mkdir(parents=True)
     empty = Machine(home=home, temp=home / "AppData" / "Local" / "Temp")
-    monkeypatch.setattr(service, "regenerable_clean_env", empty.env)
+    monkeypatch.setattr(service, "regenerable_clean_env", lambda _patterns: empty.env())
     monkeypatch.setattr(regenerable, "DEFAULT_AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
     monkeypatch.setattr(cli, "DEFAULT_LOG_PATH", tmp_path / "reclaim.log")
     monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)

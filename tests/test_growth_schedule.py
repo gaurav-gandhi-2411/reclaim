@@ -99,6 +99,15 @@ def test_xml_is_utf16le_with_bom_and_has_the_required_definition() -> None:
     assert _text(root, "t:Actions/t:Exec/t:WorkingDirectory") == str(_EXE.parent)
 
 
+def test_a_snapshot_is_caught_up_after_sign_in_and_after_unlock_for_this_account_only() -> None:
+    root = _root(growth_schedule.build_task_xml(str(_EXE), "C:\\", user_id=r"R&D\o<b>"))
+    for trigger in ("LogonTrigger", "SessionStateChangeTrigger"):
+        assert _text(root, f"t:Triggers/t:{trigger}/t:UserId") == r"R&D\o<b>"
+        assert _text(root, f"t:Triggers/t:{trigger}/t:Delay") == "PT2M"
+    state = "t:Triggers/t:SessionStateChangeTrigger/t:StateChange"
+    assert _text(root, state) == "SessionUnlock"
+
+
 def test_xml_escapes_paths_with_markup_characters() -> None:
     exe = r"C:\R&D <x>\reclaim.exe"
     root = _root(growth_schedule.build_task_xml(exe, r"C:\R&D <x>"))
