@@ -26,11 +26,14 @@ class Pattern:
     nights: bool = False
     weekends: bool = False
     hole_days: float = 0.0
+    wake_h: tuple[float, float] = WAKE_H
+    on_h: tuple[float, float] = ON_H
 
     @property
     def speed(self) -> float:
         """Days of use per day switched on, from the habits alone (a hole is not made up for)."""
-        duty = (sum(ON_H) / 2 / 24 if self.nights else 1.0) * (5 / 7 if self.weekends else 1.0)
+        on = sum(self.on_h) / 2 / 24 if self.nights else 1.0
+        duty = on * (5 / 7 if self.weekends else 1.0)
         return 1 / duty
 
 
@@ -39,6 +42,9 @@ PATTERNS = (
     Pattern("weekends_off", weekends=True),
     Pattern("five_day_hole", hole_days=5.0),
     Pattern("laptop", nights=True, weekends=True, hole_days=5.0),
+    # On for 2 to 3.4 hours at the same time every evening: shorter than MIN_INTERVAL_H, so one
+    # snapshot a day, about 24 h after the last. 14 observed days are then only 15 snapshots.
+    Pattern("one_a_day", nights=True, wake_h=(18.0, 18.2), on_h=(2.0, 3.4)),
 )
 
 
@@ -53,8 +59,8 @@ def on_periods(p: Pattern, days: int, rng: random.Random) -> list[tuple[float, f
             continue
         a, b = d * 24.0, (d + 1) * 24.0
         if p.nights:
-            a += rng.uniform(*WAKE_H)
-            b = min(a + rng.uniform(*ON_H), b)
+            a += rng.uniform(*p.wake_h)
+            b = min(a + rng.uniform(*p.on_h), b)
         for x, y in ((a, min(b, h0)), (max(a, h1), b)):
             if y <= x:
                 continue
@@ -71,8 +77,10 @@ class GapSeries:
     on: tuple[tuple[float, float], ...]  # epoch seconds
 
     def is_on(self, t: float) -> bool:
+        """Switched on, and past the minutes in which the catch-up snapshot is taken: the app
+        makes a forecast after a snapshot, never in the moments before the first one."""
         i = bisect_right(self.on, (t, math.inf)) - 1
-        return i >= 0 and t < self.on[i][1]
+        return i >= 0 and self.on[i][0] + CATCH_UP_DELAY_H[1] * HOUR <= t < self.on[i][1]
 
 
 def generate(spec: syn.Spec, seed: int, p: Pattern, catch_up: bool = True) -> GapSeries:

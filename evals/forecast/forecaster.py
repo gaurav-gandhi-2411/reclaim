@@ -19,11 +19,16 @@ class Unclear:
 @dataclass(frozen=True)
 class Estimate:
     """Days until the threshold is crossed. lo/hi are the nominal-80% interval; None means the
-    forecaster gives no interval (baselines), so coverage is n/a for it, never faked."""
+    forecaster gives no interval (baselines), so coverage is n/a for it, never faked.
+
+    `alert_days` is the figure the alert rule compares with its limit, for a forecaster that wants
+    to warn on a cautious figure instead of its best guess; None means the point. What counts as a
+    missed or a false alert does not depend on it."""
 
     point_days: float
     lo_days: float | None = None
     hi_days: float | None = None
+    alert_days: float | None = None
 
 
 Forecast = Unclear | Estimate

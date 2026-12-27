@@ -42,6 +42,11 @@ SETTINGS = (ALWAYS_ON, *(p.name for p in gaps.PATTERNS))
 ORIGINAL = ("baseline_linear_7d", "baseline_delta_7d")
 RELAXED = ("baseline_linear_7d_gaps", "baseline_delta_7d_gaps")
 CANDIDATE = gt.GapTolerantTheilSen.name
+# The alert goes by this quantile of truth / point: the lowest one that keeps false alerts under
+# the gate's 25% in every usage pattern, pooled and on its worst disk scenario. Picked with
+# --development (other seeds), before the seeds of the held-out report were drawn.
+ALERT_QUANTILE = 0.35
+CURVE_QUANTILES = (0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05)
 
 
 def _series(setting: str, seed: int, catch_up: bool) -> list[tuple[Series, gaps.GapSeries | None]]:
@@ -183,6 +188,41 @@ def real(path: Path, candidate: Forecaster) -> dict[str, object]:
     return out
 
 
+def alert_curve(rs: list[OriginResult], ratio: dict[str, float]) -> dict[str, dict[str, object]]:
+    """Missed and false alerts when the alert goes by each ratio x point, on the same forecasts,
+    pooled and for the disk scenario with the most false alerts (the gate caps both)."""
+
+    def score(rows: list[OriginResult], x: float) -> mx.Summary:
+        return mx.summarize(
+            [
+                replace(r, forecast=replace(r.forecast, alert_days=r.forecast.point_days * x))
+                if isinstance(r.forecast, Estimate)
+                else r
+                for r in rows
+            ]
+        )
+
+    by_scenario: dict[str, list[OriginResult]] = {}
+    for r in rs:
+        by_scenario.setdefault(heldout.scenario_of(r.series), []).append(r)
+    out: dict[str, dict[str, object]] = {}
+    for name, x in {"point": 1.0, **ratio}.items():
+        s = score(rs, x)
+        per = {n: score(rows, x).false_alert_rate or 0.0 for n, rows in by_scenario.items()}
+        worst = max(per, key=lambda n: per[n])
+        out[name] = {
+            "ratio": x,
+            "missed": s.n_missed_alerts,
+            "crossings": s.n_crossings,
+            "false_alerts": s.n_false_alerts,
+            "alerts": s.n_alerts,
+            "worst_scenario": worst.partition("+")[0],
+            "worst_false_alert_rate": per[worst],
+            "median_lead_days": statistics.median(s.lead_times_days) if s.lead_times_days else None,
+        }
+    return out
+
+
 def fmt(x: object, nd: int = 1) -> str:
     return "n/a" if x is None else f"{x:.{nd}f}" if isinstance(x, float) else str(x)
 
@@ -191,7 +231,8 @@ def markdown(rep: dict[str, object]) -> str:
     lines = [
         "# Forecasts on a PC that is not always on",
         "",
-        f"Code `{rep['git_sha']}`, base seed {rep['base_seed']}, {rep['n_seeds']} held-out seeds"
+        f"Code `{rep['git_sha']}`, base seed {rep['base_seed']}, {rep['n_seeds']} "
+        f"{rep['seed_label']} seeds"
         " x 6 disks per setting. Origins at which the PC is off are left out. MAE is over each "
         "forecaster's own answers; the common-support line compares them on the same origins. "
         "Baselines have no interval, so coverage is n/a.",
@@ -212,6 +253,21 @@ def markdown(rep: dict[str, object]) -> str:
                 f"| {fmt(m['median_width_days'])} | {fmt(m['abstention_near_crossing'], 2)} "
                 f"| {fmt(m['false_crossing_rate'], 3)} | {m['false_alerts']}/{m['alerts']} "
                 f"| {m['missed']}/{m['crossings']} | {fmt(m['median_lead_days'])} |"
+            )
+        lines += [
+            "",
+            "| alert goes by | x point | missed | false alerts | worst scenario | median lead d |",
+            "|---" * 6 + "|",
+        ]
+        for n, m in sec["alert_curve"].items():
+            here = " (used)" if n == rep["alert_quantile"] else ""
+            lines.append(
+                f"| {n}{here} | {m['ratio']:.2f} "
+                f"| {m['missed']}/{m['crossings']} ({m['missed'] / max(m['crossings'], 1):.0%}) "
+                f"| {m['false_alerts']}/{m['alerts']} "
+                f"({m['false_alerts'] / max(m['alerts'], 1):.0%}) "
+                f"| {m['worst_false_alert_rate']:.0%} `{m['worst_scenario']}` "
+                f"| {fmt(m['median_lead_days'])} |"
             )
         c = sec["common"]
         same = ", ".join(f"`{k}` {fmt(v)} d" for k, v in c.items() if k != "n")
@@ -240,13 +296,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--settings", nargs="*", default=list(SETTINGS), choices=SETTINGS)
     ap.add_argument("--no-catch-up", action="store_true", help="only the 4-hourly snapshots")
     ap.add_argument("--allow-dirty", action="store_true")
+    ap.add_argument(
+        "--development",
+        action="store_true",
+        help="draw the seeds under another label, for choosing ALERT_QUANTILE; never a verdict",
+    )
     args = ap.parse_args(argv)
     sha, dirty = _git_state()
     if (sha is None or dirty) and not args.allow_dirty:
         sys.stderr.write("refusing to write a report: git SHA unknown or tree dirty\n")
         return 2
     base_seed = args.base_seed if args.base_seed is not None else secrets.randbits(63)
-    seeds = synthetic.derive_seeds(base_seed, args.n_seeds)
+    label = "development" if args.development else "held-out"
+    seeds = synthetic.derive_seeds(base_seed, args.n_seeds, label)
     if why := heldout.check_disjoint(seeds, synthetic.CALIBRATION_SEEDS):
         sys.stderr.write(why + "\n")
         return 2
@@ -257,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
         "git_sha": f"{sha} (dirty)" if dirty else sha,
         "base_seed": base_seed,
         "n_seeds": len(seeds),
+        "seed_label": label,
+        "alert_quantile": f"q{ALERT_QUANTILE:.2f}",
         "catch_up": up,
         "settings": {},
     }
@@ -267,7 +331,12 @@ def main(argv: list[str] | None = None) -> int:
             s: run(pool, s, cal_seeds, 0, [*original, *relaxed, plain], up) for s in args.settings
         }
         rr = [x for res in cal.values() for x in ratios(flat(res)[plain.name])]
-        cand = gt.GapTolerantTheilSen(mx.quantile(rr, 0.10), mx.quantile(rr, 0.90))
+        curve = {f"q{q:.2f}": min(mx.quantile(rr, q), 1.0) for q in CURVE_QUANTILES}
+        cand = gt.GapTolerantTheilSen(
+            mx.quantile(rr, 0.10),
+            mx.quantile(rr, 0.90),
+            alert_ratio=mx.quantile(rr, ALERT_QUANTILE),
+        )
         rep["interval_ratios"] = [cand.lo_ratio, cand.hi_ratio]
         everyone = [*original, *relaxed, ev.calibrate_theil_sen(), cand]
         for setting in args.settings:
@@ -279,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
                     gates.append(gate(res, names, ref, base_seed))
             rep["settings"][setting] = {  # type: ignore[index]
                 "table": table(res),
+                "alert_curve": alert_curve(flat(res)[CANDIDATE], curve),
                 "common": common_mae(res, [*RELAXED, CANDIDATE]),
                 "first_answer_median_days": {
                     n: statistics.median(d) if (d := first_answer_days(per)) else None

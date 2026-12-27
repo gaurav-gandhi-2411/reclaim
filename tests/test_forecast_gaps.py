@@ -12,6 +12,8 @@ import pytest
 
 from evals.forecast import gap_tolerant as gt
 from evals.forecast import gaps, heldout, run_gap_eval, synthetic
+from evals.forecast import metrics as mx
+from evals.forecast.backtest import OriginResult
 from evals.forecast.evaluate import forbidden_import
 from evals.forecast.forecaster import Estimate, LastWeekDelta, LinearTrend7d, Unclear
 from evals.forecast.series import DAY_S, History
@@ -58,6 +60,40 @@ def test_enough_days_with_too_few_snapshots_is_not_enough() -> None:
     assert f == Unclear("12 snapshots, needs 20")
 
 
+def test_one_snapshot_a_day_gets_a_forecast_once_there_are_enough() -> None:
+    f = gt.GapTolerantTheilSen()
+    assert f.forecast(_history([24.0 * d for d in range(19)])) == Unclear("19 snapshots, needs 20")
+    for days in (20, 27, 40):  # the window stopped at 15 snapshots, whatever came later
+        answer = f.forecast(_history([24.0 * d for d in range(days)]))
+        assert isinstance(answer, Estimate), days
+        assert answer.point_days == pytest.approx((900 - 500 - 2 * (days - 1)) / 2)
+
+
+def test_a_window_with_enough_snapshots_still_stops_at_fourteen_days() -> None:
+    h = _history([4.0 * i for i in range(6 * 30)])
+    assert gt.observed_days(h.t[gt.window_start(h.t) :]) == pytest.approx(14)
+
+
+def _asked(forecast: Estimate, day: float, crossing_day: float) -> OriginResult:
+    truth = crossing_day - day
+    return OriginResult("s", day * DAY_S, forecast, truth, 90.0)
+
+
+def test_the_alert_goes_by_the_cautious_figure_and_the_error_by_the_point() -> None:
+    h = _history(_workdays(12))
+    plain = gt.GapTolerantTheilSen(0.5, 2.0).forecast(h)
+    careful = gt.GapTolerantTheilSen(0.5, 2.0, alert_ratio=0.8).forecast(h)
+    late = gt.GapTolerantTheilSen(0.5, 2.0, alert_ratio=1.3).forecast(h)
+    assert isinstance(plain, Estimate) and isinstance(careful, Estimate)
+    assert careful.point_days == plain.point_days
+    assert careful.alert_days == pytest.approx(0.8 * plain.point_days)
+    assert late == plain  # a ratio above 1 would warn later than the best guess
+
+    far = Estimate(16.0, 10.0, 30.0)
+    near = Estimate(16.0, 10.0, 30.0, alert_days=13.0)
+    assert [mx._alert(_asked(f, 0, 16), mx.ALERT_DAYS) for f in (far, near)] == [False, True]
+
+
 def test_nothing_older_than_the_window_is_used() -> None:
     old = [4.0 * i for i in range(60)]  # ten days, long ago
     new = [40 * 24 + 4.0 * i for i in range(12)]
@@ -84,12 +120,28 @@ def test_the_candidate_does_not_import_the_generator() -> None:
 @pytest.mark.parametrize("pattern", gaps.PATTERNS, ids=lambda p: p.name)
 def test_no_snapshot_is_taken_while_the_pc_is_off(pattern: gaps.Pattern) -> None:
     g = gaps.generate(synthetic.SPECS[0], 5, pattern)
-    assert len(g.series) > 100
-    assert all(g.is_on(t) for t in g.series.t)
+    assert len(g.series) > (50 if pattern.name == "one_a_day" else 100)
+    assert all(any(a <= t < b for a, b in g.on) for t in g.series.t)
     assert all(b - a >= gaps.MIN_INTERVAL_H * HOUR - 1 for a, b in pairwise(g.series.t))
     longest = max(b - a for a, b in pairwise(g.series.t)) / DAY_S
     floor = {"nights_off": 0.3, "weekends_off": 2.0, "five_day_hole": 5.0, "laptop": 5.0}
+    floor["one_a_day"] = 0.8
     assert longest >= floor[pattern.name]
+
+
+def test_one_a_day_is_one_snapshot_a_day() -> None:
+    s = gaps.generate(synthetic.SPECS[0], 5, gaps.PATTERNS[4]).series
+    steps = [(b - a) / HOUR for a, b in pairwise(s.t)]
+    assert min(steps) > 23.5 and max(steps) < gt.MAX_OBSERVED_GAP_S / HOUR
+
+
+def test_a_forecast_is_asked_for_only_after_the_catch_up_snapshot() -> None:
+    g = gaps.generate(synthetic.SPECS[0], 5, gaps.PATTERNS[4])
+    a, b = g.on[10]
+    assert not g.is_on(a - 1)
+    assert not g.is_on(a + 60)
+    assert g.is_on(a + 11 * 60)
+    assert not g.is_on(b)
 
 
 def test_the_disk_stands_still_while_the_pc_is_off() -> None:
@@ -155,4 +207,9 @@ def test_the_report_names_the_gate_verdict_for_every_setting(tmp_path: Path) -> 
     assert sec["table"]["baseline_linear_7d"]["disks_answered"] == 0
     assert sec["table"]["theil_sen_gaps"]["disks_answered"] >= 5
     assert sec["gate"][0]["status"] in ("ship", "fail", "inconclusive")
+    curve = sec["alert_curve"]
+    assert rep["alert_quantile"] in curve
+    ratios = [curve[k]["ratio"] for k in ("point", "q0.50", "q0.25", "q0.05")]
+    assert ratios == sorted(ratios, reverse=True) and ratios[0] == 1.0
+    assert curve[rep["alert_quantile"]]["missed"] == sec["table"]["theil_sen_gaps"]["missed"]
     assert "Gate against" in out.with_suffix(".md").read_text(encoding="utf-8")
