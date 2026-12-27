@@ -100,7 +100,7 @@ the worst kind of disk.
   are therefore not comparable with the table above.
 - **The choice of 50% is a close call.** The rule was first run on 100 development seeds and gave 20%
   (`alert-rule-development-100-seeds.md`). The rates differed so much from an earlier set of 100 that it
-  was run again on 400, which gave 50% (`alert-rule-development.md`) and was used. There the 45% quantile
+  was run again on 400, which gave 50% (`alert-rule-development-round2.md`) and was used. There the 45% quantile
   is over the limit by 0.05 points, while such a rate is known to about 2.3. A limit of 23% would give
   40%, one of 22% the best guess. A first version of this section
   gave the 35% quantile with a reason that was not true.
