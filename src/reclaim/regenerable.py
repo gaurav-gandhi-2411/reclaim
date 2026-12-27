@@ -47,6 +47,7 @@ from reclaim.fsverify import (
 )
 from reclaim.safety import (
     UNREADABLE_PREFIX,
+    RootedPatterns,
     first_matching_pattern,
     root_exclusion,
     subtree_exclusion_match,
@@ -1253,6 +1254,12 @@ def _guarded_near_top(child: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+def _real_spelling(path: Path, patterns: Sequence[str]) -> str:
+    """`path` below the real place of the folder being cleaned."""
+    real = patterns.real_spelling(path.as_posix()) if isinstance(patterns, RootedPatterns) else None
+    return real or path.as_posix()
+
+
 def _aged_children(
     root: Path, env: RegenerableEnv, kind: ItemKind, key: str, label: str, *, apply: bool
 ) -> RegenerableItemResult:
@@ -1320,6 +1327,7 @@ def _aged_children(
         exclusion_hit = (
             first_matching_pattern(child, patterns, is_dir=True)
             or place_below(child_path.as_posix(), patterns)
+            or place_below(_real_spelling(child_path, patterns), patterns)
             if is_link
             else subtree_exclusion_match(child, patterns, tick=env.check_time)
         )

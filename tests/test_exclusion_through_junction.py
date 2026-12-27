@@ -17,10 +17,16 @@ from reclaim.config import Config, exclusion_patterns
 from reclaim.dedup import find_duplicate_clusters
 from reclaim.excluded_rows import collapse_excluded_rows
 from reclaim.exclusion_locations import CurrentPatterns, place_below, with_real_locations
+from reclaim.executor import (
+    QuarantineManifestEntry,
+    SafetyInvariantError,
+    append_manifest_entries,
+)
 from reclaim.index import ScanIndex
 from reclaim.index_prune import prune_dead_rows
 from reclaim.mcp.unused_models import find_unused_models
-from reclaim.models import FileRecord, Verdict
+from reclaim.models import FileRecord, Tier, Verdict
+from reclaim.purge import purge_expired
 from reclaim.safety import (
     UNREADABLE_PREFIX,
     RealFolders,
@@ -544,16 +550,41 @@ def test_a_long_list_stays_fast(place: Path) -> None:
     assert time.perf_counter() - started < 1.0  # it was 5 s and more
 
 
-def test_a_junction_in_a_system_folder_stays_protected(place: Path) -> None:
+def _deep(place: Path) -> Path:
+    deep = place
+    while len(str(deep)) < 300:
+        deep = deep / ("d" * 40)
+        Path(f"\\\\?\\{deep}").mkdir()
+    return deep
+
+
+def test_a_long_path_below_a_junction_in_a_system_folder_stays_protected(place: Path) -> None:
+    deep = _deep(place)
+    _winapi.CreateJunction(str(place / "real"), f"\\\\?\\{deep / 'out'}")
+    config = Config.model_validate(
+        {
+            "safety": {
+                "protected_roots": [f"{(place / ('d' * 40)).as_posix()}/*"],
+                "deny": [_deny(place / ("d" * 40))],
+            }
+        }
+    )
+    validator = SafetyValidator(config)
+
+    assert _verdict(validator, deep / "out/open/c.bin") is Verdict.BLOCKED
+    assert validator.path_is_protected_root(deep / "out/open/c.bin")
+    dotted = Path(str(deep / "x.bin").replace("d" * 40, "d" * 40 + ".", 1))  # the same folder
+    assert validator.path_is_protected_root(dotted)
+    assert validator.exclusion_match(dotted) is not None
+
+
+def test_undo_below_a_short_junction_in_a_system_folder_is_not_refused(place: Path) -> None:
+    (place / "sys").mkdir()
+    make_junction(place / "sys/out", place / "real")
     config = Config.model_validate(
         {"safety": {"protected_roots": [f"{(place / 'sys').as_posix()}/*"]}}
     )
-    (place / "sys").mkdir()
-    make_junction(place / "sys/out", place / "real")
-    validator = SafetyValidator(config)
-
-    assert _verdict(validator, place / "sys/out/open/c.bin") is Verdict.BLOCKED
-    assert validator.path_is_protected_root(place / "sys/out/open/c.bin")
+    assert not SafetyValidator(config).path_is_protected_root(place / "sys/out/open/c.bin")
 
 
 def test_a_mapped_drive_is_not_asked_about_folders(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -592,3 +623,104 @@ def test_the_temp_clean_keeps_a_link_that_an_exclusion_is_written_through(place:
     result = regenerable._aged_children(temp, env, "aged_temp", "t", "t", apply=True)
     assert (temp / "lnk").is_junction()
     assert result.excluded
+
+
+# ------------------------------------------------------------------- found by the third review
+
+
+def _clean_temp(place: Path, temp: Path, entry: str) -> object:
+    env = dataclasses.replace(_env(place, entry), temp_roots=(temp,), min_age_seconds=-1.0)  # type: ignore[type-var]
+    return regenerable._aged_children(temp, env, "aged_temp", "t", "t", apply=True)  # type: ignore[arg-type]
+
+
+def test_a_link_is_kept_when_the_temp_folder_is_reached_another_way(place: Path) -> None:
+    (place / "base/temp").mkdir(parents=True)
+    make_junction(place / "alias", place / "base")
+    make_junction(place / "base/temp/lnk", place / "real")
+    _clean_temp(place, place / "alias/temp", _deny(place / "base/temp/lnk/secret"))
+    assert (place / "base/temp/lnk").is_junction()
+
+
+def test_every_link_of_a_chain_is_kept(place: Path) -> None:
+    (place / "temp").mkdir()
+    make_junction(place / "temp/mid", place / "real")
+    make_junction(place / "first", place / "temp/mid")
+    entry = _deny(place / "first/secret")
+    _clean_temp(place, place / "temp", entry)
+    assert (place / "temp/mid").is_junction()
+    # the same for a folder that holds the middle link
+    assert SafetyValidator(_config(entry)).exclusion_match(place / "temp", is_dir=True)
+
+
+def test_a_folder_with_a_link_whose_target_is_away_is_kept(place: Path) -> None:
+    (place / "temp/d").mkdir(parents=True)
+    make_junction(place / "temp/d/lnk", place / "real")
+    (place / "real").rename(place / "away")
+    _clean_temp(place, place / "temp", _deny(place / "temp/d/lnk/secret"))
+    assert (place / "temp/d/lnk").is_junction()
+
+
+def test_a_folder_with_a_link_to_above_an_excluded_place_is_kept(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (place / "holder").mkdir()
+    make_junction(place / "holder/jj", place / "real")
+    listed: list[str] = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda p: listed.append(str(p)) or real_scandir(p))
+    validator = SafetyValidator(_config(_deny(place / "real/secret")))
+
+    assert validator.exclusion_match(place / "holder", is_dir=True)
+    assert not [p for p in listed if "secret" in p or "jj" in p]
+
+
+def test_a_link_to_an_unrelated_folder_blocks_nothing(place: Path) -> None:
+    (place / "holder").mkdir()
+    make_junction(place / "holder/jj", place / "other")
+    validator = SafetyValidator(_config(_deny(place / "real/secret")))
+    assert validator.exclusion_match(place / "holder", is_dir=True) is None
+
+
+@pytest.mark.parametrize("by_name", [False, True])
+def test_the_vault_keeps_a_folder_with_something_excluded_since(place: Path, by_name: bool) -> None:
+    held = place / "vault/batch/work"
+    (held / "myproj").mkdir(parents=True)
+    (held / "myproj/s.txt").write_bytes(b"v")
+    entry = QuarantineManifestEntry(
+        batch_id="batch_t",
+        original_path=place / "work",
+        size_bytes=1,
+        is_dir=True,
+        category="old_installer",
+        category_group="old_installers",
+        rationale="t",
+        rebuild_instruction="x",
+        tier=Tier.A,
+        method="vault",
+        vault_path=held,
+        retention_days=30,
+        quarantined_at=1.0,
+        retention_until=2.0,
+    )
+    manifest = place / "vault/m.jsonl"
+    append_manifest_entries(manifest, [entry])
+
+    def purge(config: Config) -> None:
+        purge_expired(
+            apply=True,
+            manifest_path=manifest,
+            vault_dir=place / "vault",
+            safety=SafetyValidator(config),
+            now=100.0,
+        )
+
+    excluded = (
+        Config.model_validate({"exclusions": {"project_names": ["myproj"]}})
+        if by_name
+        else _config(_deny(place / "work/myproj"))
+    )
+    with pytest.raises(SafetyInvariantError):
+        purge(excluded)
+    assert (held / "myproj/s.txt").exists()
+    purge(_config(_deny(place / "work/another")))
+    assert not held.exists()

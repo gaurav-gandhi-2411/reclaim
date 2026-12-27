@@ -278,6 +278,12 @@ def purge_expired(
         result = safety.evaluate(_fresh_record_for_purge(entry))
         if result.verdict == Verdict.BLOCKED:
             blocked.append(f"{entry.original_path} ({result.reason_code})")
+        elif entry.is_dir and entry.vault_path is not None:
+            # The original is gone, so the check above saw only its name. What is about to go for
+            # good is the vault copy: something in it may have been excluded since.
+            hit = safety.held_tree_exclusion(entry.vault_path, entry.original_path)
+            if hit is not None:
+                blocked.append(f"{entry.original_path} (holds a match of {hit})")
     if blocked:
         raise SafetyInvariantError(
             f"purge_expired's pre-purge safety re-check found {len(blocked)} purge-eligible "

@@ -8,6 +8,7 @@ from __future__ import annotations
 # opens the named folder to ask Windows where it is; nothing is listed and nothing in it is read.
 # Entries that are only a name (`*proj*`) or a `re:` pattern name no place and are left alone.
 import ctypes
+import functools
 import os
 import sys
 import time
@@ -20,6 +21,7 @@ _DRIVE_REMOTE = 4
 # that they never take more than about 5% of a run, and normally after `_MAX_AGE_S` at the latest.
 _AGE_PER_COST = 20.0
 _MAX_AGE_S = 1.0
+_MAX_STEPS = 32  # of a link that leads to a link; Windows itself stops at 63
 
 
 def is_remote_drive(drive: str) -> bool:
@@ -48,9 +50,37 @@ def _real_locations(folder: str) -> list[str]:
         real = real.replace("\\", "/").rstrip("/")
         if real.lower() != form.lower():
             out.append(real)
+            out += _steps(form)
     return out
 
 
+def _steps(folder: str) -> list[str]:
+    """The places between `folder` and its real location, when a link leads to a link. Removing one
+    of them would end the exclusion as surely as removing the first."""
+    out: list[str] = []
+    current = folder
+    for _ in range(_MAX_STEPS):
+        parts = current.split("/")
+        for n in range(2, len(parts) + 1):
+            link = "\\\\?\\" + "\\".join(parts[:n])
+            try:
+                if not (os.path.isjunction(link) or os.path.islink(link)):  # noqa: PTH114
+                    continue
+                target = os.path.join(os.path.dirname(link), os.readlink(link))  # noqa: PTH115, PTH118, PTH120
+            except (OSError, ValueError):
+                return out
+            target = os.path.normpath(target).removeprefix("\\\\?\\").replace("\\", "/")
+            if target[1:2] != ":":
+                return out  # a share
+            current = "/".join([target.rstrip("/"), *parts[n:]])
+            out.append(current)
+            break
+        else:
+            return out
+    return out
+
+
+@functools.lru_cache(maxsize=16_384)
 def _places(pattern: str) -> list[tuple[str, str]]:
     """`(folder, rest)` splits of a pattern that starts at a place on a local drive: the folder
     before its first wildcard, and for `C:/work*` also `C:/work` itself. `[[]` in a pattern is

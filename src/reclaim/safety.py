@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import os
@@ -12,7 +13,7 @@ from typing import NamedTuple
 
 from reclaim.config import AgentArtifactsConfig, Config, written_exclusion_patterns
 from reclaim.exclusion_guard import require_exclusions
-from reclaim.exclusion_locations import CurrentPatterns, is_remote_drive
+from reclaim.exclusion_locations import CurrentPatterns, is_remote_drive, place_below
 from reclaim.models import FileRecord, SafetyResult, Verdict
 
 REASON_PROTECTED_SYSTEM_ROOT = "PROTECTED_SYSTEM_ROOT"
@@ -292,6 +293,10 @@ class RealFolders:
         except (OSError, ValueError):
             return place.rstrip("/")
         return None if directory_is_excluded(real, self._patterns) else real
+
+
+def _posix(path: str) -> str:
+    return _plain_posix(path.replace("\\", "/"))
 
 
 def _plain_posix(posix_path: str) -> str:
@@ -577,7 +582,11 @@ def subtree_exclusion_match(
                     if entry.is_junction():
                         # Where it leads is matched as text first: a junction into an excluded
                         # folder is a match, and nothing behind it is looked at (ADR-0058).
-                        hit = _junction_text_hit(entry.path, ordered)
+                        # So is one that an exclusion is written through, or that leads to a
+                        # folder above an excluded one: it is not gone through to find that out.
+                        hit = _junction_text_hit(entry.path, ordered) or _junction_carries(
+                            entry.path, child_texts, ordered
+                        )
                         if hit is not None:
                             return hit
                         try:
@@ -595,7 +604,9 @@ def subtree_exclusion_match(
                         # The target as it really is, also as `target/` (a path-shaped
                         # `*/proj/*` needs the separator).
                         plain = _strip_candidate(Path(target_text))
-                        hit = _first_hit_any_form(ordered, plain, plain + "/")
+                        hit = _first_hit_any_form(ordered, plain, plain + "/") or place_below(
+                            _posix(plain), ordered
+                        )
                         if hit is not None:
                             return hit
                         if match_junction_targets:
@@ -639,8 +650,17 @@ def _junction_text_hit(path: str, patterns: Sequence[str]) -> str | None:
         target = os.readlink(path)  # noqa: PTH115 -- the extended-length str scandir gave
     except OSError:
         return None  # the checks that follow fail closed
-    plain = _plain_posix(target.replace("\\", "/")).rstrip("/")
+    plain = _posix(target).rstrip("/")
     return _first_hit_any_form(patterns, plain, plain + "/")
+
+
+def _junction_carries(path: str, texts: Sequence[str], patterns: Sequence[str]) -> str | None:
+    """For a deletion: the first pattern that is written through the junction `path` (known as
+    `texts`) or names a place below its stored target. Nothing is looked at behind it."""
+    places = [_posix(text) for text in texts]
+    with contextlib.suppress(OSError):  # the checks that follow fail closed
+        places.append(_posix(os.readlink(path)))  # noqa: PTH115 -- the extended-length str
+    return next(filter(None, (place_below(p, patterns) for p in places)), None)
 
 
 def _one_component_only(pattern: str) -> bool:
@@ -701,10 +721,22 @@ def _child_text_prefix(directory: str) -> str:
 _LONG_PATH_CHARS = 240  # Windows' limits are 248 for a folder and 260 for a file
 
 
+def _also_resolved(path: Path) -> Path | None:
+    """The other form of a path so long that `_canonical_path` asks for it in the extended form:
+    `resolve()` follows no junction there, but it drops a trailing dot or space, as Windows does."""
+    if len(str(path)) < _LONG_PATH_CHARS or _is_unc_network_path(path):
+        return None
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def _either_matches(written: Path, canonical: Path, patterns: Sequence[str]) -> bool:
-    """A system folder stays protected under the name it is listed by, wherever a junction in it
-    leads, and under its real name."""
-    return _any_pattern_matches(canonical, patterns) or _any_pattern_matches(written, patterns)
+    resolved = _also_resolved(written)
+    return _any_pattern_matches(canonical, patterns) or (
+        resolved is not None and _any_pattern_matches(resolved, patterns)
+    )
 
 
 def _canonical_path(path: Path) -> Path:
@@ -838,7 +870,17 @@ class SafetyValidator:
         hit = first_matching_pattern(path, patterns, is_dir=is_dir)
         if hit is None:
             hit = first_matching_pattern(_canonical_path(path), patterns, is_dir=is_dir)
+        if hit is None and (resolved := _also_resolved(path)) is not None:
+            hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
         return hit
+
+    def held_tree_exclusion(self, held: Path, original: Path) -> str | None:
+        """The user pattern matched by anything in `held`, a folder that was moved here from
+        `original`, under either name: something in it can have been excluded since."""
+        patterns = RootedPatterns(self._user_exclusions.recent())
+        patterns.typed = _posix(str(held)).rstrip("/")
+        patterns.real = _posix(str(original)).rstrip("/")
+        return subtree_exclusion_match(held, patterns)
 
     def text_exclusion(self, path: Path) -> str | None:
         """The user pattern that the text of `path` matches; the disk is not asked about it."""
@@ -875,6 +917,8 @@ class SafetyValidator:
             return hit
         canonical = path if lexical else _canonical_path(path)
         hit = first_matching_pattern(canonical, patterns, is_dir=is_dir)
+        if hit is None and not lexical and (resolved := _also_resolved(path)) is not None:
+            hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
         if hit is None and is_dir:
             hit = subtree_exclusion_match(
                 canonical, patterns, match_junction_targets=match_junction_targets
