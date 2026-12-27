@@ -533,6 +533,7 @@ async function readCandidateCache(stateEl, path) {
 async function loadOverview() {
   loadGrowthPanel(); // reads the growth store, not the scan: independent of everything below
   loadDigestPanel(); // same: the clean audit log and the growth store only
+  loadAlertsPanel();
   const stateEl = document.getElementById("overview-state");
   const contentEl = document.getElementById("overview-content");
   contentEl.hidden = true;
@@ -686,11 +687,25 @@ async function showDigestFromLink() {
   updateDashboardModeButtonLabel();
   activateTab("overview");
   const heading = document.getElementById("digest-heading");
-  const show = () => heading.scrollIntoView({ block: "start" });
+  const show = () => {
+    // The header stays on top of the page and is taller on a narrow window.
+    const header = document.querySelector(".rc-header");
+    heading.style.scrollMarginTop = `${header.offsetHeight + 16}px`;
+    heading.scrollIntoView({ block: "start" });
+  };
   heading.focus({ preventScroll: true });
   show();
   await loadDigestPanel();
   show(); // the panels above it have grown meanwhile
+  if (!window.ResizeObserver) return;
+  // Some of them are still loading: stay on the heading until they are done or the user moves.
+  const observer = new ResizeObserver(show);
+  const stop = () => observer.disconnect();
+  observer.observe(document.body);
+  for (const move of ["wheel", "pointerdown", "keydown"]) {
+    window.addEventListener(move, stop, { once: true, passive: true });
+  }
+  setTimeout(stop, 5000);
 }
 
 function digestRow(label, value) {
@@ -778,6 +793,95 @@ async function loadDigestPanel() {
       message: err.message,
       actionLabel: "Retry",
       onAction: loadDigestPanel,
+    });
+  }
+}
+
+// --- Recent alerts, and whether they were useful (ADR-0057) --------------------------------------
+
+const ALERT_KINDS = { low_space: "Low disk space", growth: "Fast growth" };
+
+function alertRow(alert) {
+  const li = document.createElement("li");
+  li.className = "rc-growth-row";
+  const when = new Date(alert.shown_at).toLocaleString(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const text = `${ALERT_KINDS[alert.kind] || "Alert"}, ${when}`;
+  const label = document.createElement("span");
+  label.className = "rc-growth-label";
+  label.textContent = text;
+  const group = document.createElement("div");
+  group.className = "rc-growth-toggle";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", text);
+  for (const [answer, useful] of [["Useful", true], ["Not useful", false]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rc-btn rc-btn-secondary";
+    button.textContent = answer;
+    button.dataset.alert = `${alert.id}:${useful}`;
+    button.setAttribute("aria-pressed", String(alert.useful === useful));
+    // A second click on the chosen answer takes it back.
+    button.addEventListener("click", () =>
+      markAlert(alert.id, alert.useful === useful ? null : useful, button.dataset.alert)
+    );
+    group.appendChild(button);
+  }
+  li.append(label, group);
+  return li;
+}
+
+function renderAlerts(alerts) {
+  document.getElementById("alerts-rows").replaceChildren(...alerts.map(alertRow));
+}
+
+async function markAlert(id, useful, buttonKey) {
+  const status = document.getElementById("alerts-status");
+  const buttons = document.querySelectorAll("#alerts-rows button");
+  // One answer at a time: two replies out of order would show the wrong one.
+  for (const button of buttons) button.disabled = true;
+  try {
+    const body = JSON.stringify({ id, useful });
+    const saved = await api("/api/alerts/mark", { method: "POST", body });
+    renderAlerts(saved.alerts);
+    status.textContent = useful === null ? "Answer removed." : "Answer saved.";
+  } catch (err) {
+    status.textContent = `Your answer was not saved: ${err.message}`;
+    for (const button of buttons) button.disabled = false;
+  }
+  // The rows were drawn again, or the button was disabled: either way it lost the focus.
+  document.querySelector(`[data-alert="${buttonKey}"]`)?.focus();
+}
+
+async function loadAlertsPanel() {
+  const stateEl = document.getElementById("alerts-state");
+  const contentEl = document.getElementById("alerts-content");
+  if (!stateEl || !contentEl) return; // a page without the panel (e.g. a trimmed test DOM)
+  contentEl.hidden = true;
+  renderState(stateEl, "loading", { title: "Loading alerts…" });
+  try {
+    const { alerts, days } = await api("/api/alerts");
+    if (alerts.length === 0) {
+      renderState(stateEl, "empty", {
+        title: `No alerts in the last ${days} days`,
+        message: "Alerts are switched on and off in Settings.",
+      });
+      return;
+    }
+    stateEl.innerHTML = "";
+    contentEl.hidden = false;
+    renderAlerts(alerts);
+  } catch (err) {
+    renderState(stateEl, "error", {
+      title: "Could not load the alerts",
+      message: err.message,
+      actionLabel: "Retry",
+      onAction: loadAlertsPanel,
     });
   }
 }
@@ -1986,6 +2090,45 @@ function initHowItWorks() {
   });
 }
 
+// --- Beta report (ADR-0057) ---------------------------------------------------------------------
+//
+// Shows the whole file first; what is saved is exactly the text on screen. Nothing is sent.
+
+function initBetaReport() {
+  const button = document.getElementById("beta-report-btn");
+  const status = document.getElementById("beta-report-status");
+  const result = document.getElementById("beta-report-result");
+  const text = document.getElementById("beta-report-text");
+  let fileName = null;
+
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    result.hidden = true;
+    status.textContent = "Collecting…";
+    try {
+      const report = await api("/api/beta-report");
+      fileName = report.file_name;
+      text.textContent = report.text;
+      result.hidden = false;
+      status.textContent = "This is the whole file. Nothing has been saved or sent yet.";
+    } catch (err) {
+      status.textContent = `The report could not be made: ${err.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById("beta-report-save").addEventListener("click", () => {
+    const blob = new Blob([text.textContent], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = fileName;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    status.textContent = `Your browser is saving ${fileName}. It has not been sent.`;
+  });
+}
+
 // --- Copy diagnostics (G25) ----------------------------------------------------------------------
 
 // Paths/counts/metadata only, never file contents -- see DiagnosticsResponse's docstring and
@@ -2357,7 +2500,9 @@ export {
   loadGrowthPanel,
   initGrowthPanel,
   loadDigestPanel,
+  loadAlertsPanel,
   showDigestFromLink,
+  initBetaReport,
   simpleGrowthLineText,
   reviewFilterFromLink,
   loadQuickClean,
@@ -4123,6 +4268,7 @@ function init() {
   initSimpleMode();
   initHowItWorks();
   initDiagnostics();
+  initBetaReport();
   initModeControls();
   initFirstRun();
   initRecoveryBanner();

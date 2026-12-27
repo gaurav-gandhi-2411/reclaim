@@ -906,6 +906,34 @@ class UpdateCheckResponse(BaseModel):
     release_url: str
 
 
+class AlertOut(BaseModel):
+    id: int
+    kind: str  # "low_space" | "growth"
+    shown_at: str
+    useful: bool | None
+
+
+class AlertsResponse(BaseModel):
+    """Alerts Windows accepted in the last `days` days, newest first."""
+
+    days: int
+    alerts: list[AlertOut]
+
+
+class MarkAlertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    useful: bool | None  # null takes the mark back
+
+
+class BetaReportResponse(BaseModel):
+    """The beta report as the exact file text (ADR-0057): no paths, names or messages."""
+
+    file_name: str
+    text: str
+
+
 # --- G25: bug-report diagnostics ----------------------------------------------------------------
 
 

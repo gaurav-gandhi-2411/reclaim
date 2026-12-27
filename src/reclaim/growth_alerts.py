@@ -8,7 +8,7 @@ from pathlib import Path
 
 import structlog
 
-from reclaim import cause_text, growth
+from reclaim import alert_log, cause_text, growth
 from reclaim.config import Config, exclusion_patterns
 from reclaim.index import ScanIndex
 from reclaim.safety_env import refuse_real_side_effect_under_pytest
@@ -327,6 +327,7 @@ def maybe_send_growth_toast(
         if not sender(text):
             return "not_delivered"
         notifications.record_notified(alert_state_path, now=current)
+        alert_log.record_shown(state_path.parent, "growth", now=current)
     except Exception:
         logger.warning("growth.toast_failed", exc_info=True)
         return "failed"
