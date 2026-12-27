@@ -220,12 +220,16 @@ _LOCAL_HOSTS = frozenset({"localhost", "::1", "0.0.0.0"})  # noqa: S104 -- compa
 
 
 def is_share_of_this_pc(posix_path: str) -> bool:
-    """`//localhost/C$/x` and the like: a folder of this PC under a network name."""
+    """`//localhost/C$/x` and the like: a folder of this PC under a network name. An IPv6 address
+    written as a name counts as this PC whatever it is: too rare to be worth telling apart. A
+    name the hosts file gives this PC is not recognised."""
     plain = _plain_posix(posix_path)
     if not plain.startswith("//"):
         return False
     host = plain[2:].partition("/")[0].partition("@")[0].lower()
     names = {os.environ.get("COMPUTERNAME", "").lower(), socket.gethostname().lower()}
+    if host.endswith(".ipv6-literal.net"):
+        return True
     if host in _LOCAL_HOSTS or host.startswith("127.") or host.partition(".")[0] in names - {""}:
         return True
     try:
@@ -428,7 +432,10 @@ def subtree_exclusion_match(
     if isinstance(patterns, RootedPatterns):
         real_root = patterns.real_spelling(_strip_candidate(Path(root_text)))
         if real_root is not None:
-            root_texts = (root_text, real_root)  # every entry is matched under both
+            # every entry is matched under both; `D:` alone would read as "the current
+            # folder of D:"
+            real_root = real_root + "/" if real_root.endswith(":") else real_root
+            root_texts = (root_text, real_root)
     root_io = _io_path(root_text)
     try:
         # From the exact (\\?\) form: Win32 parsing of the plain form strips a trailing

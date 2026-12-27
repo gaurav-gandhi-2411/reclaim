@@ -109,6 +109,21 @@ _CASES: dict[str, Case] = {
         expect_index=True,
         reason="writes; a primary-key point per excluded folder whose letter case changed",
     ),
+    "_has_rows": Case(
+        lambda idx: idx._has_rows("C:/Data/dir1"),
+        expect_index=True,
+        reason="primary-key point and range",
+    ),
+    "_is_inaccessible": Case(
+        lambda idx: idx._is_inaccessible("C:/Data/dir1"),
+        expect_index=True,
+        reason="primary-key point and range on the few unreadable paths",
+    ),
+    "_last_walked_at": Case(
+        lambda idx: idx._last_walked_at("C:/Data/dir1", not_before=0.0),
+        expect_index=False,
+        reason="reads every completed scan root: one row per folder ever scanned, a handful",
+    ),
     "collapse_to_excluded": Case(
         None,
         expect_index=True,

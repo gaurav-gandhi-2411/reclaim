@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from reclaim import executor, scanner
+from reclaim import agent_artifacts, executor, safety, scanner
 from reclaim.api import service
 from reclaim.api.app import create_app
 from reclaim.cli import main
@@ -483,6 +483,7 @@ def test_a_folder_of_this_pc_under_a_network_name_needs_name_only_exclusions(
     for host in (
         "//localhost/",
         "//127.0.0.1/",
+        "//0--1.ipv6-literal.net/",
         "//?/UNC/LOCALHOST/",
         f"//{socket.gethostname()}/",
     ):
@@ -788,7 +789,7 @@ def test_two_spellings_of_one_folder_become_the_measured_one(
     collapse_excluded_rows(index, PATTERNS)
     project = tree / "work" / "secret-proj"
     good = _one(index, project)
-    other = replace(good, path=Path(str(project).swapcase()), agg_bytes=0, excluded_measured_at=0.0)
+    other = replace(good, path=_other_case(tree, project), agg_bytes=0, excluded_measured_at=0.0)
     if not measured_first:
         index.delete_paths([project.as_posix()])
     index.upsert_records([other], scanned_at=1.0)
@@ -796,7 +797,7 @@ def test_two_spellings_of_one_folder_become_the_measured_one(
         index.upsert_records([good], scanned_at=1.0)
     outside = replace(good, path=Path("Z:/elsewhere/secret-proj"))
     index.upsert_records([outside], scanned_at=1.0)
-    index.respell_excluded(tree)
+    index.respell_excluded(tree, lambda _path: True)
     rows = {p for p in index.excluded_aggregates() if "secret-proj" in p}
     assert index.excluded_summary() == (4, 0, index.excluded_summary()[2])
     assert _one(index, project).agg_bytes == 6300
@@ -822,7 +823,7 @@ def test_names_that_only_look_alike_in_lower_case_stay_two_folders(index: ScanIn
     paths = {"C:/K/secret": 1, "C:/\u212a/secret": 6300, "C:/i\u0307/secret": 7}
     index.upsert_records([row(p, n) for p, n in paths.items()], scanned_at=1.0)
     for root in ("C:/K", "C:/\u0130"):
-        index.respell_excluded(Path(root))
+        index.respell_excluded(Path(root), lambda _path: True)
     assert {p: _one(index, Path(p)).agg_bytes for p in paths} == paths
 
 
@@ -834,3 +835,86 @@ def test_the_oldest_date_is_given_for_several_folders(tree: Path, index: ScanInd
         record = replace(_one(index, Path(path)), excluded_measured_at=stamp)
         index.upsert_records([record], scanned_at=1.0)
     assert index.excluded_measured_at(paths) == 100.0
+
+
+# --- third review: an ordinary row where the excluded one belongs, and the rest ------------------
+
+
+def _other_case(tree: Path, path: Path) -> Path:
+    return Path(str(tree).swapcase()) / path.relative_to(tree)
+
+
+def _both_spellings(tree: Path, index: ScanIndex) -> Path:
+    """An index with ordinary rows under one spelling and the excluded row under another."""
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    scan_tree(Path(str(tree).swapcase()), index, excluded_patterns=PATTERNS)
+    project = tree / "work" / "secret-proj"
+    assert _one(index, project / "private.txt").size_bytes == 1000
+    assert _one(index, _other_case(tree, project)).excluded_measured_at is not None
+    return project
+
+
+@pytest.mark.parametrize("incremental", [True, False])
+def test_a_scan_after_a_change_of_letter_case_and_a_new_exclusion_does_not_fail(
+    tree: Path, index: ScanIndex, incremental: bool
+) -> None:
+    project = _both_spellings(tree, index)
+    for _ in range(2):
+        scan_tree(tree, index, excluded_patterns=PATTERNS, incremental=incremental)
+        assert rows_inside_excluded(index, PATTERNS, under=tree) == {}
+        assert index.excluded_summary()[:2] == (3, 0)
+        assert _one(index, project).agg_bytes == 6300
+        assert index.get_record(_other_case(tree, project)) is None
+
+
+def test_the_same_when_the_folder_was_taken_off_the_list_again(
+    tree: Path, index: ScanIndex
+) -> None:
+    project = _both_spellings(tree, index)
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH, incremental=True)
+    assert index.excluded_summary()[0] == 0
+    assert _one(index, project / "private.txt").size_bytes == 1000
+    assert index.get_record(_other_case(tree, project)) is None
+    assert index.subtree_size_bytes(project) == 6300
+
+
+def test_a_folder_below_an_unreadable_one_is_not_dated_by_that_scan(
+    tree: Path, index: ScanIndex
+) -> None:
+    scan_tree(tree, index, excluded_patterns=NONE_MATCH)
+    index._conn.execute("UPDATE files SET last_scanned = 1000.0")
+    index.record_completed_scan_root(tree, completed_at=5000.0)
+    unread = [InaccessibleEntry(f"{tree.as_posix()}/work", "denied", None, False)]
+    index.replace_inaccessible_under_root(tree, unread, scanned_at=5000.0)
+    collapse_excluded_rows(index, PATTERNS)
+    assert _one(index, tree / "work/secret-proj").excluded_measured_at == 1000.0
+
+
+def test_a_drive_letter_that_leads_to_a_share_of_this_pc_is_refused_too(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share = "\\\\localhost\\C$\\" + str(tree)[3:]
+    monkeypatch.setattr(safety, "_real_path_text", lambda _path: share)
+    with pytest.raises(ExcludedScanRootError, match="drive letter"):
+        count_entries_fast(tree, excluded_patterns=("C:/x/secret-proj/*",))
+
+
+def test_the_git_check_reads_a_junction_to_a_whole_drive(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pattern = ("Q:/work/secret-proj/*",)
+    monkeypatch.setattr(safety, "_real_path_text", lambda _path: "Q:\\")
+    rooted = safety.RootedPatterns.for_root(pattern, tree)
+    assert safety.subtree_exclusion_match(tree, rooted) == pattern[0]
+
+
+def test_a_clone_inside_a_dependency_tree_is_not_an_agent_artifact(
+    tree: Path, index: ScanIndex
+) -> None:
+    for repo in ("work/.venv/src/pkg-verify1", "work/pkg-verify1"):
+        (tree / repo / ".git").mkdir(parents=True)
+    _write(tree / "work/.venv/Lib/site-packages/secret-proj/x.py", 5)
+    scan_tree(tree, index, excluded_patterns=PATTERNS)
+    env = SimpleNamespace(clone_name_patterns=("*-verify*",), temp_claude_dir=tree / "none")
+    found = agent_artifacts.discover(index, env)  # type: ignore[arg-type]
+    assert [path for _kind, path in found] == [tree / "work/pkg-verify1"]

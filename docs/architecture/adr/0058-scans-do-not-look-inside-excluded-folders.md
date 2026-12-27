@@ -34,7 +34,8 @@ per excluded folder.
    dependency tree is ever offered on its own, neither by a rule nor as a duplicate nor by the AI
    analysis, and a file in it is never the kept copy. Before that rule, walking the tree made its
    files offerable one by one: an installed package lost its `dist` folder in a test. The same was
-   already possible for a tree with an unreadable file in it.
+   already possible for a tree with an unreadable file in it. This goes by the folder's name, so a
+   real project kept below a folder called `venv` gets no suggestions either.
 7. A junction that leads into an excluded folder counts as a match in the check before a deletion.
    That check used to follow it.
 
@@ -52,6 +53,8 @@ per excluded folder.
 - The check before a deletion can still list an excluded folder through a junction that leads to a
   folder *above* it, when the exclusion is written as a path. It did so before, too. Nothing is
   deleted there: deleting a junction leaves its target alone.
+- An exclusion written through a junction does not cover the folder when a scan reaches it by its
+  real path. Write the real path, or use a name.
 - Another computer's network folder is matched by its network path only. An exclusion written with
   a drive letter does not reach it, so use a name.
 - A folder typed in a different letter case than before leaves its old inside rows in place until

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 
 import structlog
@@ -885,11 +885,13 @@ class ScanIndex:
         sql += " ORDER BY excluded_measured_at"  # of two spellings, the measured one wins
         return {row["path"].lower(): _row_to_record(row) for row in self._conn.execute(sql, params)}
 
-    def respell_excluded(self, root: Path) -> None:
+    def respell_excluded(self, root: Path, still_excluded: Callable[[str], bool]) -> None:
         """Gives the excluded rows below `root` the letter case `root` is written in now. Index
         paths compare by case, so a scan of `c:/x` would otherwise add a second row beside
         `C:/x/...` and count the folder twice. Of two rows for one folder, the one measured last
-        stays."""
+        stays. Ordinary rows already stored under the wanted spelling (written while the folder
+        was not excluded) take part as that spelling's one row; when `still_excluded` says no,
+        they win, because the scan is about to walk the folder."""
         prefix = root.as_posix().rstrip("/") + "/"
 
         def same_name(a: str, b: str) -> bool:
@@ -903,14 +905,34 @@ class ScanIndex:
         ).fetchall():
             if same_name(path[: len(prefix)], prefix):
                 folders.setdefault((path.lower(), path.upper()), []).append(path)
-        with self._conn:
-            for *older, kept in folders.values():  # `kept`: measured last
-                wanted = prefix + kept[len(prefix) :]
-                if older or kept != wanted:
-                    assert_not_real_profile_under_pytest(self._db_path, operation="rename rows in")
-                    for path in older:
+        for spellings in folders.values():
+            wanted = prefix + spellings[-1][len(prefix) :]
+            if spellings == [wanted]:
+                continue
+            assert_not_real_profile_under_pytest(self._db_path, operation="rename rows in")
+            kept: str | None = spellings[-1]  # measured last
+            if wanted not in spellings and self._has_rows(wanted):
+                if still_excluded(wanted):
+                    self.collapse_to_excluded(wanted)
+                    dates = {p: self.excluded_measured_at([p]) or 0.0 for p in [*spellings, wanted]}
+                    kept = max(dates, key=lambda p: dates[p])
+                    spellings = list(dates)
+                else:
+                    kept = None
+            with self._conn:  # one transaction per folder
+                for path in spellings:
+                    if path != kept:
                         self._conn.execute("DELETE FROM files WHERE path = ?", (path,))
+                if kept is not None:
                     self._conn.execute("UPDATE files SET path = ? WHERE path = ?", (wanted, kept))
+
+    def _has_rows(self, path: str) -> bool:
+        """A row at `path` (POSIX) or below it."""
+        found = self._conn.execute(
+            "SELECT 1 FROM files WHERE path = ? OR (path >= ? AND path < ?) LIMIT 1",
+            (path, *_prefix_range(path)),
+        ).fetchone()
+        return found is not None
 
     def excluded_measured_at(self, paths: Sequence[str]) -> float | None:
         """The oldest measurement among the excluded one-row folders at `paths`, 0.0 when one was
@@ -948,8 +970,14 @@ class ScanIndex:
     def _last_walked_at(self, root: str, *, not_before: float) -> float:
         """When `root` was last walked in full. A row's own date is only when it last CHANGED
         (an incremental scan leaves unchanged rows alone), so the last completed scan of a folder
-        above it counts, unless part of `root` could not be read then."""
-        if self._is_inaccessible(root):
+        above it counts, unless part of `root`, or a folder above it, could not be read then."""
+        above = [text for p in PurePosixPath(root).parents for text in (str(p), f"{p}/")]
+        marks = ", ".join("?" * len(above))
+        blocked = self._conn.execute(
+            f"SELECT 1 FROM inaccessible_paths WHERE path IN ({marks}) LIMIT 1",  # noqa: S608 -- placeholders only
+            above,
+        ).fetchone()
+        if blocked is not None or self._is_inaccessible(root):
             return not_before
         walked = not_before
         for above, completed_at in self._conn.execute(

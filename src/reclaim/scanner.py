@@ -247,13 +247,15 @@ def _patterns_for_root(root: Path, patterns: Sequence[str]) -> Sequence[str]:
 
     if inside_excluded(root):  # its text first, before following links
         raise ExcludedScanRootError(_EXCLUDED_ROOT_TEXT)
-    if is_share_of_this_pc(root.as_posix()) and not only_name_patterns(patterns):
+    rooted = RootedPatterns.for_root(patterns, root)
+    # The real path too: a drive letter can lead to such a share.
+    spellings = [root.as_posix(), *([rooted.real] if isinstance(rooted, RootedPatterns) else [])]
+    if any(map(is_share_of_this_pc, spellings)) and not only_name_patterns(patterns):
         # `//localhost/C$/x` stays that way when resolved, so `C:/x/*` could not be recognised.
         raise ExcludedScanRootError(
             "this is a folder of this PC under a network name, and your exclusion list holds "
             "folder paths that cannot be checked there. Scan it by its drive letter instead."
         )
-    rooted = RootedPatterns.for_root(patterns, root)
     if isinstance(rooted, RootedPatterns) and inside_excluded(Path(rooted.real)):
         raise ExcludedScanRootError(_EXCLUDED_ROOT_TEXT)
     return rooted
@@ -1862,7 +1864,7 @@ def scan_tree(
 
     # ADR-0058: rows an older build (or an older, shorter exclusion list) left inside an
     # excluded folder become its one row first, so its last known size survives.
-    index.respell_excluded(root)
+    index.respell_excluded(root, lambda path: _is_excluded_dir(path, excluded_patterns))
     collapse_excluded_rows(index, excluded_patterns, under=root)
     excluded_known = index.excluded_aggregates()
 
