@@ -29,6 +29,10 @@ never reached unless `config.toml` explicitly sets `[update_check] enabled = tru
 scan/detect/dedup/execute pipeline still makes zero outbound network calls, unconditionally. We
 verify this as part of our own audits, and you can too — the code is public.
 
+## The beta report
+
+Settings has an "Export beta report" button for beta testers. It shows a file and lets you save it. The app never sends it; you decide whether to. It holds: the app version, the Windows build, whether the weekly clean is on, how much each week's cleans freed for each kind of item (such as Chrome, Edge, pip or npm, so it shows which of these you use) and how many files they had to leave or could not remove, how full each drive was at each snapshot (drives are numbered), which kind of alert was shown when and whether you marked it useful, and how often each kind of error was logged. The snapshot times show when your PC was on. It holds no folder names, file names or error texts.
+
 ## The network exceptions, disclosed precisely
 
 The **optional AI component** (`pip install reclaim[ai]` — not included in the standard

@@ -17,7 +17,8 @@ bit us. Read `docs/RESUME.md` first (it is the living checkpoint).
    worktree changes. Any reclaim cleanup run keeps them on its exclusion list and its report states
    that none appeared among applied candidates. **Backups and copies count as excluded (owner
    decision 2026-12-20)**, wherever they live: any folder whose name contains a full project name
-   (e.g. `C:\Users\gaura\backup-fr-en-transformer-20261004-110527`), and any `fr-en-*` sibling.
+   (e.g. `C:\Users\gaura\backup-fr-en-transformer-20261004-110527`), and any `fr-en-*` sibling. **Since 27 Dec 2026 the short names count too**: `fr-en-`, `intent-router`
+   and `shipdoc` anywhere in a file or folder name, with `_` or a space read as `-` (owner decision).
    `scripts/hard_exclusion.py` (`EXCLUDED_PREFIXES` + `EXCLUDED_NAMES`) enforces this from the path
    string before any stat; a 19 Dec dry run walked such a backup before the rule existed.
 3a. **Never copy the real index (`reclaim_index.sqlite3`, ~5 GB) with a bare `Copy-Item`/`shutil.copy`.**
@@ -44,6 +45,8 @@ bit us. Read `docs/RESUME.md` first (it is the living checkpoint).
    land. "Green at handoff" is not enough for a train: re-verify each PR after its
    predecessors merge, and run the FULL test suite (not a `-k` subset) on every conflict
    resolution before pushing (a subset missed a semantic clash between #150 and #151).
+   **Merge commits only (owner-set 2026-12-27):** squash merging is switched off on the repo; use
+   `gh pr merge N --merge` for your own merges too.
 6. **Report VERIFIED vs BELIEVED**, with the command and output for every number.
 7. **Tests are hermetic: never point a test or a probe at the real profile.** An autouse fixture
    in the repo-root `conftest.py` redirects `LOCALAPPDATA`/`APPDATA`/`TEMP`/`TMP`/`USERPROFILE`/

@@ -45,7 +45,7 @@ import structlog
 
 from reclaim.app_paths import data_root
 from reclaim.exclusion_guard import require_exclusions, require_loaded
-from reclaim.models import Candidate, FileRecord, Tier
+from reclaim.models import Candidate, FileRecord, Tier, is_below_opaque_dir
 from reclaim.models import Verdict as SafetyVerdict
 from reclaim.procscan import ProcessScan, current_pid, normalize_path, scan_processes
 from reclaim.safety import first_matching_pattern, project_slug, slug_excluded
@@ -1714,6 +1714,8 @@ def discover(index: ScanIndex, env: AgentEnv) -> list[tuple[str, Path]]:
     found: dict[str, tuple[str, Path]] = {}
     for record in index.files_by_name([".git"]):
         owner = record.path.parent
+        if is_below_opaque_dir(owner):  # a piece of a dependency tree (ADR-0058)
+            continue
         if record.is_dir:
             if matches_clone_name(env, owner) and not _inside(owner, env.temp_claude_dir):
                 found.setdefault(normalize_path(owner), (CAT_CLONE, owner))

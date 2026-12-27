@@ -31,11 +31,13 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-EXCLUDED_PREFIXES: tuple[str, ...] = ("fr-en-", "intent-router", "shipdoc-extract")
+EXCLUDED_PREFIXES: tuple[str, ...] = ("fr-en-", "intent-router", "shipdoc")
 # A component that CONTAINS a full project name is excluded too: copies and backups of a project
 # (`backup-fr-en-transformer-20261004-110527`, a session scratch dir named after the project)
 # hold its data. Found by the 19 Dec real-machine dry run, which walked such a backup.
-EXCLUDED_NAMES: tuple[str, ...] = ("fr-en-transformer", "intent-router", "shipdoc-extract")
+# `_` and spaces count as `-`, and a name counts wherever it stands in a component
+# (27 Dec 2026): underscore spellings, a shortened name and path slugs were missed before.
+EXCLUDED_NAMES: tuple[str, ...] = ("fr-en-", "intent-router", "shipdoc")
 
 _DEFAULT_SKIP_NAMES = frozenset({".git", "node_modules", "__pycache__"})
 _VENV_MARKER = "pyvenv.cfg"
@@ -65,8 +67,9 @@ def is_excluded(path: str | os.PathLike[str]) -> bool:
     prefixes = tuple(p.lower() for p in EXCLUDED_PREFIXES)
     names = tuple(n.lower() for n in EXCLUDED_NAMES)
     for part in text.split("\\"):
-        low = part.lower()
-        if low and (low.startswith(prefixes) or any(n in low for n in names)):
+        # The added "-" makes a component that ENDS in `fr-en` count like `fr-en-...`.
+        low = re.sub(r"[_\s]", "-", part.lower()) + "-"
+        if part and (low.startswith(prefixes) or any(n in low for n in names)):
             return True
     return False
 
@@ -76,7 +79,7 @@ def _may_hide_excluded(component: str) -> bool:
     as a CI runner's `RUNNER~1`, are fine."""
     if not _SHORT_NAME.search(component):
         return False
-    stem = component.split("~", 1)[0].lower()
+    stem = re.sub(r"[_\s]", "-", component.split("~", 1)[0].lower())
     hashed = re.fullmatch(r"([^0-9a-f].|.[^0-9a-f]|..)[0-9a-f]{4}", stem)
     for name in (*EXCLUDED_PREFIXES, *EXCLUDED_NAMES):
         plain = name.lower()

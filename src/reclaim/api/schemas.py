@@ -279,6 +279,11 @@ class SummaryResponse(BaseModel):
     reconciliation_volume: str | None
     reconciliation_delta_bytes: int | None
     reconciliation_delta_pct: float | None
+    # ADR-0058: folders on the exclusion list hold one row each and are never looked inside.
+    # Their sizes count in the totals as last measured, so the summary says how old they are.
+    excluded_folder_count: int = 0
+    excluded_unmeasured_count: int = 0
+    excluded_measured_at: float | None = None
 
 
 # --- Treemap -------------------------------------------------------------------------------
@@ -899,6 +904,34 @@ class UpdateCheckResponse(BaseModel):
     latest_version: str | None
     update_available: bool
     release_url: str
+
+
+class AlertOut(BaseModel):
+    id: int
+    kind: str  # "low_space" | "growth"
+    shown_at: str
+    useful: bool | None
+
+
+class AlertsResponse(BaseModel):
+    """Alerts Windows accepted in the last `days` days, newest first."""
+
+    days: int
+    alerts: list[AlertOut]
+
+
+class MarkAlertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    useful: bool | None  # null takes the mark back
+
+
+class BetaReportResponse(BaseModel):
+    """The beta report as the exact file text (ADR-0057): no paths, names or messages."""
+
+    file_name: str
+    text: str
 
 
 # --- G25: bug-report diagnostics ----------------------------------------------------------------

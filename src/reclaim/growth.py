@@ -500,6 +500,11 @@ def _excluded_measurement(walker: Walker, index: ScanIndex | None, key: str) -> 
     try:
         total = sum(index.subtree_size_bytes(Path(walker.excluded[k])) for k in outer)
         scanned = index.last_completed_scan_at()  # the sizes are as old as the index, say so
+        # ADR-0058: once a scan stops looking inside, they are as old as the last measurement.
+        measured = index.excluded_measured_at([walker.excluded[k] for k in outer])
+        if measured == 0.0:  # one was never measured: the total is a lower bound, not a fact
+            return Measurement(root, total, partial=True)
+        scanned = measured if measured is not None else scanned
     except sqlite3.Error:
         logger.warning("growth.index_unreadable", exc_info=True)
         return Measurement(root, 0, partial=True)

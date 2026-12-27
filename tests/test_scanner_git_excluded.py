@@ -170,7 +170,9 @@ def test_cli_scan_passes_the_config_exclusions_to_the_git_cache(
     with ScanIndex(tmp_path / "idx" / "index.sqlite3") as index:
         records = {r.path: r for r in index.full_inventory(under=root)}
     assert records[root / "ordinary" / "node_modules"].git_repo_clean is True
-    assert records[root / f"{_NAME}-app" / "node_modules"].git_repo_clean is False
+    # ADR-0058: the protected one is a single row; nothing in it is recorded at all.
+    assert records[root / f"{_NAME}-app"].excluded_measured_at is not None
+    assert root / f"{_NAME}-app" / "node_modules" not in records
 
 
 def test_cli_scan_without_exclusions_still_runs_git_everywhere(
@@ -437,19 +439,18 @@ def test_junction_to_an_unprotected_place_still_gets_the_git_check(
     assert len(fake_git.cwds) == 3
 
 
-def test_the_delete_path_walk_default_is_unchanged_by_the_junction_option(
+def test_a_junction_into_an_excluded_folder_is_a_match_in_every_mode(
     tmp_path: Path, junction: _Junction
 ) -> None:
-    """`subtree_exclusion_match` keeps matching only text under the junction path unless asked."""
+    """ADR-0058: the check before a deletion used to follow the junction and list the folder."""
     target = tmp_path / f"{_NAME}-real"
     (target / "data").mkdir(parents=True)
     root = tmp_path / "outer"
     root.mkdir()
     junction(root / "lnk", target)
     patterns = _patterns()
-    assert subtree_exclusion_match(root, patterns) is None
-    assert subtree_exclusion_match(root, patterns, match_junction_targets=False) is None
-    assert subtree_exclusion_match(root, patterns, match_junction_targets=True) is not None
+    for mode in (False, True):
+        assert subtree_exclusion_match(root, patterns, match_junction_targets=mode) is not None
 
 
 # --- D1: path-shaped patterns against a junction target and its content ----------------------
@@ -472,15 +473,16 @@ def test_junction_into_a_project_named_by_a_path_shaped_pattern_runs_no_git(
 
 
 @pytest.mark.parametrize("pattern", _SHAPED)
-def test_the_delete_path_default_ignores_path_shaped_junction_targets(
+def test_a_pattern_for_content_behind_a_junction_needs_the_junction_option(
     tmp_path: Path, junction: _Junction, pattern: str
 ) -> None:
+    """The target itself is matched in every mode; what lies below it only with the option."""
     target = tmp_path / "zqdir"
     (target / "data").mkdir(parents=True)
     (target / "data" / "f1.txt").write_text("x\n", encoding="utf-8")
     root = tmp_path / "outer"
     root.mkdir()
     junction(root / "lnk", target)
-    assert subtree_exclusion_match(root, [pattern]) is None
-    assert subtree_exclusion_match(root, [pattern], match_junction_targets=False) is None
+    names_the_target = pattern == "*/zqdir/*"
+    assert (subtree_exclusion_match(root, [pattern]) is not None) is names_the_target
     assert subtree_exclusion_match(root, [pattern], match_junction_targets=True) is not None
