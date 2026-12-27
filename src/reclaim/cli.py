@@ -1352,7 +1352,7 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
     # `undo`/etc. never pay its (small, but non-zero) import cost.
     import dataclasses
 
-    from reclaim import growth_alerts
+    from reclaim import alert_log, growth_alerts
     from reclaim.notifications import (
         DEFAULT_STATE_PATH,
         apply_snooze,
@@ -1398,6 +1398,7 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
         toast_delivered = send_disk_space_toast(result)
         if toast_delivered:
             record_notified(state_path)
+            alert_log.record_shown(state_path.parent, "low_space")
             toast_note = " toast=sent"
         else:
             toast_note = " toast=not_delivered"

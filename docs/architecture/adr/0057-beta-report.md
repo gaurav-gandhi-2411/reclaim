@@ -20,12 +20,19 @@ telemetry. The numbers have to come from testers who choose to send them.
    Drives are numbered, not named.
 4. **A test fixes the list of fields.** A new field is a decision about what testers are asked to send.
 
+5. **Alerts shown are recorded, and can be marked.** `data/alerts.jsonl` gets a line when Windows accepts
+   an alert (low space or fast growth): kind and time, not the text, because the text names a folder. The
+   Overview lists the last 30 days with "Useful" and "Not useful"; a second click takes the answer back.
+   The report holds kind, minute and answer.
+
 ## Consequences
 
 - The drive history shows when the PC was on, to the minute. The forecaster needs it (ADR-0056), and the
   page says that the report shows how full the drives were over time.
-- Two gates cannot be measured yet: no record is kept of which alerts were shown, and there is no way to
-  mark one as useful. Features used and forecast against actual are also missing. These come next.
+- "Shown" means Windows accepted it. Focus Assist can still hold an alert back, so an unmarked alert may
+  never have been seen: the share of useful alerts must be taken over the marked ones, with the number of
+  unmarked ones beside it.
+- Features used and forecast against actual are still missing.
 - Errors are counted in the current log file only, which is replaced at 5 MB. They are recent errors, not
   a total.
 - The report has no id. Two reports from one tester are matched by hand.

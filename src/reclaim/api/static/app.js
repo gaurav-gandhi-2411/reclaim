@@ -533,6 +533,7 @@ async function readCandidateCache(stateEl, path) {
 async function loadOverview() {
   loadGrowthPanel(); // reads the growth store, not the scan: independent of everything below
   loadDigestPanel(); // same: the clean audit log and the growth store only
+  loadAlertsPanel();
   const stateEl = document.getElementById("overview-state");
   const contentEl = document.getElementById("overview-content");
   contentEl.hidden = true;
@@ -792,6 +793,90 @@ async function loadDigestPanel() {
       message: err.message,
       actionLabel: "Retry",
       onAction: loadDigestPanel,
+    });
+  }
+}
+
+// --- Recent alerts, and whether they were useful (ADR-0057) --------------------------------------
+
+const ALERT_KINDS = { low_space: "Low disk space", growth: "Fast growth" };
+
+function alertRow(alert) {
+  const li = document.createElement("li");
+  li.className = "rc-growth-row";
+  const when = new Date(alert.shown_at).toLocaleString(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const text = `${ALERT_KINDS[alert.kind] || "Alert"}, ${when}`;
+  const label = document.createElement("span");
+  label.className = "rc-growth-label";
+  label.textContent = text;
+  const group = document.createElement("div");
+  group.className = "rc-growth-toggle";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", text);
+  for (const [answer, useful] of [["Useful", true], ["Not useful", false]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rc-btn rc-btn-secondary";
+    button.textContent = answer;
+    button.dataset.alert = `${alert.id}:${useful}`;
+    button.setAttribute("aria-pressed", String(alert.useful === useful));
+    // A second click on the chosen answer takes it back.
+    button.addEventListener("click", () =>
+      markAlert(alert.id, alert.useful === useful ? null : useful, button.dataset.alert)
+    );
+    group.appendChild(button);
+  }
+  li.append(label, group);
+  return li;
+}
+
+function renderAlerts(alerts) {
+  document.getElementById("alerts-rows").replaceChildren(...alerts.map(alertRow));
+}
+
+async function markAlert(id, useful, buttonKey) {
+  const status = document.getElementById("alerts-status");
+  try {
+    const body = JSON.stringify({ id, useful });
+    const saved = await api("/api/alerts/mark", { method: "POST", body });
+    renderAlerts(saved.alerts);
+    status.textContent = useful === null ? "Answer removed." : "Answer saved.";
+    document.querySelector(`[data-alert="${buttonKey}"]`)?.focus(); // the rows were drawn again
+  } catch (err) {
+    status.textContent = `Your answer was not saved: ${err.message}`;
+  }
+}
+
+async function loadAlertsPanel() {
+  const stateEl = document.getElementById("alerts-state");
+  const contentEl = document.getElementById("alerts-content");
+  if (!stateEl || !contentEl) return; // a page without the panel (e.g. a trimmed test DOM)
+  contentEl.hidden = true;
+  renderState(stateEl, "loading", { title: "Loading alerts…" });
+  try {
+    const { alerts, days } = await api("/api/alerts");
+    if (alerts.length === 0) {
+      renderState(stateEl, "empty", {
+        title: `No alerts in the last ${days} days`,
+        message: "Alerts are switched on and off in Settings.",
+      });
+      return;
+    }
+    stateEl.innerHTML = "";
+    contentEl.hidden = false;
+    renderAlerts(alerts);
+  } catch (err) {
+    renderState(stateEl, "error", {
+      title: "Could not load the alerts",
+      message: err.message,
+      actionLabel: "Retry",
+      onAction: loadAlertsPanel,
     });
   }
 }
@@ -2390,6 +2475,7 @@ export {
   loadGrowthPanel,
   initGrowthPanel,
   loadDigestPanel,
+  loadAlertsPanel,
   showDigestFromLink,
   initBetaReport,
   simpleGrowthLineText,

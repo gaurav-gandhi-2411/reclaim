@@ -47,6 +47,7 @@ def _build(tmp_path: Path, rows: list[object], log: list[object] | None = None) 
     report = beta_report.build(
         audit_log=audit,
         growth_store=tmp_path / "none.sqlite3",
+        alerts_dir=tmp_path,
         log_path=logfile,
         rules=regenerable.ITEM_KEYS,
         version="1.4.0",
@@ -124,6 +125,7 @@ def test_every_text_in_the_report_has_a_known_shape(tmp_path: Path) -> None:
         "weekly_clean_enabled",
         "weeks",
         "drives",
+        "alerts",
         "problems",
     }  # a new field is a decision about what a tester is asked to send
 

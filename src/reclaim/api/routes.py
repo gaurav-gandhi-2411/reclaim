@@ -9,10 +9,20 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from reclaim.api import ai_orchestration, beta_api, digest_api, growth_api, service, task_health_api
+from reclaim import alert_log
+from reclaim.api import (
+    ai_orchestration,
+    alerts_api,
+    beta_api,
+    digest_api,
+    growth_api,
+    service,
+    task_health_api,
+)
 from reclaim.api.schemas import (
     AIAnalysisStatusOut,
     AISuggestionsResponse,
+    AlertsResponse,
     AnthropicKeyStatusResponse,
     ApplyRequest,
     ApplyStatusOut,
@@ -30,6 +40,7 @@ from reclaim.api.schemas import (
     FullDriveScanRequest,
     GrowthAlertSettingOut,
     GrowthResponse,
+    MarkAlertRequest,
     ModeStatusResponse,
     NotificationsSettingOut,
     OneClickCleanSummaryResponse,
@@ -864,6 +875,26 @@ def growth_changes(
 def weekly_digest(request: Request) -> DigestResponse:
     """The last 7 days: what the cleans removed and left alone, and what grew. Read-only."""
     return digest_api.build_digest(get_state(request))
+
+
+# --- Alerts shown, and whether they were useful (ADR-0057) ---------------------------------------
+
+
+@router.get("/alerts", response_model=AlertsResponse)
+def recent_alerts(request: Request) -> AlertsResponse:
+    return alerts_api.list_alerts(get_state(request))
+
+
+@router.post("/alerts/mark", response_model=AlertsResponse)
+def mark_alert(payload: MarkAlertRequest, request: Request) -> AlertsResponse:
+    state = get_state(request)
+    try:
+        known = alert_log.mark(alerts_api.directory(state), payload.id, payload.useful)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="The mark could not be saved.") from exc
+    if not known:
+        raise HTTPException(status_code=404, detail="That alert is no longer on the list.")
+    return alerts_api.list_alerts(state)
 
 
 # --- Beta report (ADR-0057) --------------------------------------------------------------------

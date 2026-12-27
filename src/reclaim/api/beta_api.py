@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from reclaim import beta_report, regenerable
-from reclaim.api import growth_api
+from reclaim.api import alerts_api, growth_api
 from reclaim.api.schemas import BetaReportResponse
 from reclaim.api.service import installed_version
 from reclaim.api.state import AppState
@@ -15,6 +15,7 @@ def build_beta_report(state: AppState, now: float | None = None) -> BetaReportRe
     report = beta_report.build(
         audit_log=regenerable.DEFAULT_AUDIT_LOG_PATH,
         growth_store=state.growth_db_path or growth_api.default_store_path(),
+        alerts_dir=alerts_api.directory(state),
         log_path=state.log_path,
         rules=regenerable.ITEM_KEYS,
         version=installed_version(),

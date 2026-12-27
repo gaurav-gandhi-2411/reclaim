@@ -157,6 +157,20 @@
         </div>
       </section>
 
+      <!-- Alerts shown lately (ADR-0057): GET /api/alerts. Loading, empty and error states are
+           rendered into #alerts-state by loadAlertsPanel in app.js. -->
+      <section id="alerts-panel" class="rc-growth" aria-labelledby="alerts-heading">
+        <div class="rc-growth-head">
+          <h2 id="alerts-heading">Recent alerts</h2>
+        </div>
+        <div id="alerts-state"></div>
+        <div id="alerts-content" hidden>
+          <p class="rc-growth-note">Was the alert worth your attention? Your answers stay on this PC unless you save and send a beta report.</p>
+          <ul id="alerts-rows" class="rc-growth-rows" aria-label="Recent alerts"></ul>
+          <p id="alerts-status" class="rc-meta" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
       <!-- "What changed": read-only view of GET /api/growth (ADR-0046). Independent of the scan
            above: it reads the growth store, so it shows even before the first scan. -->
       <section id="growth-panel" class="rc-growth" aria-labelledby="growth-heading">
@@ -352,7 +366,7 @@
            #beta-report-result (initBetaReport in app.js). -->
       <section class="rc-settings-panel" aria-labelledby="beta-report-heading">
         <h2 id="beta-report-heading">Beta report</h2>
-        <p>A file you can send us if you want to: how much each weekly clean freed, how full your drives were over time, and how often something went wrong. It has no folder or file names. Nothing is sent from here; you see the whole file first and decide.</p>
+        <p>A file you can send us if you want to: how much each weekly clean freed, how full your drives were over time, which alerts you got and how you marked them, and how often something went wrong. It has no folder or file names. Nothing is sent from here; you see the whole file first and decide.</p>
         <button id="beta-report-btn" type="button" class="rc-btn rc-btn-secondary">Export beta report</button>
         <p id="beta-report-status" class="rc-meta" role="status" aria-live="polite"></p>
         <div id="beta-report-result" hidden>
