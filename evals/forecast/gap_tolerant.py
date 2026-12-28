@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 
 # The gap-tolerant candidate. A laptop sleeps, is switched off at night and stays in a bag at the
 # weekend, so a rule that wants 7-14 days without a hole means most people never get a forecast.
@@ -78,19 +79,113 @@ class Fit:
     level: float  # bytes at the newest snapshot, robust to one odd snapshot
 
 
-def fit(history: History) -> Fit:
-    i = window_start(history.t)
-    end = history.t[-1]
-    td = [(x - end) / DAY_S for x in history.t[i:]]
-    used = history.used[i:]
+def _slope(td: list[float], used: list[float], within: float = math.inf) -> float:
+    """Over the pairs at most `within` days apart; over all of them when there is none."""
     rates = [
         ((used[b] - used[a]) / (td[b] - td[a]), td[b] - td[a])
         for a in range(len(td))
         for b in range(a + 1, len(td))
         if td[b] > td[a]
     ]
-    slope = weighted_median(rates)
-    return Fit(slope, statistics.median(u - slope * x for x, u in zip(td, used, strict=True)))
+    return weighted_median([r for r in rates if r[1] <= within] or rates)
+
+
+def _level(td: list[float], used: list[float], slope: float) -> float:
+    return statistics.median(u - slope * x for x, u in zip(td, used, strict=True))
+
+
+def fit(history: History) -> Fit:
+    i = window_start(history.t)
+    end = history.t[-1]
+    td = [(x - end) / DAY_S for x in history.t[i:]]
+    used = list(history.used[i:])
+    slope = _slope(td, used)
+    return Fit(slope, _level(td, used, slope))
+
+
+# A one-time jump (a big download, a cleanup) is an event, not a pace.
+EVENT_MIN_SIDE = 3  # snapshots compared on each side; two after the jump already settle it
+EVENT_SIDE = 12  # and at most this many are averaged...
+# ...from at most this long: twelve daily snapshots are twelve days, in which a noisy disk drifts
+# enough to look like a jump. Twelve four-hourly ones span 1.83 days, three daily ones 2.0: with
+# one snapshot a day at a regular time no jump is called.
+EVENT_SIDE_DAYS = 1.9
+EVENT_PACE_DAYS = 2.0  # the pace a jump is measured against comes from pairs this close
+EVENT_MIN_Z = 6.0  # the jump in standard errors of those two averages
+# Of the disk. Chosen from 1%, 3% and 5% on 40 development seeds (ADR-0056, third round).
+EVENT_MIN_FRAC = 0.05
+HABIT_EVENTS = 2  # as many jumps the same way are a habit (a weekly cleanup): part of the pace
+
+
+@dataclass(frozen=True)
+class Event:
+    index: int  # first snapshot after the jump
+    size: float  # bytes, signed
+
+
+def _sides(td: list[float]) -> list[tuple[int, int, int]]:
+    """(a, k, b): a jump just before snapshot k is judged by snapshots a..k-1 against k..b-1."""
+    out = []
+    for k in range(EVENT_MIN_SIDE, len(td) - EVENT_MIN_SIDE + 1):
+        before = [
+            j for j in range(max(0, k - EVENT_SIDE), k) if td[k - 1] - td[j] <= EVENT_SIDE_DAYS
+        ]
+        after = [
+            j for j in range(k, min(len(td), k + EVENT_SIDE)) if td[j] - td[k] <= EVENT_SIDE_DAYS
+        ]
+        if min(len(before), len(after)) >= EVENT_MIN_SIDE:
+            out.append((before[0], k, after[-1] + 1))
+    return out
+
+
+def find_events(td: list[float], used: list[float], total: float) -> list[Event]:
+    """The jumps in a series, largest first. Each is taken out before the next is looked for."""
+    if len(td) < 2 * EVENT_MIN_SIDE:
+        return []
+    # From short pairs only: a jump is in few of them, but in half of the long ones, and a pace
+    # that holds part of the jump would hide that part.
+    slope = _slope(td, used, EVENT_PACE_DAYS)
+    flat = [u - slope * x for x, u in zip(td, used, strict=True)]
+    steps = [abs(b - a) for a, b in itertools.pairwise(flat)]
+    noise = statistics.median(steps) / 0.6745 / 2**0.5
+    sides = _sides(td)
+    out: list[Event] = []
+    while len(out) < len(td) // EVENT_SIDE + 1:
+        best = Event(0, 0.0)
+        best_z = 0.0
+        for a, k, b in sides:
+            before, after = flat[a:k], flat[k:b]
+            size = statistics.median(after) - statistics.median(before)
+            error = noise * (1 / len(before) + 1 / len(after)) ** 0.5
+            z = abs(size) / error if error else abs(size)
+            if z > best_z:
+                best, best_z = Event(k, size), z
+        if best_z < EVENT_MIN_Z or abs(best.size) < EVENT_MIN_FRAC * total:
+            break
+        out.append(best)
+        flat = [u - best.size if j >= best.index else u for j, u in enumerate(flat)]
+    return out
+
+
+def fit_without_events(history: History) -> Fit:
+    """`fit`, with one-time jumps taken out of the pace. The level stays today's: what a download
+    added is still on the disk, it is only not expected again."""
+    i = window_start(history.t)
+    end = history.t[-1]
+    # Habits are looked for as far back as anything is used, not only in the window.
+    j = next(k for k, x in enumerate(history.t) if x >= end - MAX_WINDOW_DAYS * DAY_S)
+    td = [(x - end) / DAY_S for x in history.t[j:]]
+    used = list(history.used[j:])
+    events = find_events(td, used, history.total[-1])
+    for sign in (1, -1):
+        same_way = [e for e in events if e.size * sign > 0]
+        if len(same_way) >= HABIT_EVENTS:
+            continue
+        for e in same_way:
+            used = [u + e.size if k < e.index else u for k, u in enumerate(used)]
+    td, used = td[i - j :], used[i - j :]
+    slope = _slope(td, used)
+    return Fit(slope, _level(td, used, slope))
 
 
 class GapTolerantTheilSen:
@@ -102,6 +197,7 @@ class GapTolerantTheilSen:
         hi_ratio: float = 1.0,
         threshold_frac: float = THRESHOLD_FRAC,
         alert_ratio: float = 1.0,
+        events: bool = True,
     ) -> None:
         # the interval must contain its own point whatever the calibration said
         self.lo_ratio, self.hi_ratio = min(lo_ratio, 1.0), max(hi_ratio, 1.0)
@@ -109,11 +205,13 @@ class GapTolerantTheilSen:
         # A low quantile of truth / point from the calibration seeds: the alert goes by "it could
         # be this soon", the dashboard by the point. Never later than the point.
         self.alert_ratio = min(alert_ratio, 1.0)
+        # False is the second round's rule, kept to measure what leaving events out changes
+        self.fit = fit_without_events if events else fit
 
     def forecast(self, history: History) -> Forecast:
         if (why := not_ready(history)) is not None:
             return why
-        f = fit(history)
+        f = self.fit(history)
         if f.slope <= 0:
             return Unclear("non-positive slope")
         gap = history.total[-1] * self.frac - f.level

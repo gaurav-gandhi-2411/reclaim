@@ -69,6 +69,90 @@ def test_one_snapshot_a_day_gets_a_forecast_once_there_are_enough() -> None:
         assert answer.point_days == pytest.approx((900 - 500 - 2 * (days - 1)) / 2)
 
 
+def _with_jumps(jumps: dict[float, float], days: int = 14, noise: float = 0.3) -> History:
+    """Four-hourly snapshots, 2 a day of growth with a little noise, plus `{day: size}` jumps."""
+    h = _history([4.0 * i for i in range(6 * days)])
+    used = tuple(
+        u
+        + noise * GB * (-1) ** i
+        + sum(size * GB for day, size in jumps.items() if t >= day * DAY_S)
+        for i, (t, u) in enumerate(zip(h.t, h.used, strict=True))
+    )
+    return History(h.key, h.as_of, h.t, used, h.total)
+
+
+@pytest.mark.parametrize("size", [120.0, -120.0])
+def test_a_one_time_jump_is_an_event_and_not_a_pace(size: float) -> None:
+    h = _with_jumps({7: size})
+    out = gt.fit_without_events(h)
+    assert out.slope / GB == pytest.approx(2.0, abs=0.1)
+    # what the jump added is still there: only the pace forgets it
+    assert out.level == pytest.approx(h.used[-1], abs=GB)
+    assert abs(gt.fit(h).slope / GB - 2.0) > 1.0  # the second round's rule took it for a pace
+
+
+def test_a_jump_that_keeps_coming_back_is_part_of_the_pace() -> None:
+    h = _with_jumps({4: -70.0, 11: -70.0})
+    assert gt.fit_without_events(h) == gt.fit(h)
+    once = _with_jumps({11: -70.0})  # the same jump alone does count
+    assert gt.fit_without_events(once) != gt.fit(once)
+
+
+def test_jumps_are_a_habit_only_when_they_go_the_same_way() -> None:
+    h = _with_jumps({4: -70.0, 11: 70.0})
+    assert gt.fit_without_events(h).slope / GB == pytest.approx(2.0, abs=0.1)
+    assert gt.fit_without_events(h) != gt.fit(h)
+
+
+def test_a_habit_is_looked_for_before_the_fitting_window_too() -> None:
+    h = _with_jumps({5: -70.0, 21: -70.0}, days=28)
+    assert h.t[gt.window_start(h.t)] > 10 * DAY_S  # the first jump is outside it
+    assert gt.fit_without_events(h) == gt.fit(h)
+    once = _with_jumps({21: -70.0}, days=28)
+    assert gt.fit_without_events(once) != gt.fit(once)
+
+
+def test_a_jump_has_to_stand_out_from_the_noise() -> None:
+    """60 GB is an event on a disk that swings by 3 GB, and nothing on one that swings by 30."""
+    calm, wild = (_with_jumps({7: 60.0}, noise=n) for n in (3.0, 30.0))
+    assert gt.fit_without_events(calm) != gt.fit(calm)
+    assert gt.fit_without_events(wild) == gt.fit(wild)
+
+
+def test_the_forecaster_leaves_jumps_out_unless_told_to_keep_them() -> None:
+    h = _with_jumps({7: 120.0})
+    new, old = gt.GapTolerantTheilSen(), gt.GapTolerantTheilSen(events=False)
+    answers = [f.forecast(h) for f in (new, old)]
+    for a, rule in zip(answers, (gt.fit_without_events(h), gt.fit(h)), strict=True):
+        assert isinstance(a, Estimate)
+        left = h.total[-1] * new.frac - rule.level
+        assert a.point_days == pytest.approx(left / rule.slope)
+    assert answers[0] != answers[1]
+
+
+def test_growth_without_a_jump_is_untouched() -> None:
+    small = _with_jumps({7: 20.0})  # 2% of the disk
+    for h in (_with_jumps({}), small, _history([24.0 * d for d in range(20)])):
+        assert gt.fit_without_events(h) == gt.fit(h)
+
+
+def test_with_one_snapshot_a_day_no_jump_is_called() -> None:
+    """Three days a side is drift on a noisy disk, not a jump: such a PC keeps the plain rule."""
+    h = _with_jumps({21: 120.0}, days=28)
+    used = tuple(u + 0.6 * GB * (i % 2) for i, u in enumerate(h.used[::6]))
+    daily = History(h.key, h.as_of, h.t[::6], used, h.total[::6])
+    assert gt.fit_without_events(h) != gt.fit(h)
+    assert gt.fit_without_events(daily) == gt.fit(daily)
+
+
+def test_one_odd_newest_snapshot_is_not_an_event() -> None:
+    def seen(n_after: int) -> bool:
+        day = 13 + (6 - n_after) * 4 / 24
+        return gt.fit_without_events(_with_jumps({day: 120.0})) != gt.fit(_with_jumps({day: 120.0}))
+
+    assert (seen(1), seen(2)) == (False, True)
+
+
 def test_a_window_with_enough_snapshots_still_stops_at_fourteen_days() -> None:
     h = _history([4.0 * i for i in range(6 * 30)])
     assert gt.observed_days(h.t[gt.window_start(h.t) :]) == pytest.approx(14)
@@ -283,3 +367,24 @@ def test_the_report_names_the_gate_verdict_for_every_setting(
     assert ratios == sorted(ratios, reverse=True) and ratios[0] == 1.0
     assert curve[rep["alert_quantile"]]["missed"] == sec["table"]["theil_sen_gaps"]["missed"]
     assert "Gate against" in out.with_suffix(".md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_keep_events_reaches_every_candidate_of_a_run(
+    keep: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The calibration one and the scored one: a comparison with either wrong compares nothing."""
+    seen: list[bool] = []
+    init = gt.GapTolerantTheilSen.__init__
+
+    def spy(self: gt.GapTolerantTheilSen, *args: float, events: bool = True, **kw: float) -> None:
+        seen.append(events)
+        init(self, *args, events=events, **kw)
+
+    monkeypatch.setattr(gt.GapTolerantTheilSen, "__init__", spy)
+    out = tmp_path / "gaps.json"
+    argv = ["--out", str(out), "--base-seed", "3", "--n-seeds", "1", "--jobs", "1"]
+    argv += ["--settings", "laptop", "--allow-dirty", "--development"]
+    assert run_gap_eval.main([*argv, *(["--keep-events"] if keep else [])]) == 0
+    assert seen == [not keep, not keep]
+    assert json.loads(out.read_text(encoding="utf-8"))["events_left_out"] is not keep
