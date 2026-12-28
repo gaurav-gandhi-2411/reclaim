@@ -608,7 +608,8 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
         report = unused_models(
             hub,
             [Path.home()],
-            lambda p: validator.exclusion_match(p) is not None,
+            # `is_dir` for files too: it only adds the `name/` form
+            lambda p: validator.path_exclusion(p, is_dir=True) is not None,
         )
         log_mcp_action(
             "mcp.find_unused_models",

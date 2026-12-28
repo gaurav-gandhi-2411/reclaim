@@ -3064,6 +3064,33 @@ function renderBatchList(batches) {
   }
 }
 
+// A restore can finish with some items still in the vault: say which and why. It has its own
+// place, so a reload of the list does not take it away; the next restore does.
+export function renderRestoreFailures(report) {
+  const failed = (report?.items ?? []).filter((item) => !item.succeeded && !item.restore_unsupported);
+  const box = document.getElementById("restore-failures");
+  box.replaceChildren();
+  if (failed.length === 0) return;
+  const title = document.createElement("p");
+  title.className = "rc-restore-blocked";
+  title.textContent =
+    failed.length === 1
+      ? "1 item could not be restored:"
+      : `${failed.length.toLocaleString()} items could not be restored:`;
+  const list = document.createElement("ul");
+  for (const item of failed.slice(0, 10)) {
+    const row = document.createElement("li");
+    row.textContent = `${item.path ?? item.original_path}: ${item.error}`;
+    list.appendChild(row);
+  }
+  box.append(title, list);
+  if (failed.length > 10) {
+    const more = document.createElement("p");
+    more.textContent = `and ${(failed.length - 10).toLocaleString()} more.`;
+    box.appendChild(more);
+  }
+}
+
 async function restoreBatch(batchId) {
   const stateEl = document.getElementById("quarantine-state");
   const contentEl = document.getElementById("quarantine-content");
@@ -3072,11 +3099,13 @@ async function restoreBatch(batchId) {
     // runs in the background — pollUntilDone renders live progress (this view's loading state)
     // in place of the batch list until the restore completes or fails.
     await api(`/api/restore/${encodeURIComponent(batchId)}`, { method: "POST" });
+    renderRestoreFailures(null);
     contentEl.hidden = true;
     const status = await pollUntilDone("/api/restore/status", stateEl);
     if (status.status === "failed") {
       throw new ApiError(status.error || "restore failed", 500);
     }
+    renderRestoreFailures(status.result);
     loadQuarantineView();
   } catch (err) {
     renderState(stateEl, "error", {

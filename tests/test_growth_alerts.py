@@ -203,6 +203,9 @@ def test_an_unreadable_index_only_costs_the_opaque_keys(tmp_path: Path, content:
 
 def test_a_locked_index_skips_opaque_keys_and_keeps_the_snapshot(tmp_path: Path) -> None:
     class Locked:
+        def stop_queries_after(self, seconds: float) -> None:
+            pass
+
         def opaque_aggregates(self, *_: object, **__: object) -> list[tuple[str, int, float]]:
             raise sqlite3.OperationalError("database is locked")
 

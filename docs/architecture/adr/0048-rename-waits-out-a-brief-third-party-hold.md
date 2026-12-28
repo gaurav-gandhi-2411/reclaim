@@ -130,3 +130,23 @@ The journal is written to a temp file that then replaces the old one. That step 
 In a full test run on 27 Dec 2026, with other test jobs keeping the CPU at 100% for half an hour, it was
 refused with winerror 5 in five tests. Each move rolled back or stopped with its journal intact; no data
 was lost, but the move failed for no good reason. It now uses the same waits as the renames.
+
+### Addendum 2026-12-27: Undo
+
+An Undo (`restore_batch`) moved each item back with one rename and no waiting. In a full test run one
+rename was refused and the folder stayed in the vault. The only report was the raw Windows error, and the
+dashboard did not show even that: it reloaded the list. Now:
+
+- The move back uses the same waits. The constants and `is_hold` moved to `reclaim.rename_hold`, so
+  relocate and Undo share them.
+- If the folder is still held after 1.55 s, the item is left whole in the vault, the message says so,
+  and the next Undo tries again. Nothing is copied in that case. Before, an item that is not an agent
+  leftover was copied while a program had it open.
+- One restore call waits at most 30 s in all, for items that came back after a wait as well as for those
+  that did not. After that each gets one try, so a large batch behind one busy program still ends.
+- "Still safe in the vault" is said only when the disk shows the item there and not at the old place.
+- The dashboard lists what could not be restored, and why.
+
+A folder that may never be written to gives the same Windows error as a held one, so it is waited for as
+well, and the message names both causes. Moving items INTO the vault is unchanged: a refused rename there
+means something is in use, and leaving it alone is right.

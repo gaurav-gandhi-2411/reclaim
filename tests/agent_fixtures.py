@@ -104,6 +104,8 @@ def worktree_listed(repo: Path, path: Path) -> bool:
 
 
 def make_junction(link: Path, target: Path) -> None:
+    if target == Path(target.anchor):
+        raise ValueError("a link to a whole drive leads other tests out of the sandbox")
     subprocess.run(  # noqa: S603 -- test helper creating a directory junction
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],  # noqa: S607 -- cmd builtin mklink
         check=True,

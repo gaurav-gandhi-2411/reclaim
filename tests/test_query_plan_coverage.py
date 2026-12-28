@@ -109,6 +109,16 @@ _CASES: dict[str, Case] = {
         expect_index=True,
         reason="writes; a primary-key point per excluded folder whose letter case changed",
     ),
+    "_build_optional_index": Case(
+        None,
+        expect_index=True,
+        reason="DDL: builds one partial index, once per file from an older build",
+    ),
+    "_has_opaque_index": Case(
+        None,
+        expect_index=True,
+        reason="one name looked up in sqlite_master, a table of a few dozen rows",
+    ),
     "_has_rows": Case(
         lambda idx: idx._has_rows("C:/Data/dir1"),
         expect_index=True,

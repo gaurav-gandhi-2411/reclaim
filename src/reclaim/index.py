@@ -126,6 +126,7 @@ _OPAQUE_COLUMN_DDL = (
 # `path TEXT PRIMARY KEY` already builds an implicit unique index on path, which is what the
 # brief's "at least an index on path" asks for — a second explicit index on the same column
 # would be a dead duplicate, so it's deliberately omitted here.
+_OPAQUE_INDEX = "idx_files_opaque"
 _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_files_dev_ino ON files(dev, ino);",
     "CREATE INDEX IF NOT EXISTS idx_files_is_cloud_placeholder ON files(is_cloud_placeholder);",
@@ -140,6 +141,13 @@ _INDEXES = (
     # ADR-0058: a handful of rows out of millions, asked for by every dashboard summary.
     "CREATE INDEX IF NOT EXISTS idx_files_excluded ON files(excluded_measured_at) "
     "WHERE excluded_measured_at IS NOT NULL;",
+)
+# ADR-0046 addendum: the snapshot's list of dependency folders. Without it that query reads every
+# row under the profile (1.9M rows: 40 s with a cold cache, minutes on a busy disk).
+# If its definition ever changes, change its name too: an existing one is not built again.
+_CREATE_OPAQUE_INDEX = (
+    f"CREATE INDEX IF NOT EXISTS {_OPAQUE_INDEX} ON files(path, agg_bytes, last_scanned) "
+    "WHERE opaque = 1;"
 )
 
 # P0-5: directories/entries the scanner could not fully account for -- see `InaccessibleEntry`
@@ -534,6 +542,30 @@ class ScanIndex:
         for statement in _INDEXES:
             self._conn.execute(statement)
         self._conn.commit()
+        self._build_optional_index(busy_timeout_ms)
+
+    def _build_optional_index(self, busy_timeout_ms: int | None) -> None:
+        """Adds the dependency-folder index to an index file from an older build (15 s for 1.9M
+        rows). It only makes one query fast, so a full disk, a read-only file or another program
+        that is writing must not keep the file from opening: the next opening tries again."""
+        if self._has_opaque_index():
+            return
+        usual = 5000 if busy_timeout_ms is None else busy_timeout_ms
+        self._conn.execute("PRAGMA busy_timeout = 0")
+        try:
+            self._conn.execute(_CREATE_OPAQUE_INDEX)
+        except sqlite3.OperationalError as exc:
+            logger.warning("index.optional_index_not_built", error=str(exc))
+        finally:
+            self._conn.execute(f"PRAGMA busy_timeout = {usual}")
+
+    def _has_opaque_index(self) -> bool:
+        return (
+            self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (_OPAQUE_INDEX,)
+            ).fetchone()
+            is not None
+        )
 
     def _ensure_name_and_path_lower_columns(self) -> None:
         """Migration for an index created before `name`/`path_lower` existed: `_SCHEMA`'s
@@ -1074,16 +1106,27 @@ class ScanIndex:
         )
         return [_row_to_record(row) for row in cursor]
 
+    def stop_queries_after(self, seconds: float) -> None:
+        """From now on a query still running `seconds` from now ends with
+        `sqlite3.OperationalError` ("interrupted") instead of holding its caller."""
+        end = time.monotonic() + seconds
+        # Every 1,000 steps: a step that has to read the disk can take milliseconds.
+        self._conn.set_progress_handler(lambda: int(time.monotonic() >= end), 1_000)
+
     def opaque_aggregates(self, root: Path, *, limit: int) -> list[tuple[str, int, float]]:
         """`(path, agg_bytes, last_scanned)` of the `limit` largest opaque roots at or under
         `root`. Read-only; the growth sampler uses it to size dependency trees without any
         filesystem IO (the aggregate is only as fresh as `last_scanned`)."""
         prefix = root.as_posix().rstrip("/")
         lower, upper = _prefix_range(prefix)
+        # This reader may not add a missing index (`read_only`): an index file last opened by
+        # an older build is still read, the slow way.
+        hint = f"INDEXED BY {_OPAQUE_INDEX} " if self._has_opaque_index() else ""
         cursor = self._conn.execute(
-            "SELECT path, agg_bytes, last_scanned FROM files WHERE opaque = 1 AND "
-            "(path = ? OR (path >= ? AND path < ?)) ORDER BY agg_bytes DESC LIMIT ?",
-            (prefix, lower, upper, limit),
+            f"SELECT path, agg_bytes, last_scanned FROM files {hint}"  # noqa: S608 -- constant
+            "WHERE opaque = 1 AND path >= ? AND path < ? AND (path = ? OR path >= ?) "
+            "ORDER BY agg_bytes DESC LIMIT ?",
+            (prefix, upper, prefix, lower, limit),
         )
         return [(str(r[0]), int(r[1]), float(r[2])) for r in cursor]
 

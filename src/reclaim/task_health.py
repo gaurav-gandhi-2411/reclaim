@@ -96,6 +96,7 @@ _RESULT_LABELS: dict[str, str] = {
     "measurement_failed": "could not measure the disk",
     "config_invalid": "settings file could not be read",
     "taken": "snapshot taken",
+    "partial": "snapshot taken, but the PC was too busy to read the dependency folders",
     "not_due": "not due yet",
     "disabled": "disk growth tracking is off",
     "failed": "snapshot failed",

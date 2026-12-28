@@ -315,10 +315,10 @@ def test_restore_batch_isolates_one_failed_item_from_the_rest_of_the_batch(
 
     real_atomic_move = executor_module._atomic_move
 
-    def _flaky_atomic_move(src: Path, dst: Path, *, is_dir: bool) -> None:
+    def _flaky_atomic_move(src: Path, dst: Path, *, is_dir: bool, **options: object) -> None:
         if dst == bad_target:
             raise OSError("simulated: permission denied restoring this one entry")
-        real_atomic_move(src, dst, is_dir=is_dir)
+        real_atomic_move(src, dst, is_dir=is_dir, **options)  # type: ignore[arg-type]
 
     monkeypatch.setattr(executor_module, "_atomic_move", _flaky_atomic_move)
 
@@ -377,10 +377,10 @@ def test_restore_batch_isolated_failure_survives_vault_integrity_error_too(
 
     real_atomic_move = executor_module._atomic_move
 
-    def _flaky_atomic_move(src: Path, dst: Path, *, is_dir: bool) -> None:
+    def _flaky_atomic_move(src: Path, dst: Path, *, is_dir: bool, **options: object) -> None:
         if dst == bad_target:
             raise VaultIntegrityError("simulated: parity mismatch restoring this one entry")
-        real_atomic_move(src, dst, is_dir=is_dir)
+        real_atomic_move(src, dst, is_dir=is_dir, **options)  # type: ignore[arg-type]
 
     monkeypatch.setattr(executor_module, "_atomic_move", _flaky_atomic_move)
 

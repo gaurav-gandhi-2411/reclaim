@@ -1682,7 +1682,7 @@ def build_env(
         exclusion_match=lambda p, is_dir: safety.exclusion_match(
             p, is_dir=is_dir, match_junction_targets=True
         ),
-        pattern_match=lambda p: first_matching_pattern(p, safety.exclusion_patterns),
+        pattern_match=safety.text_exclusion,
         builtin_block=_builtin_blocker(safety),
         vault_dir=vault_dir if vault_dir is not None else default_vault_dir(),
         claude_projects_dir=(
