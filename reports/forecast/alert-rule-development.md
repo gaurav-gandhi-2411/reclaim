@@ -1,6 +1,6 @@
 # Forecasts on a PC that is not always on
 
-Code `19c15d16db8102e57532e1ebef7a8aa06fb7211e`, base seed 3, 400 development seeds x 6 disks per setting. With gaps, a forecast is asked for at a snapshot, about once a day. Lowest alert quantile within 22.5% false alerts here: q0.50. MAE is over each forecaster's own answers; the common-support line compares them on the same origins. Baselines have no interval, so coverage is n/a.
+Code `1f0268020cbfb53987352752e29fb0c6f7dedba7`, base seed 3, 400 development seeds x 6 disks per setting. With gaps, a forecast is asked for at a snapshot, about once a day. Lowest alert quantile within 22.5% false alerts here: q0.45. MAE is over each forecaster's own answers; the common-support line compares them on the same origins. Baselines have no interval, so coverage is n/a.
 
 ## always_on
 
@@ -11,31 +11,31 @@ Code `19c15d16db8102e57532e1ebef7a8aa06fb7211e`, base seed 3, 400 development se
 | `baseline_linear_7d_gaps` | 2400/2400 | 134437/158468 | 11.3 | 6.4 | n/a | n/a | 0.01 | 0.003 | 5378/22527 | 683/2000 | 9.7 |
 | `baseline_delta_7d_gaps` | 2400/2400 | 131215/158468 | 13.5 | 8.0 | n/a | n/a | 0.07 | 0.062 | 9444/24139 | 801/2000 | 8.8 |
 | `theil_sen_14d` | 2400/2400 | 119316/158468 | 7.8 | 4.0 | 0.78 | 20.1 | 0.02 | 0.000 | 2174/22470 | 441/2000 | 11.2 |
-| `theil_sen_gaps` | 2400/2400 | 133819/158468 | 8.4 | 4.5 | 0.78 | 26.7 | 0.01 | 0.001 | 3106/29035 | 227/2000 | 13.7 |
+| `theil_sen_gaps` | 2400/2400 | 136694/158468 | 8.0 | 4.2 | 0.78 | 25.7 | 0.00 | 0.001 | 2244/24744 | 352/2000 | 12.2 |
 
 | alert goes by | x point | missed | false alerts | worst scenario | median lead d |
 |---|---|---|---|---|---|
-| point | 1.00 | 441/2000 (22%) | 2129/22329 (10%) | 18.5% `level_shift` | 11.0 |
-| q0.50 | 0.91 | 344/2000 (17%) | 2540/25228 (10%) | 19.7% `level_shift` | 12.3 |
-| q0.45 | 0.89 | 307/2000 (15%) | 2679/26264 (10%) | 20.1% `level_shift` | 12.7 |
-| q0.40 | 0.85 | 273/2000 (14%) | 2900/27572 (11%) | 20.7% `level_shift` | 13.2 |
-| q0.35 (used) | 0.82 | 227/2000 (11%) | 3106/29035 (11%) | 21.1% `level_shift` | 13.7 |
-| q0.30 | 0.78 | 187/2000 (9%) | 3408/30771 (11%) | 21.7% `level_shift` | 14.3 |
-| q0.25 | 0.74 | 135/2000 (7%) | 3762/33042 (11%) | 22.5% `level_shift` | 15.3 |
-| q0.20 | 0.69 | 97/2000 (5%) | 4357/36149 (12%) | 23.6% `level_shift` | 16.8 |
-| q0.15 | 0.63 | 63/2000 (3%) | 5459/40172 (14%) | 26.2% `level_shift` | 18.7 |
-| q0.10 | 0.54 | 29/2000 (1%) | 9639/47806 (20%) | 36.0% `level_shift` | 21.3 |
-| q0.05 | 0.40 | 1/2000 (0%) | 25785/67031 (38%) | 53.0% `level_shift` | 28.8 |
+| point | 1.00 | 441/2000 (22%) | 1867/22067 (8%) | 15.0% `level_shift` | 11.0 |
+| q0.50 (used) | 0.92 | 352/2000 (18%) | 2244/24744 (9%) | 16.3% `level_shift` | 12.2 |
+| q0.45 | 0.89 | 310/2000 (16%) | 2327/25734 (9%) | 16.5% `level_shift` | 12.5 |
+| q0.40 | 0.86 | 284/2000 (14%) | 2557/27004 (9%) | 17.2% `level_shift` | 13.0 |
+| q0.35 | 0.83 | 241/2000 (12%) | 2772/28421 (10%) | 17.6% `level_shift` | 13.7 |
+| q0.30 | 0.79 | 191/2000 (10%) | 3026/30200 (10%) | 18.4% `level_shift` | 14.2 |
+| q0.25 | 0.74 | 139/2000 (7%) | 3354/32445 (10%) | 19.2% `level_shift` | 15.2 |
+| q0.20 | 0.69 | 99/2000 (5%) | 3911/35416 (11%) | 20.3% `level_shift` | 16.7 |
+| q0.15 | 0.63 | 65/2000 (3%) | 4958/39529 (13%) | 23.1% `level_shift` | 18.7 |
+| q0.10 | 0.55 | 30/2000 (2%) | 8916/47006 (19%) | 33.4% `level_shift` | 21.3 |
+| q0.05 | 0.41 | 1/2000 (0%) | 25215/66447 (38%) | 53.4% `level_shift` | 29.3 |
 
-Same origins (n = 110317): `baseline_linear_7d_gaps` 11.0 d, `baseline_delta_7d_gaps` 13.6 d, `theil_sen_gaps` 8.2 d.
+Same origins (n = 111735): `baseline_linear_7d_gaps` 10.9 d, `baseline_delta_7d_gaps` 13.5 d, `theil_sen_gaps` 8.0 d.
 
-Gate against `baseline_linear_7d`, `baseline_delta_7d`: **inconclusive**.
-- inconclusive: inconclusive, point over cap: false-crossing rate 0.175 (95% CI 0.000-0.385) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds
-- inconclusive: inconclusive, point over cap: false-crossing rate 0.342 (95% CI 0.048-0.577) straddles the 0.1 cap on scenario level_shift: run more seeds
+Gate against `baseline_linear_7d`, `baseline_delta_7d`: **fail**.
+- failed: false-crossing rate 0.421 (95% CI 0.185-0.608) > 0.1 on scenario level_shift (16 of 38 no-crossing origins)
+- inconclusive: inconclusive, point over cap: false-crossing rate 0.193 (95% CI 0.000-0.414) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds
 
-Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **inconclusive**.
-- inconclusive: inconclusive, point over cap: false-crossing rate 0.175 (95% CI 0.000-0.385) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds
-- inconclusive: inconclusive, point over cap: false-crossing rate 0.342 (95% CI 0.048-0.577) straddles the 0.1 cap on scenario level_shift: run more seeds
+Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **fail**.
+- failed: false-crossing rate 0.421 (95% CI 0.185-0.608) > 0.1 on scenario level_shift (16 of 38 no-crossing origins)
+- inconclusive: inconclusive, point over cap: false-crossing rate 0.193 (95% CI 0.000-0.414) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds
 
 ## nights_off
 
@@ -46,26 +46,26 @@ Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **inconclusive
 | `baseline_linear_7d_gaps` | 2400/2400 | 136781/158730 | 12.0 | 6.8 | n/a | n/a | 0.02 | 0.010 | 6303/23436 | 679/2000 | 9.8 |
 | `baseline_delta_7d_gaps` | 2400/2400 | 133710/158730 | 13.5 | 8.1 | n/a | n/a | 0.06 | 0.063 | 9800/25082 | 764/2000 | 9.2 |
 | `theil_sen_14d` | 0/2400 | 0/158730 | n/a | n/a | n/a | n/a | 1.00 | 0.000 | 0/0 | 2000/2000 | n/a |
-| `theil_sen_gaps` | 2400/2400 | 136386/158730 | 8.5 | 4.3 | 0.78 | 27.0 | 0.01 | 0.001 | 3336/29542 | 225/2000 | 14.0 |
+| `theil_sen_gaps` | 2400/2400 | 139144/158730 | 8.2 | 4.1 | 0.79 | 25.9 | 0.00 | 0.001 | 2407/25427 | 311/2000 | 12.7 |
 
 | alert goes by | x point | missed | false alerts | worst scenario | median lead d |
 |---|---|---|---|---|---|
-| point | 1.00 | 396/2000 (20%) | 2242/22935 (10%) | 17.5% `level_shift` | 11.2 |
-| q0.50 | 0.91 | 307/2000 (15%) | 2712/25896 (10%) | 19.0% `level_shift` | 12.7 |
-| q0.45 | 0.89 | 282/2000 (14%) | 2860/26892 (11%) | 19.5% `level_shift` | 13.0 |
-| q0.40 | 0.85 | 254/2000 (13%) | 3074/28100 (11%) | 20.1% `level_shift` | 13.7 |
-| q0.35 (used) | 0.82 | 225/2000 (11%) | 3336/29542 (11%) | 20.5% `level_shift` | 14.0 |
-| q0.30 | 0.78 | 202/2000 (10%) | 3686/31258 (12%) | 21.3% `level_shift` | 14.7 |
-| q0.25 | 0.74 | 162/2000 (8%) | 4151/33578 (12%) | 22.2% `level_shift` | 15.6 |
-| q0.20 | 0.69 | 121/2000 (6%) | 4805/36656 (13%) | 23.5% `level_shift` | 17.0 |
-| q0.15 | 0.63 | 80/2000 (4%) | 6240/40650 (15%) | 26.9% `level_shift` | 19.0 |
-| q0.10 | 0.54 | 39/2000 (2%) | 10760/48177 (22%) | 36.6% `level_shift` | 21.7 |
-| q0.05 | 0.40 | 5/2000 (0%) | 27158/67600 (40%) | 53.4% `level_shift` | 29.2 |
+| point | 1.00 | 396/2000 (20%) | 2031/22724 (9%) | 14.6% `level_shift` | 11.2 |
+| q0.50 (used) | 0.92 | 311/2000 (16%) | 2407/25427 (9%) | 16.0% `level_shift` | 12.7 |
+| q0.45 | 0.89 | 289/2000 (14%) | 2565/26393 (10%) | 16.5% `level_shift` | 13.0 |
+| q0.40 | 0.86 | 261/2000 (13%) | 2762/27601 (10%) | 17.2% `level_shift` | 13.4 |
+| q0.35 | 0.83 | 231/2000 (12%) | 3010/29003 (10%) | 17.7% `level_shift` | 13.9 |
+| q0.30 | 0.79 | 204/2000 (10%) | 3331/30726 (11%) | 18.3% `level_shift` | 14.7 |
+| q0.25 | 0.74 | 166/2000 (8%) | 3782/33043 (11%) | 19.3% `level_shift` | 15.4 |
+| q0.20 | 0.69 | 126/2000 (6%) | 4371/36022 (12%) | 20.7% `level_shift` | 17.0 |
+| q0.15 | 0.63 | 83/2000 (4%) | 5762/40083 (14%) | 24.3% `level_shift` | 19.0 |
+| q0.10 | 0.55 | 42/2000 (2%) | 10124/47418 (21%) | 34.7% `level_shift` | 21.7 |
+| q0.05 | 0.41 | 7/2000 (0%) | 26683/67037 (40%) | 54.0% `level_shift` | 29.8 |
 
-Same origins (n = 112512): `baseline_linear_7d_gaps` 11.7 d, `baseline_delta_7d_gaps` 13.5 d, `theil_sen_gaps` 8.3 d.
+Same origins (n = 113855): `baseline_linear_7d_gaps` 11.7 d, `baseline_delta_7d_gaps` 13.5 d, `theil_sen_gaps` 8.1 d.
 
 Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **fail**.
-- failed: false-crossing rate 0.362 (95% CI 0.196-0.550) > 0.1 on scenario level_shift+nights_off (21 of 58 no-crossing origins)
+- failed: false-crossing rate 0.466 (95% CI 0.319-0.638) > 0.1 on scenario level_shift+nights_off (27 of 58 no-crossing origins)
 - inconclusive: inconclusive, point over cap: false-crossing rate 0.202 (95% CI 0.048-0.390) straddles the 0.1 cap on scenario steady_with_bursts+nights_off: run more seeds
 
 ## weekends_off
@@ -77,28 +77,27 @@ Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **fail**.
 | `baseline_linear_7d_gaps` | 2400/2400 | 91817/114151 | 12.7 | 7.8 | n/a | n/a | 0.03 | 0.005 | 4002/15975 | 698/2000 | 9.3 |
 | `baseline_delta_7d_gaps` | 2400/2400 | 89760/114151 | 13.5 | 7.9 | n/a | n/a | 0.07 | 0.055 | 5652/17222 | 694/2000 | 9.0 |
 | `theil_sen_14d` | 0/2400 | 0/114151 | n/a | n/a | n/a | n/a | 1.00 | 0.000 | 0/0 | 2000/2000 | n/a |
-| `theil_sen_gaps` | 2400/2400 | 90778/114151 | 7.8 | 3.9 | 0.78 | 25.5 | 0.03 | 0.000 | 1837/20951 | 218/2000 | 13.8 |
+| `theil_sen_gaps` | 2400/2400 | 92837/114151 | 7.5 | 3.8 | 0.79 | 24.5 | 0.01 | 0.000 | 1285/18027 | 330/2000 | 11.7 |
 
 | alert goes by | x point | missed | false alerts | worst scenario | median lead d |
 |---|---|---|---|---|---|
-| point | 1.00 | 416/2000 (21%) | 1232/16330 (8%) | 20.0% `level_shift` | 10.7 |
-| q0.50 | 0.91 | 329/2000 (16%) | 1503/18321 (8%) | 21.4% `level_shift` | 11.7 |
-| q0.45 | 0.89 | 292/2000 (15%) | 1597/19022 (8%) | 22.0% `level_shift` | 12.3 |
-| q0.40 | 0.85 | 246/2000 (12%) | 1703/19920 (9%) | 22.4% `level_shift` | 13.2 |
-| q0.35 (used) | 0.82 | 218/2000 (11%) | 1837/20951 (9%) | 22.9% `level_shift` | 13.8 |
-| q0.30 | 0.78 | 175/2000 (9%) | 2037/22211 (9%) | 23.8% `level_shift` | 14.3 |
-| q0.25 | 0.74 | 114/2000 (6%) | 2312/23804 (10%) | 24.7% `level_shift` | 15.0 |
-| q0.20 | 0.69 | 71/2000 (4%) | 2670/25941 (10%) | 25.9% `level_shift` | 16.5 |
-| q0.15 | 0.63 | 50/2000 (2%) | 3488/28709 (12%) | 28.5% `level_shift` | 18.3 |
-| q0.10 | 0.54 | 12/2000 (1%) | 6591/34062 (19%) | 36.7% `level_shift` | 21.3 |
-| q0.05 | 0.40 | 0/2000 (0%) | 18040/47290 (38%) | 52.2% `level_shift` | 29.7 |
+| point | 1.00 | 415/2000 (21%) | 1074/16204 (7%) | 16.8% `level_shift` | 10.7 |
+| q0.50 (used) | 0.92 | 330/2000 (16%) | 1285/18027 (7%) | 17.9% `level_shift` | 11.7 |
+| q0.45 | 0.89 | 303/2000 (15%) | 1383/18693 (7%) | 18.4% `level_shift` | 12.3 |
+| q0.40 | 0.86 | 251/2000 (13%) | 1459/19561 (7%) | 18.9% `level_shift` | 13.0 |
+| q0.35 | 0.83 | 226/2000 (11%) | 1584/20585 (8%) | 19.3% `level_shift` | 13.7 |
+| q0.30 | 0.79 | 185/2000 (9%) | 1775/21849 (8%) | 20.2% `level_shift` | 14.3 |
+| q0.25 | 0.74 | 122/2000 (6%) | 2041/23452 (9%) | 21.1% `level_shift` | 15.0 |
+| q0.20 | 0.69 | 76/2000 (4%) | 2366/25555 (9%) | 22.3% `level_shift` | 16.5 |
+| q0.15 | 0.63 | 49/2000 (2%) | 3146/28371 (11%) | 25.0% `level_shift` | 18.2 |
+| q0.10 | 0.55 | 14/2000 (1%) | 6130/33653 (18%) | 34.0% `level_shift` | 21.5 |
+| q0.05 | 0.41 | 0/2000 (0%) | 17748/47128 (38%) | 52.5% `level_shift` | 29.8 |
 
-Same origins (n = 74033): `baseline_linear_7d_gaps` 12.4 d, `baseline_delta_7d_gaps` 13.6 d, `theil_sen_gaps` 7.6 d.
+Same origins (n = 75604): `baseline_linear_7d_gaps` 12.3 d, `baseline_delta_7d_gaps` 13.5 d, `theil_sen_gaps` 7.4 d.
 
 Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **inconclusive**.
 - inconclusive: inconclusive: false-crossing rate 0.100 (95% CI 0.000-0.213) straddles the 0.1 cap on scenario steady_with_bursts+weekends_off: run more seeds
 - inconclusive: inconclusive: false-crossing rate 0.069 (95% CI 0.000-0.150) straddles the 0.1 cap on scenario level_shift+weekends_off: run more seeds
-- inconclusive: inconclusive: false-alert rate 0.229 (95% CI 0.203-0.253) straddles the 0.250 cap on scenario level_shift+weekends_off: run more seeds
 
 ## five_day_hole
 
@@ -109,28 +108,28 @@ Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **inconclusive
 | `baseline_linear_7d_gaps` | 2400/2400 | 134734/156794 | 12.3 | 6.9 | n/a | n/a | 0.04 | 0.013 | 6331/22660 | 748/2000 | 9.3 |
 | `baseline_delta_7d_gaps` | 2400/2400 | 131253/156794 | 15.5 | 9.7 | n/a | n/a | 0.09 | 0.066 | 9144/22959 | 888/2000 | 8.3 |
 | `theil_sen_14d` | 2400/2400 | 94619/156794 | 7.9 | 4.0 | 0.76 | 20.7 | 0.27 | 0.000 | 2503/17994 | 857/2000 | 10.3 |
-| `theil_sen_gaps` | 2400/2400 | 135348/156794 | 10.4 | 5.8 | 0.73 | 29.1 | 0.02 | 0.005 | 3197/26405 | 373/2000 | 13.0 |
+| `theil_sen_gaps` | 2400/2400 | 138187/156794 | 10.1 | 5.6 | 0.74 | 27.8 | 0.01 | 0.006 | 2264/22632 | 529/2000 | 11.7 |
 
 | alert goes by | x point | missed | false alerts | worst scenario | median lead d |
 |---|---|---|---|---|---|
-| point | 1.00 | 627/2000 (31%) | 2115/20485 (10%) | 17.1% `level_shift` | 10.3 |
-| q0.50 | 0.91 | 525/2000 (26%) | 2550/23061 (11%) | 18.5% `level_shift` | 11.7 |
-| q0.45 | 0.89 | 480/2000 (24%) | 2703/23975 (11%) | 19.2% `level_shift` | 12.2 |
-| q0.40 | 0.85 | 422/2000 (21%) | 2889/25120 (12%) | 19.7% `level_shift` | 12.7 |
-| q0.35 (used) | 0.82 | 373/2000 (19%) | 3197/26405 (12%) | 20.4% `level_shift` | 13.0 |
-| q0.30 | 0.78 | 318/2000 (16%) | 3567/28040 (13%) | 21.3% `level_shift` | 13.7 |
-| q0.25 | 0.74 | 248/2000 (12%) | 4015/30094 (13%) | 22.5% `level_shift` | 14.2 |
-| q0.20 | 0.69 | 179/2000 (9%) | 4845/32985 (15%) | 24.0% `level_shift` | 15.2 |
-| q0.15 | 0.63 | 129/2000 (6%) | 6316/36744 (17%) | 27.5% `level_shift` | 17.3 |
-| q0.10 | 0.54 | 72/2000 (4%) | 10353/43666 (24%) | 36.3% `level_shift` | 20.0 |
-| q0.05 | 0.40 | 10/2000 (0%) | 24834/62489 (40%) | 52.2% `level_shift` | 27.1 |
+| point | 1.00 | 625/2000 (31%) | 1904/20289 (9%) | 13.9% `level_shift` | 10.3 |
+| q0.50 (used) | 0.92 | 529/2000 (26%) | 2264/22632 (10%) | 15.2% `level_shift` | 11.7 |
+| q0.45 | 0.89 | 488/2000 (24%) | 2396/23513 (10%) | 15.7% `level_shift` | 12.0 |
+| q0.40 | 0.86 | 433/2000 (22%) | 2608/24673 (11%) | 16.5% `level_shift` | 12.5 |
+| q0.35 | 0.83 | 387/2000 (19%) | 2839/25859 (11%) | 17.0% `level_shift` | 13.0 |
+| q0.30 | 0.79 | 325/2000 (16%) | 3215/27548 (12%) | 18.0% `level_shift` | 13.5 |
+| q0.25 | 0.74 | 256/2000 (13%) | 3661/29580 (12%) | 19.5% `level_shift` | 14.2 |
+| q0.20 | 0.69 | 185/2000 (9%) | 4403/32382 (14%) | 21.1% `level_shift` | 15.2 |
+| q0.15 | 0.63 | 131/2000 (7%) | 5846/36156 (16%) | 24.6% `level_shift` | 17.2 |
+| q0.10 | 0.55 | 73/2000 (4%) | 9806/42972 (23%) | 34.3% `level_shift` | 20.2 |
+| q0.05 | 0.41 | 11/2000 (1%) | 24168/61690 (39%) | 52.3% `level_shift` | 27.5 |
 
-Same origins (n = 110189): `baseline_linear_7d_gaps` 11.9 d, `baseline_delta_7d_gaps` 15.4 d, `theil_sen_gaps` 10.1 d.
+Same origins (n = 111711): `baseline_linear_7d_gaps` 11.9 d, `baseline_delta_7d_gaps` 15.4 d, `theil_sen_gaps` 10.0 d.
 
 Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **fail**.
-- failed: false-crossing rate 0.812 (95% CI 0.737-0.880) > 0.1 on scenario level_shift+five_day_hole (168 of 207 no-crossing origins)
-- inconclusive: inconclusive, point over cap: false-crossing rate 0.144 (95% CI 0.054-0.251) straddles the 0.1 cap on scenario steady_with_bursts+five_day_hole: run more seeds
-- inconclusive: inconclusive: missed-alert rate 0.186 (95% CI 0.170-0.202) straddles the 20% ceiling: run more seeds
+- failed: false-crossing rate 0.913 (95% CI 0.855-0.964) > 0.1 on scenario level_shift+five_day_hole (189 of 207 no-crossing origins)
+- failed: missed-alert rate 0.265 (95% CI 0.246-0.283) > the 20% ceiling (529 of 2000 crossings missed), whatever the baselines miss
+- inconclusive: inconclusive, point over cap: false-crossing rate 0.157 (95% CI 0.060-0.276) straddles the 0.1 cap on scenario steady_with_bursts+five_day_hole: run more seeds
 
 ## laptop
 
@@ -141,28 +140,27 @@ Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **fail**.
 | `baseline_linear_7d_gaps` | 2400/2400 | 90721/114896 | 14.1 | 8.5 | n/a | n/a | 0.06 | 0.023 | 5415/17000 | 753/1999 | 9.2 |
 | `baseline_delta_7d_gaps` | 2400/2400 | 89542/114896 | 15.6 | 9.5 | n/a | n/a | 0.09 | 0.051 | 5984/16771 | 819/1999 | 9.0 |
 | `theil_sen_14d` | 0/2400 | 0/114896 | n/a | n/a | n/a | n/a | 1.00 | 0.000 | 0/0 | 1999/1999 | n/a |
-| `theil_sen_gaps` | 2400/2400 | 91156/114896 | 9.6 | 5.6 | 0.76 | 27.3 | 0.03 | 0.003 | 1912/19750 | 243/1999 | 13.1 |
+| `theil_sen_gaps` | 2400/2400 | 93411/114896 | 9.2 | 5.5 | 0.76 | 26.0 | 0.01 | 0.004 | 1515/17625 | 345/1999 | 11.4 |
 
 | alert goes by | x point | missed | false alerts | worst scenario | median lead d |
 |---|---|---|---|---|---|
-| point | 1.00 | 470/1999 (24%) | 1267/15617 (8%) | 20.2% `level_shift` | 10.3 |
-| q0.50 | 0.91 | 349/1999 (17%) | 1490/17468 (9%) | 21.6% `level_shift` | 11.3 |
-| q0.45 | 0.89 | 319/1999 (16%) | 1623/18090 (9%) | 22.2% `level_shift` | 11.8 |
-| q0.40 | 0.85 | 281/1999 (14%) | 1746/18865 (9%) | 22.8% `level_shift` | 12.3 |
-| q0.35 (used) | 0.82 | 243/1999 (12%) | 1912/19750 (10%) | 23.1% `level_shift` | 13.1 |
-| q0.30 | 0.78 | 212/1999 (11%) | 2209/20889 (11%) | 24.1% `level_shift` | 13.8 |
-| q0.25 | 0.74 | 176/1999 (9%) | 2545/22351 (11%) | 25.2% `level_shift` | 14.3 |
-| q0.20 | 0.69 | 134/1999 (7%) | 3228/24355 (13%) | 27.1% `level_shift` | 15.5 |
-| q0.15 | 0.63 | 85/1999 (4%) | 4319/26985 (16%) | 30.5% `level_shift` | 17.3 |
-| q0.10 | 0.54 | 40/1999 (2%) | 7133/31955 (22%) | 37.6% `level_shift` | 20.3 |
-| q0.05 | 0.40 | 6/1999 (0%) | 17314/44598 (39%) | 51.6% `level_shift` | 28.0 |
+| point | 1.00 | 452/1999 (23%) | 1296/15868 (8%) | 16.9% `level_shift` | 10.3 |
+| q0.50 (used) | 0.92 | 345/1999 (17%) | 1515/17625 (9%) | 18.3% `level_shift` | 11.4 |
+| q0.45 | 0.89 | 309/1999 (15%) | 1596/18223 (9%) | 18.6% `level_shift` | 11.9 |
+| q0.40 | 0.86 | 272/1999 (14%) | 1739/19009 (9%) | 19.4% `level_shift` | 12.6 |
+| q0.35 | 0.83 | 241/1999 (12%) | 1912/19874 (10%) | 19.9% `level_shift` | 13.2 |
+| q0.30 | 0.79 | 212/1999 (11%) | 2193/21065 (10%) | 20.8% `level_shift` | 14.0 |
+| q0.25 | 0.74 | 178/1999 (9%) | 2561/22538 (11%) | 22.2% `level_shift` | 14.5 |
+| q0.20 | 0.69 | 132/1999 (7%) | 3202/24498 (13%) | 24.1% `level_shift` | 16.0 |
+| q0.15 | 0.63 | 87/1999 (4%) | 4316/27184 (16%) | 27.6% `level_shift` | 17.5 |
+| q0.10 | 0.55 | 40/1999 (2%) | 7099/32044 (22%) | 35.2% `level_shift` | 20.8 |
+| q0.05 | 0.41 | 7/1999 (0%) | 17344/44774 (39%) | 51.8% `level_shift` | 29.0 |
 
-Same origins (n = 72818): `baseline_linear_7d_gaps` 13.8 d, `baseline_delta_7d_gaps` 15.3 d, `theil_sen_gaps` 9.4 d.
+Same origins (n = 74611): `baseline_linear_7d_gaps` 13.7 d, `baseline_delta_7d_gaps` 15.3 d, `theil_sen_gaps` 9.2 d.
 
 Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **fail**.
-- failed: false-crossing rate 0.273 (95% CI 0.199-0.344) > 0.1 on scenario level_shift+laptop (59 of 216 no-crossing origins)
-- inconclusive: inconclusive: false-crossing rate 0.084 (95% CI 0.028-0.130) straddles the 0.1 cap on scenario steady_with_bursts+laptop: run more seeds
-- inconclusive: inconclusive: false-alert rate 0.231 (95% CI 0.204-0.258) straddles the 0.250 cap on scenario level_shift+laptop: run more seeds
+- failed: false-crossing rate 0.296 (95% CI 0.227-0.363) > 0.1 on scenario level_shift+laptop (64 of 216 no-crossing origins)
+- inconclusive: inconclusive, point over cap: false-crossing rate 0.117 (95% CI 0.037-0.183) straddles the 0.1 cap on scenario steady_with_bursts+laptop: run more seeds
 
 ## one_a_day
 
@@ -173,23 +171,22 @@ Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **fail**.
 | `baseline_linear_7d_gaps` | 2400/2400 | 111139/159313 | 12.3 | 6.7 | n/a | n/a | 0.07 | 0.029 | 9800/26327 | 700/2000 | 10.0 |
 | `baseline_delta_7d_gaps` | 2400/2400 | 110227/159313 | 12.2 | 6.7 | n/a | n/a | 0.08 | 0.039 | 10090/26641 | 623/2000 | 10.0 |
 | `theil_sen_14d` | 0/2400 | 0/159313 | n/a | n/a | n/a | n/a | 1.00 | 0.000 | 0/0 | 2000/2000 | n/a |
-| `theil_sen_gaps` | 2400/2400 | 111599/159313 | 7.1 | 3.3 | 0.80 | 21.8 | 0.04 | 0.000 | 3553/32318 | 133/2000 | 15.0 |
+| `theil_sen_gaps` | 2400/2400 | 111599/159313 | 7.1 | 3.3 | 0.79 | 20.5 | 0.04 | 0.000 | 2845/28463 | 190/2000 | 14.0 |
 
 | alert goes by | x point | missed | false alerts | worst scenario | median lead d |
 |---|---|---|---|---|---|
 | point | 1.00 | 242/2000 (12%) | 2483/25802 (10%) | 21.1% `level_shift` | 13.0 |
-| q0.50 | 0.91 | 189/2000 (9%) | 2871/28649 (10%) | 22.2% `level_shift` | 14.0 |
-| q0.45 | 0.89 | 170/2000 (8%) | 3059/29646 (10%) | 22.5% `level_shift` | 14.0 |
-| q0.40 | 0.85 | 150/2000 (8%) | 3268/30886 (11%) | 23.0% `level_shift` | 15.0 |
-| q0.35 (used) | 0.82 | 133/2000 (7%) | 3553/32318 (11%) | 23.6% `level_shift` | 15.0 |
-| q0.30 | 0.78 | 118/2000 (6%) | 3891/33965 (11%) | 24.2% `level_shift` | 16.0 |
-| q0.25 | 0.74 | 99/2000 (5%) | 4505/36154 (12%) | 25.3% `level_shift` | 17.0 |
-| q0.20 | 0.69 | 74/2000 (4%) | 5558/39033 (14%) | 27.5% `level_shift` | 18.0 |
-| q0.15 | 0.63 | 55/2000 (3%) | 7449/42782 (17%) | 31.1% `level_shift` | 20.0 |
-| q0.10 | 0.54 | 21/2000 (1%) | 12193/49646 (25%) | 38.4% `level_shift` | 23.0 |
-| q0.05 | 0.40 | 3/2000 (0%) | 26269/65675 (40%) | 50.6% `level_shift` | 30.0 |
+| q0.50 (used) | 0.92 | 190/2000 (10%) | 2845/28463 (10%) | 22.1% `level_shift` | 14.0 |
+| q0.45 | 0.89 | 173/2000 (9%) | 2994/29395 (10%) | 22.4% `level_shift` | 14.0 |
+| q0.40 | 0.86 | 152/2000 (8%) | 3216/30660 (10%) | 23.0% `level_shift` | 15.0 |
+| q0.35 | 0.83 | 137/2000 (7%) | 3492/32031 (11%) | 23.5% `level_shift` | 15.0 |
+| q0.30 | 0.79 | 121/2000 (6%) | 3861/33735 (11%) | 24.2% `level_shift` | 16.0 |
+| q0.25 | 0.74 | 103/2000 (5%) | 4434/35894 (12%) | 25.2% `level_shift` | 17.0 |
+| q0.20 | 0.69 | 78/2000 (4%) | 5425/38704 (14%) | 27.2% `level_shift` | 18.0 |
+| q0.15 | 0.63 | 56/2000 (3%) | 7240/42446 (17%) | 30.7% `level_shift` | 20.0 |
+| q0.10 | 0.55 | 23/2000 (1%) | 11786/49114 (24%) | 37.8% `level_shift` | 23.0 |
+| q0.05 | 0.41 | 3/2000 (0%) | 25512/64860 (39%) | 50.2% `level_shift` | 30.0 |
 
 Same origins (n = 89604): `baseline_linear_7d_gaps` 12.2 d, `baseline_delta_7d_gaps` 12.2 d, `theil_sen_gaps` 6.7 d.
 
-Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **inconclusive**.
-- inconclusive: inconclusive: false-alert rate 0.236 (95% CI 0.213-0.259) straddles the 0.250 cap on scenario level_shift+one_a_day: run more seeds
+Gate against `baseline_linear_7d_gaps`, `baseline_delta_7d_gaps`: **ship**.

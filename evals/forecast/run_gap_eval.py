@@ -45,7 +45,7 @@ CANDIDATE = gt.GapTolerantTheilSen.name
 # The alert goes by this quantile of truth / point, picked by `lowest_allowed` on --development
 # seeds; a test compares it with the committed development report. The rule was fixed before that
 # run. It stays a tenth under the gate's 25% cap, because the rate has to hold on other disks too.
-ALERT_QUANTILE = 0.50
+ALERT_QUANTILE = 0.45
 MAX_WORST_FALSE_ALERT_RATE = 0.225
 CURVE_QUANTILES = (0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05)
 
@@ -321,6 +321,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="draw the seeds under another label, for choosing ALERT_QUANTILE; never a verdict",
     )
+    ap.add_argument(
+        "--keep-events",
+        action="store_true",
+        help="the second round's rule, where a one-time jump counts as pace (for a comparison)",
+    )
     args = ap.parse_args(argv)
     sha, dirty = _git_state()
     if (sha is None or dirty) and not args.allow_dirty:
@@ -340,12 +345,13 @@ def main(argv: list[str] | None = None) -> int:
         "n_seeds": len(seeds),
         "seed_label": label,
         "alert_quantile": f"q{ALERT_QUANTILE:.2f}",
+        "events_left_out": not args.keep_events,
         "catch_up": up,
         "settings": {},
     }
     with ProcessPoolExecutor(args.jobs) as pool:
         cal_seeds = synthetic.CALIBRATION_SEEDS
-        plain = gt.GapTolerantTheilSen()
+        plain = gt.GapTolerantTheilSen(events=not args.keep_events)
         cal = {
             s: run(pool, s, cal_seeds, 0, [*original, *relaxed, plain], up) for s in args.settings
         }
@@ -355,6 +361,7 @@ def main(argv: list[str] | None = None) -> int:
             mx.quantile(rr, 0.10),
             mx.quantile(rr, 0.90),
             alert_ratio=mx.quantile(rr, ALERT_QUANTILE),
+            events=not args.keep_events,
         )
         rep["interval_ratios"] = [cand.lo_ratio, cand.hi_ratio]
         everyone = [*original, *relaxed, ev.calibrate_theil_sen(), cand]

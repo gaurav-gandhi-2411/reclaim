@@ -1,0 +1,1689 @@
+{
+ "alert_quantile": "q0.45",
+ "base_seed": 4674771530008508333,
+ "catch_up": true,
+ "events_left_out": false,
+ "git_sha": "310706c523016c0942f96a9b99c451d353ec3f6b",
+ "interval_ratios": [
+  0.5448263944597432,
+  1.4328280172954047
+ ],
+ "lowest_allowed_quantile": "q0.30",
+ "n_seeds": 400,
+ "seed_label": "held-out",
+ "settings": {
+  "always_on": {
+   "alert_curve": {
+    "point": {
+     "alerts": 22544,
+     "crossings": 2000,
+     "false_alerts": 1980,
+     "median_lead_days": 11.166959101077584,
+     "missed": 438,
+     "ratio": 1.0,
+     "worst_false_alert_rate": 0.1543445755108822,
+     "worst_scenario": "level_shift"
+    },
+    "q0.05": {
+     "alerts": 66777,
+     "crossings": 2000,
+     "false_alerts": 25397,
+     "median_lead_days": 29.00390119223269,
+     "missed": 0,
+     "ratio": 0.40127554127506215,
+     "worst_false_alert_rate": 0.5201101612255437,
+     "worst_scenario": "level_shift"
+    },
+    "q0.10": {
+     "alerts": 48009,
+     "crossings": 2000,
+     "false_alerts": 9614,
+     "median_lead_days": 21.502037870671465,
+     "missed": 11,
+     "ratio": 0.5448263944597432,
+     "worst_false_alert_rate": 0.3421591804570528,
+     "worst_scenario": "level_shift"
+    },
+    "q0.15": {
+     "alerts": 40361,
+     "crossings": 2000,
+     "false_alerts": 5368,
+     "median_lead_days": 18.995867724195122,
+     "missed": 50,
+     "ratio": 0.6294919369276561,
+     "worst_false_alert_rate": 0.24019837185365397,
+     "worst_scenario": "level_shift"
+    },
+    "q0.20": {
+     "alerts": 36244,
+     "crossings": 2000,
+     "false_alerts": 4129,
+     "median_lead_days": 17.165918030920956,
+     "missed": 82,
+     "ratio": 0.6870473353641657,
+     "worst_false_alert_rate": 0.21135253144817548,
+     "worst_scenario": "level_shift"
+    },
+    "q0.25": {
+     "alerts": 33125,
+     "crossings": 2000,
+     "false_alerts": 3457,
+     "median_lead_days": 15.490972023493162,
+     "missed": 130,
+     "ratio": 0.7387736418263654,
+     "worst_false_alert_rate": 0.19523320789143575,
+     "worst_scenario": "level_shift"
+    },
+    "q0.30": {
+     "alerts": 30844,
+     "crossings": 2000,
+     "false_alerts": 3051,
+     "median_lead_days": 14.494962348517168,
+     "missed": 179,
+     "ratio": 0.7829354475523692,
+     "worst_false_alert_rate": 0.18555691554467565,
+     "worst_scenario": "level_shift"
+    },
+    "q0.35": {
+     "alerts": 29048,
+     "crossings": 2000,
+     "false_alerts": 2793,
+     "median_lead_days": 13.830998907250663,
+     "missed": 240,
+     "ratio": 0.8210866539205315,
+     "worst_false_alert_rate": 0.17824616185271924,
+     "worst_scenario": "level_shift"
+    },
+    "q0.40": {
+     "alerts": 27679,
+     "crossings": 2000,
+     "false_alerts": 2590,
+     "median_lead_days": 13.331398134728273,
+     "missed": 280,
+     "ratio": 0.854419573208738,
+     "worst_false_alert_rate": 0.17263531984691088,
+     "worst_scenario": "level_shift"
+    },
+    "q0.45": {
+     "alerts": 26406,
+     "crossings": 2000,
+     "false_alerts": 2438,
+     "median_lead_days": 12.830380876355425,
+     "missed": 316,
+     "ratio": 0.8853526317869631,
+     "worst_false_alert_rate": 0.16814539210074414,
+     "worst_scenario": "level_shift"
+    },
+    "q0.50": {
+     "alerts": 25372,
+     "crossings": 2000,
+     "false_alerts": 2282,
+     "median_lead_days": 12.342766216361412,
+     "missed": 348,
+     "ratio": 0.912322725169334,
+     "worst_false_alert_rate": 0.16531004883824182,
+     "worst_scenario": "level_shift"
+    }
+   },
+   "common": {
+    "baseline_delta_7d_gaps": 13.397523406822266,
+    "baseline_linear_7d_gaps": 10.866705013442377,
+    "n": 108981,
+    "theil_sen_gaps": 8.053971142032507
+   },
+   "first_answer_median_days": {
+    "baseline_delta_7d": 8.0,
+    "baseline_delta_7d_gaps": 8.0,
+    "baseline_linear_7d": 8.0,
+    "baseline_linear_7d_gaps": 8.0,
+    "theil_sen_14d": 15.0,
+    "theil_sen_gaps": 8.0
+   },
+   "gate": [
+    {
+     "against": [
+      "baseline_linear_7d",
+      "baseline_delta_7d"
+     ],
+     "baselines_mae_median_common": {
+      "baseline_delta_7d": [
+       13.398459319432446,
+       7.842310748563875
+      ],
+      "baseline_linear_7d": [
+       10.867221592648912,
+       6.100583516433357
+      ]
+     },
+     "candidate_mae_common": 8.054381718929893,
+     "coverage_by_scenario": {
+      "flat_noise": 0.0,
+      "growth_weekly_cleanup": 0.9210646387832699,
+      "level_shift": 0.5993083220242525,
+      "noisy_high_variance": 0.7168714414144441,
+      "steady_growth": 0.9641105662059741,
+      "steady_with_bursts": 0.6878714401179099
+     },
+     "failed": [
+      "false-crossing rate 0.405 (95% CI 0.200-0.583) > 0.1 on scenario level_shift (17 of 42 no-crossing origins)"
+     ],
+     "inconclusive": [
+      "inconclusive, point over cap: false-crossing rate 0.115 (95% CI 0.000-0.279) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds"
+     ],
+     "status": "fail",
+     "winkler_candidate": 42.392868046098,
+     "winkler_reference": 58.09133044068587
+    },
+    {
+     "against": [
+      "baseline_linear_7d_gaps",
+      "baseline_delta_7d_gaps"
+     ],
+     "baselines_mae_median_common": {
+      "baseline_delta_7d_gaps": [
+       13.397523406822266,
+       7.8416687940664005
+      ],
+      "baseline_linear_7d_gaps": [
+       10.866705013442377,
+       6.100885792777493
+      ]
+     },
+     "candidate_mae_common": 8.053971142032507,
+     "coverage_by_scenario": {
+      "flat_noise": 0.0,
+      "growth_weekly_cleanup": 0.9210646387832699,
+      "level_shift": 0.5993083220242525,
+      "noisy_high_variance": 0.7168714414144441,
+      "steady_growth": 0.9641105662059741,
+      "steady_with_bursts": 0.6878714401179099
+     },
+     "failed": [
+      "false-crossing rate 0.405 (95% CI 0.200-0.583) > 0.1 on scenario level_shift (17 of 42 no-crossing origins)"
+     ],
+     "inconclusive": [
+      "inconclusive, point over cap: false-crossing rate 0.115 (95% CI 0.000-0.279) straddles the 0.1 cap on scenario steady_with_bursts: run more seeds"
+     ],
+     "status": "fail",
+     "winkler_candidate": 42.39113206873257,
+     "winkler_reference": 58.08667110721498
+    }
+   ],
+   "table": {
+    "baseline_delta_7d": {
+     "abstention_near_crossing": 0.06392128645772327,
+     "alerts": 24258,
+     "answered": 129751,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 9311,
+     "false_crossing_rate": 0.06096534842805783,
+     "mae_days": 13.354506733897953,
+     "median_ae_days": 7.823757797588755,
+     "median_lead_days": 8.99252018838017,
+     "median_width_days": null,
+     "missed": 783,
+     "origins": 156934,
+     "scored": 110369
+    },
+    "baseline_delta_7d_gaps": {
+     "abstention_near_crossing": 0.06368701996285203,
+     "alerts": 24266,
+     "answered": 129767,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 9309,
+     "false_crossing_rate": 0.06096534842805783,
+     "mae_days": 13.353589096077584,
+     "median_ae_days": 7.822712208716322,
+     "median_lead_days": 8.99377498017141,
+     "median_width_days": null,
+     "missed": 783,
+     "origins": 156934,
+     "scored": 110385
+    },
+    "baseline_linear_7d": {
+     "abstention_near_crossing": 0.012416124228175566,
+     "alerts": 22816,
+     "answered": 133038,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 5343,
+     "false_crossing_rate": 0.003391213442464112,
+     "mae_days": 11.122695154442889,
+     "median_ae_days": 6.215056354331216,
+     "median_lead_days": 9.677831434050091,
+     "median_width_days": null,
+     "missed": 657,
+     "origins": 156934,
+     "scored": 113506
+    },
+    "baseline_linear_7d_gaps": {
+     "abstention_near_crossing": 0.01218185773330433,
+     "alerts": 22826,
+     "answered": 133054,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 5341,
+     "false_crossing_rate": 0.003391213442464112,
+     "mae_days": 11.122163232035813,
+     "median_ae_days": 6.215275624619409,
+     "median_lead_days": 9.678390912788885,
+     "median_width_days": null,
+     "missed": 657,
+     "origins": 156934,
+     "scored": 113522
+    },
+    "theil_sen_14d": {
+     "abstention_near_crossing": 0.024648181924666588,
+     "alerts": 22657,
+     "answered": 117989,
+     "coverage": 0.7771900480869747,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 2033,
+     "false_crossing_rate": 0.0,
+     "mae_days": 7.703014656829219,
+     "median_ae_days": 3.84967660625873,
+     "median_lead_days": 11.172186511462485,
+     "median_width_days": 19.82686424841324,
+     "missed": 429,
+     "origins": 156934,
+     "scored": 99943
+    },
+    "theil_sen_gaps": {
+     "abstention_near_crossing": 0.011043991901072607,
+     "alerts": 26406,
+     "answered": 132385,
+     "coverage": 0.7779822230010611,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 2438,
+     "false_crossing_rate": 0.0007139396720977077,
+     "mae_days": 8.248493341653967,
+     "median_ae_days": 4.3273204716435,
+     "median_lead_days": 12.830380876355425,
+     "median_width_days": 26.411077035026338,
+     "missed": 316,
+     "origins": 156934,
+     "scored": 112991
+    }
+   }
+  },
+  "five_day_hole": {
+   "alert_curve": {
+    "point": {
+     "alerts": 20680,
+     "crossings": 2000,
+     "false_alerts": 2073,
+     "median_lead_days": 10.328352376647569,
+     "missed": 591,
+     "ratio": 1.0,
+     "worst_false_alert_rate": 0.15664780763790664,
+     "worst_scenario": "level_shift"
+    },
+    "q0.05": {
+     "alerts": 62086,
+     "crossings": 2000,
+     "false_alerts": 24322,
+     "median_lead_days": 27.16232427339725,
+     "missed": 16,
+     "ratio": 0.40127554127506215,
+     "worst_false_alert_rate": 0.5128578360019408,
+     "worst_scenario": "level_shift"
+    },
+    "q0.10": {
+     "alerts": 43665,
+     "crossings": 2000,
+     "false_alerts": 9997,
+     "median_lead_days": 20.162057540731297,
+     "missed": 62,
+     "ratio": 0.5448263944597432,
+     "worst_false_alert_rate": 0.34739093242087254,
+     "worst_scenario": "level_shift"
+    },
+    "q0.15": {
+     "alerts": 36747,
+     "crossings": 2000,
+     "false_alerts": 6066,
+     "median_lead_days": 17.16809822252917,
+     "missed": 114,
+     "ratio": 0.6294919369276561,
+     "worst_false_alert_rate": 0.2585089141004862,
+     "worst_scenario": "level_shift"
+    },
+    "q0.20": {
+     "alerts": 33100,
+     "crossings": 2000,
+     "false_alerts": 4675,
+     "median_lead_days": 15.328201309900592,
+     "missed": 173,
+     "ratio": 0.6870473353641657,
+     "worst_false_alert_rate": 0.22473045822102425,
+     "worst_scenario": "level_shift"
+    },
+    "q0.25": {
+     "alerts": 30182,
+     "crossings": 2000,
+     "false_alerts": 3767,
+     "median_lead_days": 14.327538829247157,
+     "missed": 233,
+     "ratio": 0.7387736418263654,
+     "worst_false_alert_rate": 0.20356923076923078,
+     "worst_scenario": "level_shift"
+    },
+    "q0.30": {
+     "alerts": 28118,
+     "crossings": 2000,
+     "false_alerts": 3183,
+     "median_lead_days": 13.662937936953924,
+     "missed": 299,
+     "ratio": 0.7829354475523692,
+     "worst_false_alert_rate": 0.18976854287217254,
+     "worst_scenario": "level_shift"
+    },
+    "q0.35": {
+     "alerts": 26524,
+     "crossings": 2000,
+     "false_alerts": 2868,
+     "median_lead_days": 13.003778395434772,
+     "missed": 344,
+     "ratio": 0.8210866539205315,
+     "worst_false_alert_rate": 0.18294725090706113,
+     "worst_scenario": "level_shift"
+    },
+    "q0.40": {
+     "alerts": 25244,
+     "crossings": 2000,
+     "false_alerts": 2654,
+     "median_lead_days": 12.659724640626875,
+     "missed": 397,
+     "ratio": 0.854419573208738,
+     "worst_false_alert_rate": 0.17503292843553345,
+     "worst_scenario": "level_shift"
+    },
+    "q0.45": {
+     "alerts": 24167,
+     "crossings": 2000,
+     "false_alerts": 2474,
+     "median_lead_days": 12.171573529204837,
+     "missed": 432,
+     "ratio": 0.8853526317869631,
+     "worst_false_alert_rate": 0.16952264381884946,
+     "worst_scenario": "level_shift"
+    },
+    "q0.50": {
+     "alerts": 23305,
+     "crossings": 2000,
+     "false_alerts": 2395,
+     "median_lead_days": 11.672869291070986,
+     "missed": 482,
+     "ratio": 0.912322725169334,
+     "worst_false_alert_rate": 0.16669307558231658,
+     "worst_scenario": "level_shift"
+    }
+   },
+   "common": {
+    "baseline_delta_7d_gaps": 15.272831803324554,
+    "baseline_linear_7d_gaps": 11.852101442225344,
+    "n": 109026,
+    "theil_sen_gaps": 10.077992114797755
+   },
+   "first_answer_median_days": {
+    "baseline_delta_7d": 7.158852367817804,
+    "baseline_delta_7d_gaps": 7.158852367817804,
+    "baseline_linear_7d": 7.158276615004849,
+    "baseline_linear_7d_gaps": 7.158276615004849,
+    "theil_sen_14d": 14.16591348508028,
+    "theil_sen_gaps": 7.158276615004849
+   },
+   "gate": [
+    {
+     "against": [
+      "baseline_linear_7d_gaps",
+      "baseline_delta_7d_gaps"
+     ],
+     "baselines_mae_median_common": {
+      "baseline_delta_7d_gaps": [
+       15.272831803324554,
+       9.406496381678195
+      ],
+      "baseline_linear_7d_gaps": [
+       11.852101442225344,
+       6.6408248646644665
+      ]
+     },
+     "candidate_mae_common": 10.077992114797755,
+     "coverage_by_scenario": {
+      "flat_noise+five_day_hole": null,
+      "growth_weekly_cleanup+five_day_hole": 0.8335130693781133,
+      "level_shift+five_day_hole": 0.5794384411751942,
+      "noisy_high_variance+five_day_hole": 0.6941810855652998,
+      "steady_growth+five_day_hole": 0.9289962485131302,
+      "steady_with_bursts+five_day_hole": 0.631785086618127
+     },
+     "failed": [
+      "false-crossing rate 0.703 (95% CI 0.597-0.801) > 0.1 on scenario level_shift+five_day_hole (137 of 195 no-crossing origins)"
+     ],
+     "inconclusive": [
+      "inconclusive, point over cap: false-crossing rate 0.183 (95% CI 0.084-0.307) straddles the 0.1 cap on scenario steady_with_bursts+five_day_hole: run more seeds",
+      "inconclusive, point over cap: missed-alert rate 0.216 (95% CI 0.198-0.234) straddles the 20% ceiling: run more seeds"
+     ],
+     "status": "fail",
+     "winkler_candidate": 50.12237327393838,
+     "winkler_reference": 65.50333935079996
+    }
+   ],
+   "table": {
+    "baseline_delta_7d": {
+     "abstention_near_crossing": 0.1741676336695528,
+     "alerts": 22117,
+     "answered": 117936,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 8998,
+     "false_crossing_rate": 0.06378956896781236,
+     "mae_days": 13.712049423247793,
+     "median_ae_days": 8.52511005538351,
+     "median_lead_days": 8.339239243257929,
+     "median_width_days": null,
+     "missed": 959,
+     "origins": 155363,
+     "scored": 100393
+    },
+    "baseline_delta_7d_gaps": {
+     "abstention_near_crossing": 0.08817281085423548,
+     "alerts": 22915,
+     "answered": 130141,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 9205,
+     "false_crossing_rate": 0.06772982614946355,
+     "mae_days": 15.403767411485811,
+     "median_ae_days": 9.459978433313893,
+     "median_lead_days": 8.33601372891554,
+     "median_width_days": null,
+     "missed": 900,
+     "origins": 155363,
+     "scored": 111135
+    },
+    "baseline_linear_7d": {
+     "abstention_near_crossing": 0.13285727037400696,
+     "alerts": 21027,
+     "answered": 120680,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 5565,
+     "false_crossing_rate": 0.008439604909347462,
+     "mae_days": 11.248830225177489,
+     "median_ae_days": 6.424619207866073,
+     "median_lead_days": 9.168265068666251,
+     "median_width_days": null,
+     "missed": 834,
+     "origins": 155363,
+     "scored": 103155
+    },
+    "baseline_linear_7d_gaps": {
+     "abstention_near_crossing": 0.03527626528608409,
+     "alerts": 22818,
+     "answered": 133386,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 6260,
+     "false_crossing_rate": 0.01317856287106307,
+     "mae_days": 12.244040768392567,
+     "median_ae_days": 6.812471719057289,
+     "median_lead_days": 9.504526976691903,
+     "median_width_days": null,
+     "missed": 720,
+     "origins": 155363,
+     "scored": 114397
+    },
+    "theil_sen_14d": {
+     "abstention_near_crossing": 0.2715344104257788,
+     "alerts": 18432,
+     "answered": 93414,
+     "coverage": 0.7517629527129513,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 2584,
+     "false_crossing_rate": 0.0007720774207289476,
+     "mae_days": 7.926942273560687,
+     "median_ae_days": 4.122215069388242,
+     "median_lead_days": 10.162663129340444,
+     "median_width_days": 20.39429835560385,
+     "missed": 798,
+     "origins": 155363,
+     "scored": 78998
+    },
+    "theil_sen_gaps": {
+     "abstention_near_crossing": 0.013889136838346871,
+     "alerts": 24167,
+     "answered": 133968,
+     "coverage": 0.733316858597341,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 2474,
+     "false_crossing_rate": 0.005005191555070418,
+     "mae_days": 10.297074498922461,
+     "median_ae_days": 5.835117183594058,
+     "median_lead_days": 12.171573529204837,
+     "median_width_days": 28.936231874292645,
+     "missed": 432,
+     "origins": 155363,
+     "scored": 114905
+    }
+   }
+  },
+  "laptop": {
+   "alert_curve": {
+    "point": {
+     "alerts": 15624,
+     "crossings": 1999,
+     "false_alerts": 1128,
+     "median_lead_days": 10.291761545061513,
+     "missed": 483,
+     "ratio": 1.0,
+     "worst_false_alert_rate": 0.17347185310461463,
+     "worst_scenario": "level_shift"
+    },
+    "q0.05": {
+     "alerts": 44740,
+     "crossings": 1999,
+     "false_alerts": 17328,
+     "median_lead_days": 28.953905941002347,
+     "missed": 1,
+     "ratio": 0.40127554127506215,
+     "worst_false_alert_rate": 0.4995500359971202,
+     "worst_scenario": "level_shift"
+    },
+    "q0.10": {
+     "alerts": 32039,
+     "crossings": 1999,
+     "false_alerts": 7134,
+     "median_lead_days": 20.9746539681598,
+     "missed": 38,
+     "ratio": 0.5448263944597432,
+     "worst_false_alert_rate": 0.3521006350757206,
+     "worst_scenario": "level_shift"
+    },
+    "q0.15": {
+     "alerts": 27080,
+     "crossings": 1999,
+     "false_alerts": 4236,
+     "median_lead_days": 17.89301473790435,
+     "missed": 78,
+     "ratio": 0.6294919369276561,
+     "worst_false_alert_rate": 0.2774674115456238,
+     "worst_scenario": "level_shift"
+    },
+    "q0.20": {
+     "alerts": 24474,
+     "crossings": 1999,
+     "false_alerts": 3096,
+     "median_lead_days": 15.99739501234006,
+     "missed": 116,
+     "ratio": 0.6870473353641657,
+     "worst_false_alert_rate": 0.2483030781373323,
+     "worst_scenario": "level_shift"
+    },
+    "q0.25": {
+     "alerts": 22480,
+     "crossings": 1999,
+     "false_alerts": 2426,
+     "median_lead_days": 14.485273351619641,
+     "missed": 144,
+     "ratio": 0.7387736418263654,
+     "worst_false_alert_rate": 0.22585080783774492,
+     "worst_scenario": "level_shift"
+    },
+    "q0.30": {
+     "alerts": 20979,
+     "crossings": 1999,
+     "false_alerts": 2050,
+     "median_lead_days": 14.004370322423402,
+     "missed": 181,
+     "ratio": 0.7829354475523692,
+     "worst_false_alert_rate": 0.21522693997071743,
+     "worst_scenario": "level_shift"
+    },
+    "q0.35": {
+     "alerts": 19833,
+     "crossings": 1999,
+     "false_alerts": 1768,
+     "median_lead_days": 13.304728872351072,
+     "missed": 228,
+     "ratio": 0.8210866539205315,
+     "worst_false_alert_rate": 0.20463320463320464,
+     "worst_scenario": "level_shift"
+    },
+    "q0.40": {
+     "alerts": 18890,
+     "crossings": 1999,
+     "false_alerts": 1609,
+     "median_lead_days": 12.459722326913917,
+     "missed": 281,
+     "ratio": 0.854419573208738,
+     "worst_false_alert_rate": 0.19622181596587446,
+     "worst_scenario": "level_shift"
+    },
+    "q0.45": {
+     "alerts": 18146,
+     "crossings": 1999,
+     "false_alerts": 1510,
+     "median_lead_days": 11.943634623244957,
+     "missed": 325,
+     "ratio": 0.8853526317869631,
+     "worst_false_alert_rate": 0.19209751996637242,
+     "worst_scenario": "level_shift"
+    },
+    "q0.50": {
+     "alerts": 17504,
+     "crossings": 1999,
+     "false_alerts": 1397,
+     "median_lead_days": 11.407998442503589,
+     "missed": 366,
+     "ratio": 0.912322725169334,
+     "worst_false_alert_rate": 0.18680841831199826,
+     "worst_scenario": "level_shift"
+    }
+   },
+   "common": {
+    "baseline_delta_7d_gaps": 15.263970347014306,
+    "baseline_linear_7d_gaps": 13.60800404013036,
+    "n": 71899,
+    "theil_sen_gaps": 9.2662637551128
+   },
+   "first_answer_median_days": {
+    "baseline_delta_7d": null,
+    "baseline_delta_7d_gaps": 11.252460026934191,
+    "baseline_linear_7d": null,
+    "baseline_linear_7d_gaps": 11.161937126611118,
+    "theil_sen_14d": null,
+    "theil_sen_gaps": 10.461065448895097
+   },
+   "gate": [
+    {
+     "against": [
+      "baseline_linear_7d_gaps",
+      "baseline_delta_7d_gaps"
+     ],
+     "baselines_mae_median_common": {
+      "baseline_delta_7d_gaps": [
+       15.263970347014306,
+       9.393900393430089
+      ],
+      "baseline_linear_7d_gaps": [
+       13.60800404013036,
+       8.300594228083153
+      ]
+     },
+     "candidate_mae_common": 9.2662637551128,
+     "coverage_by_scenario": {
+      "flat_noise+laptop": null,
+      "growth_weekly_cleanup+laptop": 0.8803687714933782,
+      "level_shift+laptop": 0.5520038495909809,
+      "noisy_high_variance+laptop": 0.7274131274131274,
+      "steady_growth+laptop": 0.9319869706840391,
+      "steady_with_bursts+laptop": 0.66834691340975
+     },
+     "failed": [
+      "false-crossing rate 0.284 (95% CI 0.216-0.346) > 0.1 on scenario level_shift+laptop (58 of 204 no-crossing origins)"
+     ],
+     "inconclusive": [
+      "inconclusive: false-crossing rate 0.100 (95% CI 0.000-0.208) straddles the 0.1 cap on scenario steady_with_bursts+laptop: run more seeds"
+     ],
+     "status": "fail",
+     "winkler_candidate": 45.892663226704606,
+     "winkler_reference": 67.02342342166533
+    }
+   ],
+   "table": {
+    "baseline_delta_7d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 1999,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 1999,
+     "origins": 113597,
+     "scored": 0
+    },
+    "baseline_delta_7d_gaps": {
+     "abstention_near_crossing": 0.09461805555555555,
+     "alerts": 16594,
+     "answered": 88278,
+     "coverage": null,
+     "crossings": 1999,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 5939,
+     "false_crossing_rate": 0.05140031733146378,
+     "mae_days": 15.581489341847055,
+     "median_ae_days": 9.541720222128411,
+     "median_lead_days": 8.4586564156827,
+     "median_width_days": null,
+     "missed": 802,
+     "origins": 113597,
+     "scored": 75473
+    },
+    "baseline_linear_7d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 1999,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 1999,
+     "origins": 113597,
+     "scored": 0
+    },
+    "baseline_linear_7d_gaps": {
+     "abstention_near_crossing": 0.06118551587301587,
+     "alerts": 16803,
+     "answered": 89670,
+     "coverage": null,
+     "crossings": 1999,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 5335,
+     "false_crossing_rate": 0.022803586583520902,
+     "mae_days": 13.945264649402123,
+     "median_ae_days": 8.45576057781291,
+     "median_lead_days": 9.169040389408668,
+     "median_width_days": null,
+     "missed": 753,
+     "origins": 113597,
+     "scored": 76815
+    },
+    "theil_sen_14d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 1999,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 1999,
+     "origins": 113597,
+     "scored": 0
+    },
+    "theil_sen_gaps": {
+     "abstention_near_crossing": 0.027529761904761904,
+     "alerts": 18146,
+     "answered": 90009,
+     "coverage": 0.7535759888667307,
+     "crossings": 1999,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 1510,
+     "false_crossing_rate": 0.0033947086823364453,
+     "mae_days": 9.463801681839795,
+     "median_ae_days": 5.551433173043315,
+     "median_lead_days": 11.943634623244957,
+     "median_width_days": 26.9247697124498,
+     "missed": 325,
+     "origins": 113597,
+     "scored": 77096
+    }
+   }
+  },
+  "nights_off": {
+   "alert_curve": {
+    "point": {
+     "alerts": 23367,
+     "crossings": 2000,
+     "false_alerts": 2217,
+     "median_lead_days": 11.682409672839222,
+     "missed": 374,
+     "ratio": 1.0,
+     "worst_false_alert_rate": 0.15851875913594282,
+     "worst_scenario": "level_shift"
+    },
+    "q0.05": {
+     "alerts": 67457,
+     "crossings": 2000,
+     "false_alerts": 26815,
+     "median_lead_days": 29.478828549975596,
+     "missed": 1,
+     "ratio": 0.40127554127506215,
+     "worst_false_alert_rate": 0.5282921810699589,
+     "worst_scenario": "level_shift"
+    },
+    "q0.10": {
+     "alerts": 48679,
+     "crossings": 2000,
+     "false_alerts": 10787,
+     "median_lead_days": 21.99979598701276,
+     "missed": 19,
+     "ratio": 0.5448263944597432,
+     "worst_false_alert_rate": 0.35578502698896974,
+     "worst_scenario": "level_shift"
+    },
+    "q0.15": {
+     "alerts": 41167,
+     "crossings": 2000,
+     "false_alerts": 6222,
+     "median_lead_days": 19.16593542461042,
+     "missed": 58,
+     "ratio": 0.6294919369276561,
+     "worst_false_alert_rate": 0.2552894025538261,
+     "worst_scenario": "level_shift"
+    },
+    "q0.20": {
+     "alerts": 37044,
+     "crossings": 2000,
+     "false_alerts": 4717,
+     "median_lead_days": 17.33058582888433,
+     "missed": 96,
+     "ratio": 0.6870473353641657,
+     "worst_false_alert_rate": 0.21825150196809612,
+     "worst_scenario": "level_shift"
+    },
+    "q0.25": {
+     "alerts": 33936,
+     "crossings": 2000,
+     "false_alerts": 3904,
+     "median_lead_days": 15.832084197653112,
+     "missed": 129,
+     "ratio": 0.7387736418263654,
+     "worst_false_alert_rate": 0.19970697621999323,
+     "worst_scenario": "level_shift"
+    },
+    "q0.30": {
+     "alerts": 31633,
+     "crossings": 2000,
+     "false_alerts": 3412,
+     "median_lead_days": 14.841653300526517,
+     "missed": 160,
+     "ratio": 0.7829354475523692,
+     "worst_false_alert_rate": 0.18747724790680742,
+     "worst_scenario": "level_shift"
+    },
+    "q0.35": {
+     "alerts": 29795,
+     "crossings": 2000,
+     "false_alerts": 3133,
+     "median_lead_days": 14.00787401928118,
+     "missed": 191,
+     "ratio": 0.8210866539205315,
+     "worst_false_alert_rate": 0.1805627258647393,
+     "worst_scenario": "level_shift"
+    },
+    "q0.40": {
+     "alerts": 28384,
+     "crossings": 2000,
+     "false_alerts": 2936,
+     "median_lead_days": 13.684791568307965,
+     "missed": 227,
+     "ratio": 0.854419573208738,
+     "worst_false_alert_rate": 0.17676426932937525,
+     "worst_scenario": "level_shift"
+    },
+    "q0.45": {
+     "alerts": 27168,
+     "crossings": 2000,
+     "false_alerts": 2782,
+     "median_lead_days": 13.009587222899276,
+     "missed": 258,
+     "ratio": 0.8853526317869631,
+     "worst_false_alert_rate": 0.17147278098185398,
+     "worst_scenario": "level_shift"
+    },
+    "q0.50": {
+     "alerts": 26209,
+     "crossings": 2000,
+     "false_alerts": 2626,
+     "median_lead_days": 12.828727567760204,
+     "missed": 282,
+     "ratio": 0.912322725169334,
+     "worst_false_alert_rate": 0.16698319941563186,
+     "worst_scenario": "level_shift"
+    }
+   },
+   "common": {
+    "baseline_delta_7d_gaps": 13.375899854273776,
+    "baseline_linear_7d_gaps": 11.62379890363252,
+    "n": 111291,
+    "theil_sen_gaps": 8.154019848441227
+   },
+   "first_answer_median_days": {
+    "baseline_delta_7d": 40.0001634521534,
+    "baseline_delta_7d_gaps": 7.129736352240046,
+    "baseline_linear_7d": 38.25670434035085,
+    "baseline_linear_7d_gaps": 7.123195373298669,
+    "theil_sen_14d": null,
+    "theil_sen_gaps": 7.122917079998663
+   },
+   "gate": [
+    {
+     "against": [
+      "baseline_linear_7d_gaps",
+      "baseline_delta_7d_gaps"
+     ],
+     "baselines_mae_median_common": {
+      "baseline_delta_7d_gaps": [
+       13.375899854273776,
+       7.934832577518147
+      ],
+      "baseline_linear_7d_gaps": [
+       11.62379890363252,
+       6.592562431590279
+      ]
+     },
+     "candidate_mae_common": 8.154019848441227,
+     "coverage_by_scenario": {
+      "flat_noise+nights_off": 0.0,
+      "growth_weekly_cleanup+nights_off": 0.9207915831663327,
+      "level_shift+nights_off": 0.6058813443072703,
+      "noisy_high_variance+nights_off": 0.7538937175523537,
+      "steady_growth+nights_off": 0.9720543806646526,
+      "steady_with_bursts+nights_off": 0.6868825336799811
+     },
+     "failed": [
+      "false-crossing rate 0.536 (95% CI 0.421-0.687) > 0.1 on scenario level_shift+nights_off (37 of 69 no-crossing origins)"
+     ],
+     "inconclusive": [
+      "inconclusive, point over cap: false-crossing rate 0.133 (95% CI 0.009-0.308) straddles the 0.1 cap on scenario steady_with_bursts+nights_off: run more seeds"
+     ],
+     "status": "fail",
+     "winkler_candidate": 43.46758361887033,
+     "winkler_reference": 60.99261837459848
+    }
+   ],
+   "table": {
+    "baseline_delta_7d": {
+     "abstention_near_crossing": 0.9976120312976323,
+     "alerts": 61,
+     "answered": 302,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 185,
+     "false_alerts": 55,
+     "false_crossing_rate": 0.0001288161793121216,
+     "mae_days": 14.722789216848273,
+     "median_ae_days": 8.301431207469093,
+     "median_lead_days": 0.519552171793249,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 157339,
+     "scored": 269
+    },
+    "baseline_delta_7d_gaps": {
+     "abstention_near_crossing": 0.060461335230159535,
+     "alerts": 25334,
+     "answered": 132584,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 9756,
+     "false_crossing_rate": 0.06427927347674868,
+     "mae_days": 13.364099950014085,
+     "median_ae_days": 7.928310530618216,
+     "median_lead_days": 9.500088491205265,
+     "median_width_days": null,
+     "missed": 732,
+     "origins": 157339,
+     "scored": 112981
+    },
+    "baseline_linear_7d": {
+     "abstention_near_crossing": 0.9975104156081699,
+     "alerts": 53,
+     "answered": 319,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 193,
+     "false_alerts": 47,
+     "false_crossing_rate": 2.5763235862424322e-05,
+     "mae_days": 12.106434983139986,
+     "median_ae_days": 7.547937744409909,
+     "median_lead_days": 0.519552171793249,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 157339,
+     "scored": 278
+    },
+    "baseline_linear_7d_gaps": {
+     "abstention_near_crossing": 0.02101751177048403,
+     "alerts": 23581,
+     "answered": 135530,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 6290,
+     "false_crossing_rate": 0.009352054618060029,
+     "mae_days": 11.905822055877833,
+     "median_ae_days": 6.708948894498045,
+     "median_lead_days": 9.826406347679871,
+     "median_width_days": null,
+     "missed": 672,
+     "origins": 157339,
+     "scored": 115961
+    },
+    "theil_sen_14d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 157339,
+     "scored": 0
+    },
+    "theil_sen_gaps": {
+     "abstention_near_crossing": 0.009805914033126716,
+     "alerts": 27168,
+     "answered": 135184,
+     "coverage": 0.78625704871418,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 2782,
+     "false_crossing_rate": 0.0014169779724333377,
+     "mae_days": 8.381292463788345,
+     "median_ae_days": 4.240259041273475,
+     "median_lead_days": 13.009587222899276,
+     "median_width_days": 26.75281612974287,
+     "missed": 258,
+     "origins": 157339,
+     "scored": 115654
+    }
+   }
+  },
+  "one_a_day": {
+   "alert_curve": {
+    "point": {
+     "alerts": 25711,
+     "crossings": 2000,
+     "false_alerts": 2127,
+     "median_lead_days": 12.997562779450305,
+     "missed": 246,
+     "ratio": 1.0,
+     "worst_false_alert_rate": 0.17371903369749192,
+     "worst_scenario": "level_shift"
+    },
+    "q0.05": {
+     "alerts": 65260,
+     "crossings": 2000,
+     "false_alerts": 25691,
+     "median_lead_days": 30.004864488721445,
+     "missed": 8,
+     "ratio": 0.40127554127506215,
+     "worst_false_alert_rate": 0.49014377724285996,
+     "worst_scenario": "level_shift"
+    },
+    "q0.10": {
+     "alerts": 49548,
+     "crossings": 2000,
+     "false_alerts": 11948,
+     "median_lead_days": 23.00105945304726,
+     "missed": 28,
+     "ratio": 0.5448263944597432,
+     "worst_false_alert_rate": 0.35741350906095554,
+     "worst_scenario": "level_shift"
+    },
+    "q0.15": {
+     "alerts": 42715,
+     "crossings": 2000,
+     "false_alerts": 7035,
+     "median_lead_days": 20.003432985602153,
+     "missed": 54,
+     "ratio": 0.6294919369276561,
+     "worst_false_alert_rate": 0.2779977375565611,
+     "worst_scenario": "level_shift"
+    },
+    "q0.20": {
+     "alerts": 38878,
+     "crossings": 2000,
+     "false_alerts": 5065,
+     "median_lead_days": 18.99439858139803,
+     "missed": 71,
+     "ratio": 0.6870473353641657,
+     "worst_false_alert_rate": 0.24000412201154164,
+     "worst_scenario": "level_shift"
+    },
+    "q0.25": {
+     "alerts": 35990,
+     "crossings": 2000,
+     "false_alerts": 4099,
+     "median_lead_days": 17.002444955000172,
+     "missed": 84,
+     "ratio": 0.7387736418263654,
+     "worst_false_alert_rate": 0.22033337012915333,
+     "worst_scenario": "level_shift"
+    },
+    "q0.30": {
+     "alerts": 33848,
+     "crossings": 2000,
+     "false_alerts": 3571,
+     "median_lead_days": 16.002670854686034,
+     "missed": 102,
+     "ratio": 0.7829354475523692,
+     "worst_false_alert_rate": 0.20784866643167665,
+     "worst_scenario": "level_shift"
+    },
+    "q0.35": {
+     "alerts": 32104,
+     "crossings": 2000,
+     "false_alerts": 3175,
+     "median_lead_days": 15.007113573409065,
+     "missed": 128,
+     "ratio": 0.8210866539205315,
+     "worst_false_alert_rate": 0.20044515889699518,
+     "worst_scenario": "level_shift"
+    },
+    "q0.40": {
+     "alerts": 30706,
+     "crossings": 2000,
+     "false_alerts": 2897,
+     "median_lead_days": 14.998546466642507,
+     "missed": 148,
+     "ratio": 0.854419573208738,
+     "worst_false_alert_rate": 0.1940067166106949,
+     "worst_scenario": "level_shift"
+    },
+    "q0.45": {
+     "alerts": 29521,
+     "crossings": 2000,
+     "false_alerts": 2673,
+     "median_lead_days": 14.006723726601512,
+     "missed": 167,
+     "ratio": 0.8853526317869631,
+     "worst_false_alert_rate": 0.19067454985219026,
+     "worst_scenario": "level_shift"
+    },
+    "q0.50": {
+     "alerts": 28532,
+     "crossings": 2000,
+     "false_alerts": 2488,
+     "median_lead_days": 13.999576883325698,
+     "missed": 184,
+     "ratio": 0.912322725169334,
+     "worst_false_alert_rate": 0.18565869927737633,
+     "worst_scenario": "level_shift"
+    }
+   },
+   "common": {
+    "baseline_delta_7d_gaps": 12.019874333896345,
+    "baseline_linear_7d_gaps": 11.988905804667162,
+    "n": 88312,
+    "theil_sen_gaps": 6.672811432062349
+   },
+   "first_answer_median_days": {
+    "baseline_delta_7d": null,
+    "baseline_delta_7d_gaps": 19.000823817980233,
+    "baseline_linear_7d": null,
+    "baseline_linear_7d_gaps": 19.000782912147265,
+    "theil_sen_14d": null,
+    "theil_sen_gaps": 19.000645309450725
+   },
+   "gate": [
+    {
+     "against": [
+      "baseline_linear_7d_gaps",
+      "baseline_delta_7d_gaps"
+     ],
+     "baselines_mae_median_common": {
+      "baseline_delta_7d_gaps": [
+       12.019874333896345,
+       6.5591489901869835
+      ],
+      "baseline_linear_7d_gaps": [
+       11.988905804667162,
+       6.589329125195954
+      ]
+     },
+     "candidate_mae_common": 6.672811432062349,
+     "coverage_by_scenario": {
+      "flat_noise+one_a_day": null,
+      "growth_weekly_cleanup+one_a_day": 0.9285238354836756,
+      "level_shift+one_a_day": 0.6458961474036851,
+      "noisy_high_variance+one_a_day": 0.7558222095995456,
+      "steady_growth+one_a_day": 0.9530947282553278,
+      "steady_with_bursts+one_a_day": 0.7135886072797889
+     },
+     "failed": [],
+     "inconclusive": [],
+     "status": "ship",
+     "winkler_candidate": 38.01809629740902,
+     "winkler_reference": 61.906606668766564
+    }
+   ],
+   "table": {
+    "baseline_delta_7d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 157720,
+     "scored": 0
+    },
+    "baseline_delta_7d_gaps": {
+     "abstention_near_crossing": 0.07937215884724247,
+     "alerts": 26474,
+     "answered": 109026,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 10143,
+     "false_crossing_rate": 0.0387218143338646,
+     "mae_days": 12.171230240673838,
+     "median_ae_days": 6.645373646052034,
+     "median_lead_days": 10.000567545068485,
+     "median_width_days": null,
+     "missed": 657,
+     "origins": 157720,
+     "scored": 92208
+    },
+    "baseline_linear_7d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 157720,
+     "scored": 0
+    },
+    "baseline_linear_7d_gaps": {
+     "abstention_near_crossing": 0.07376275838408097,
+     "alerts": 26100,
+     "answered": 109623,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 9504,
+     "false_crossing_rate": 0.030674365740861704,
+     "mae_days": 12.170376247211998,
+     "median_ae_days": 6.659252094058488,
+     "median_lead_days": 9.999537088320487,
+     "median_width_days": null,
+     "missed": 688,
+     "origins": 157720,
+     "scored": 92851
+    },
+    "theil_sen_14d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 157720,
+     "scored": 0
+    },
+    "theil_sen_gaps": {
+     "abstention_near_crossing": 0.04128999056522858,
+     "alerts": 29521,
+     "answered": 110046,
+     "coverage": 0.8000793650793651,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 2673,
+     "false_crossing_rate": 0.0,
+     "mae_days": 6.99841872297107,
+     "median_ae_days": 3.1737639909291593,
+     "median_lead_days": 14.006723726601512,
+     "median_width_days": 21.505161645855726,
+     "missed": 167,
+     "origins": 157720,
+     "scored": 93300
+    }
+   }
+  },
+  "weekends_off": {
+   "alert_curve": {
+    "point": {
+     "alerts": 16476,
+     "crossings": 2000,
+     "false_alerts": 1095,
+     "median_lead_days": 10.67142126461698,
+     "missed": 401,
+     "ratio": 1.0,
+     "worst_false_alert_rate": 0.18349449066786597,
+     "worst_scenario": "level_shift"
+    },
+    "q0.05": {
+     "alerts": 47122,
+     "crossings": 2000,
+     "false_alerts": 17739,
+     "median_lead_days": 29.501821159855638,
+     "missed": 0,
+     "ratio": 0.40127554127506215,
+     "worst_false_alert_rate": 0.5123806304402941,
+     "worst_scenario": "level_shift"
+    },
+    "q0.10": {
+     "alerts": 34256,
+     "crossings": 2000,
+     "false_alerts": 6496,
+     "median_lead_days": 21.66422521043569,
+     "missed": 7,
+     "ratio": 0.5448263944597432,
+     "worst_false_alert_rate": 0.35658914728682173,
+     "worst_scenario": "level_shift"
+    },
+    "q0.15": {
+     "alerts": 29030,
+     "crossings": 2000,
+     "false_alerts": 3431,
+     "median_lead_days": 18.657133133759103,
+     "missed": 28,
+     "ratio": 0.6294919369276561,
+     "worst_false_alert_rate": 0.27141545323363503,
+     "worst_scenario": "level_shift"
+    },
+    "q0.20": {
+     "alerts": 26143,
+     "crossings": 2000,
+     "false_alerts": 2610,
+     "median_lead_days": 16.668058515373204,
+     "missed": 60,
+     "ratio": 0.6870473353641657,
+     "worst_false_alert_rate": 0.23904844792573252,
+     "worst_scenario": "level_shift"
+    },
+    "q0.25": {
+     "alerts": 23967,
+     "crossings": 2000,
+     "false_alerts": 2185,
+     "median_lead_days": 15.166439569302732,
+     "missed": 106,
+     "ratio": 0.7387736418263654,
+     "worst_false_alert_rate": 0.22709351837249644,
+     "worst_scenario": "level_shift"
+    },
+    "q0.30": {
+     "alerts": 22369,
+     "crossings": 2000,
+     "false_alerts": 1913,
+     "median_lead_days": 14.487648433819412,
+     "missed": 152,
+     "ratio": 0.7829354475523692,
+     "worst_false_alert_rate": 0.21660771433383863,
+     "worst_scenario": "level_shift"
+    },
+    "q0.35": {
+     "alerts": 21137,
+     "crossings": 2000,
+     "false_alerts": 1722,
+     "median_lead_days": 13.99658074249548,
+     "missed": 201,
+     "ratio": 0.8210866539205315,
+     "worst_false_alert_rate": 0.20798580301685893,
+     "worst_scenario": "level_shift"
+    },
+    "q0.40": {
+     "alerts": 20116,
+     "crossings": 2000,
+     "false_alerts": 1588,
+     "median_lead_days": 13.332541765922473,
+     "missed": 237,
+     "ratio": 0.854419573208738,
+     "worst_false_alert_rate": 0.20390334572490706,
+     "worst_scenario": "level_shift"
+    },
+    "q0.45": {
+     "alerts": 19233,
+     "crossings": 2000,
+     "false_alerts": 1437,
+     "median_lead_days": 12.829310142800765,
+     "missed": 268,
+     "ratio": 0.8853526317869631,
+     "worst_false_alert_rate": 0.19879518072289157,
+     "worst_scenario": "level_shift"
+    },
+    "q0.50": {
+     "alerts": 18481,
+     "crossings": 2000,
+     "false_alerts": 1362,
+     "median_lead_days": 12.173487885023157,
+     "missed": 304,
+     "ratio": 0.912322725169334,
+     "worst_false_alert_rate": 0.1941532258064516,
+     "worst_scenario": "level_shift"
+    }
+   },
+   "common": {
+    "baseline_delta_7d_gaps": 13.511655392479954,
+    "baseline_linear_7d_gaps": 12.246408470127658,
+    "n": 73171,
+    "theil_sen_gaps": 7.4449216325519965
+   },
+   "first_answer_median_days": {
+    "baseline_delta_7d": null,
+    "baseline_delta_7d_gaps": 10.169700426147493,
+    "baseline_linear_7d": null,
+    "baseline_linear_7d_gaps": 10.167914643727794,
+    "theil_sen_14d": null,
+    "theil_sen_gaps": 10.167798904401284
+   },
+   "gate": [
+    {
+     "against": [
+      "baseline_linear_7d_gaps",
+      "baseline_delta_7d_gaps"
+     ],
+     "baselines_mae_median_common": {
+      "baseline_delta_7d_gaps": [
+       13.511655392479954,
+       7.8671441139520795
+      ],
+      "baseline_linear_7d_gaps": [
+       12.246408470127658,
+       7.495985305905336
+      ]
+     },
+     "candidate_mae_common": 7.4449216325519965,
+     "coverage_by_scenario": {
+      "flat_noise+weekends_off": null,
+      "growth_weekly_cleanup+weekends_off": 0.9263212130133961,
+      "level_shift+weekends_off": 0.5658909484508186,
+      "noisy_high_variance+weekends_off": 0.7453695689804397,
+      "steady_growth+weekends_off": 0.9573104288186655,
+      "steady_with_bursts+weekends_off": 0.7220379461324135
+     },
+     "failed": [],
+     "inconclusive": [
+      "inconclusive, point over cap: false-crossing rate 0.130 (95% CI 0.030-0.232) straddles the 0.1 cap on scenario level_shift+weekends_off: run more seeds"
+     ],
+     "status": "inconclusive",
+     "winkler_candidate": 40.63540620093134,
+     "winkler_reference": 60.085652784876125
+    }
+   ],
+   "table": {
+    "baseline_delta_7d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 113104,
+     "scored": 0
+    },
+    "baseline_delta_7d_gaps": {
+     "abstention_near_crossing": 0.07074773274106978,
+     "alerts": 17334,
+     "answered": 88957,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 5885,
+     "false_crossing_rate": 0.0559243397573162,
+     "mae_days": 13.418106197925177,
+     "median_ae_days": 7.82056573615526,
+     "median_lead_days": 8.9987078009601,
+     "median_width_days": null,
+     "missed": 715,
+     "origins": 113104,
+     "scored": 75443
+    },
+    "baseline_linear_7d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 113104,
+     "scored": 0
+    },
+    "baseline_linear_7d_gaps": {
+     "abstention_near_crossing": 0.02505552470849528,
+     "alerts": 15958,
+     "answered": 90963,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 3896,
+     "false_crossing_rate": 0.004782298358315489,
+     "mae_days": 12.47670107055831,
+     "median_ae_days": 7.603460316477539,
+     "median_lead_days": 9.324158090768313,
+     "median_width_days": null,
+     "missed": 701,
+     "origins": 113104,
+     "scored": 77513
+    },
+    "theil_sen_14d": {
+     "abstention_near_crossing": 1.0,
+     "alerts": 0,
+     "answered": 0,
+     "coverage": null,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 0,
+     "false_alerts": 0,
+     "false_crossing_rate": 0.0,
+     "mae_days": null,
+     "median_ae_days": null,
+     "median_lead_days": null,
+     "median_width_days": null,
+     "missed": 2000,
+     "origins": 113104,
+     "scored": 0
+    },
+    "theil_sen_gaps": {
+     "abstention_near_crossing": 0.026836942439385527,
+     "alerts": 19233,
+     "answered": 89797,
+     "coverage": 0.7844667620437129,
+     "crossings": 2000,
+     "disks": 2400,
+     "disks_answered": 2400,
+     "false_alerts": 1437,
+     "false_crossing_rate": 0.00028551034975017847,
+     "mae_days": 7.69095204495929,
+     "median_ae_days": 3.839742460898119,
+     "median_lead_days": 12.829310142800765,
+     "median_width_days": 25.177835043965107,
+     "missed": 268,
+     "origins": 113104,
+     "scored": 76304
+    }
+   }
+  }
+ }
+}
