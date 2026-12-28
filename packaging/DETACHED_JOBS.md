@@ -235,7 +235,7 @@ an empty argument, non-ASCII).
 From the repo root, with the venv's Python (the runner itself uses only the standard library):
 
 ```powershell
-& .venv\Scripts\python.exe packaging\detached_job.py launch --name verify-bff0752 `
+& .venv\Scripts\python.exe packaging\detached_job.py launch --name verify-bff0752 --watch `
     --kind verify --cwd D:\reclaim-build\tmp\verifyexp_bff0752 --expect-line "OK: all checks passed" -- `
     C:\Users\gaura\ml-projects\reclaim\.venv\Scripts\python.exe scripts\verify.py
 & .venv\Scripts\python.exe packaging\detached_job.py status verify-bff0752
@@ -256,8 +256,16 @@ no heartbeat for 3 periods plus a minute, or no status at all that long after la
 | `output.log` | the command's stdout and stderr |
 | `cancel.request` | only while an operator cancel is pending or after one (see "Cancelling a job") |
 
-A session polls `status` or the log files; it never waits on the job from a background shell
-(the waiter could be reaped, though the job would not). A `--name` can be used once.
+**Being told when it ends.** Task Scheduler runs the job, so its end reaches nobody by itself:
+build 19 finished at 20:44 on 28 Dec 2026 and was noticed at 23:35. `launch` therefore refuses to
+start without `--watch` or `--no-watch`. With `--watch` it stays until the job ends, prints the
+result and exits like `status`. Run it as a background task of the session (Claude Code:
+`run_in_background`), and that task's completion is the notice. The watcher does no work, so if it is
+reaped only the notice is lost, and its own end is reported too: start `wait NAME` again. A job
+that is proved dead ends the watch with exit 4 at the stale limit; one that only stops reporting
+ends it with exit 3 five minutes later.
+
+A `--name` can be used once.
 
 ## Orphaned jobs (runner died, status.json still says running)
 
@@ -299,10 +307,10 @@ orphaned. That is deliberate (the check never compares process identity), so suc
   appends `END state=orphaned` to `runner.log`, keeps the logs and toasts (unless `status` or
   `launch` already did), and only then deletes the task. If the status write fails the task is
   not deleted. A non-orphaned non-terminal job is still refused, with the reason.
-- Nothing notices a dead job on its own: **no scheduled task or watcher is added for that.** The
-  failure is recorded and toasted when someone next runs `status`, `forget` or `launch`. A job
-  whose runner died with no END line (reboot, the time limit, logoff) therefore stays unrecorded
-  until then; poll `status`.
+- A job started with `--watch`, or followed with `wait`, has its dead runner noticed, recorded and
+  toasted by that watcher. With `--no-watch`, or once the watcher itself has ended (reboot,
+  logoff), nothing notices on its own: the failure is recorded when someone next runs `status`,
+  `wait`, `forget` or `launch`.
 - Nothing is killed and no job file is deleted; the child of a dead runner is not looked for.
 
 ## Proof (2026-10-30, on GG's machine)
