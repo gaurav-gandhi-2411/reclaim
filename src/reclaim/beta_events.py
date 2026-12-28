@@ -58,6 +58,7 @@ EVENTS: frozenset[str] = frozenset(
         "index_location.configured_dir_has_no_index",
         "mcp.approval_decision_refused_non_browser",
         "mode.log_newer_schema_version_detected",
+        "notifications.task_not_removed",
         "purge.item_failed",
         "purge.item_not_checked",
         "purge.vault_entry_missing_retention_until",
