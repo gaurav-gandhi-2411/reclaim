@@ -13,7 +13,7 @@ from reclaim import task_health
 from reclaim.api import security, task_health_api
 from reclaim.api.app import create_app
 from reclaim.autoclean_schedule import SchtasksOutcome
-from reclaim.config import Config, NotificationsConfig
+from reclaim.config import Config, GrowthConfig, NotificationsConfig
 
 _HOST = "127.0.0.1"
 _PORT = 8766
@@ -138,9 +138,15 @@ def test_unregistered_task_warns(
     assert body["growth_snapshot"]["stale"] is True
 
     task_health_api.reset_cache()
-    body = _client(tmp_path, alerts=False).get("/api/health/scheduled-tasks").json()
+    client = _client(tmp_path, alerts=False)
+    body = client.get("/api/health/scheduled-tasks").json()
     assert body["disk_check"]["stale"] is False
     assert body["growth_snapshot"]["stale"] is True
+
+    state = client.app.state.reclaim  # type: ignore[attr-defined]
+    state.config = state.config.model_copy(update={"growth": GrowthConfig(enabled=False)})
+    task_health_api.reset_cache()
+    assert client.get("/api/health/scheduled-tasks").json()["any_stale"] is False
 
 
 def test_query_failure_degrades_to_unknown_not_an_error(
@@ -230,3 +236,14 @@ def test_a_task_whose_feature_is_off_in_the_app_is_not_reported_as_a_fault(
     assert "Off in Reclaim's settings" in (body.disk_check.note or "")
     assert body.growth_snapshot.stale is True  # on in the app, so a missing task is a fault
     assert body.any_stale is True
+
+
+def test_a_failing_task_is_still_a_fault_when_its_feature_is_off(
+    tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failing = SchtasksOutcome(0, _query_json(last_result=1))
+    _install(monkeypatch, FakePowerShell({"Disk (t)": failing, "Growth (t)": failing}))
+
+    body = task_health_api.build_health(off={"disk_check", "growth_snapshot"})
+
+    assert body.disk_check.stale_reason == body.growth_snapshot.stale_reason == "windows_result"

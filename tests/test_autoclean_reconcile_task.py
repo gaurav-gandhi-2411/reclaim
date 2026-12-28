@@ -4,10 +4,11 @@ import argparse
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from reclaim import autoclean_schedule as sched
 from reclaim import cli
@@ -279,6 +280,14 @@ def test_uninstaller_removes_weekly_task_with_matching_name_and_ownership_guard(
 
 
 # --- `--json`: stdout is exactly one document on every path (#137's contract/vocabulary) ----------
+
+
+@pytest.fixture(autouse=True)
+def _logs_off_stdout() -> Iterator[None]:
+    """`main()` sends log lines to a file; these tests call the functions under it, where a line
+    would land in the JSON on stdout unless some earlier test had set logging up."""
+    with capture_logs():
+        yield
 
 
 def _one_doc(capsys: pytest.CaptureFixture[str]) -> tuple[dict[str, object], str]:

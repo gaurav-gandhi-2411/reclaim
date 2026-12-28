@@ -264,7 +264,8 @@ begin
   TaskName := GetDiskSpaceTaskName();
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
-  if (CurrentOwnerPath = '') or (CurrentOwnerPath = ThisExePath) then
+  // CompareText, not `=`: the app registers its resolved path, whose case may differ from {app}.
+  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then
     // Empty means the task doesn't exist at all -- this delete is then a harmless no-op, same
     // "don't fail the uninstall over a best-effort cleanup step" posture as before.
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',

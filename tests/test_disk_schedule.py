@@ -8,9 +8,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from reclaim import autoclean_schedule, cli, disk_schedule, growth_schedule
-from reclaim.api import service
+from reclaim import cli, disk_schedule, growth_schedule
+from reclaim.api import security, service
 from reclaim.api.app import create_app
 from reclaim.autoclean_schedule import SchtasksOutcome, TaskRegistrationError
 from reclaim.config import Config, NotificationsConfig, load_config
@@ -178,17 +179,40 @@ def test_the_api_setting_and_the_task_go_together(
     monkeypatch.setattr(disk_schedule, "default_diagnostic_log_path", lambda: tmp_path / "d.log")
     config_path = tmp_path / "config.toml"
     config_path.write_text("[notifications]\nenabled = false\n", encoding="utf-8")
-    state = create_app(
-        config=Config(), db_path=tmp_path / "i.db", config_path=config_path
-    ).state.reclaim
+    app = create_app(config=Config(), db_path=tmp_path / "i.db", config_path=config_path)
+    state = app.state.reclaim
 
     if create_rc:
-        with pytest.raises(autoclean_schedule.AutoCleanScheduleError):
-            service.update_notifications_setting(state, enabled=True)
+        client = TestClient(
+            app,
+            base_url="http://127.0.0.1:8420",
+            headers={security.CSRF_HEADER_NAME: state.csrf_token},
+        )
+        response = client.post("/api/settings/notifications", json={"enabled": True})
+        assert response.status_code == 409 and "Could not register" in response.text
         assert load_config(config_path).notifications.enabled is False
         assert service.notifications_settings(state).enabled is False
         return
     assert service.update_notifications_setting(state, enabled=True).enabled is True
     assert windows.enabled is True
     assert service.update_notifications_setting(state, enabled=False).enabled is False
+    assert windows.xml is None
+
+    # A task that cannot be removed is harmless (the check does nothing): off stays off.
+    service.update_notifications_setting(state, enabled=True)
+    monkeypatch.setattr(windows, "schtasks", lambda _argv: SchtasksOutcome(1, "denied"))
+    assert service.update_notifications_setting(state, enabled=False).enabled is False
+    assert load_config(config_path).notifications.enabled is False
+
+
+def test_a_definition_that_cannot_be_written_is_a_registration_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(**_k: object) -> tuple[int, str]:
+        raise OSError(28, "No space left on device")
+
+    windows = Windows()
+    monkeypatch.setattr(growth_schedule.tempfile, "mkstemp", full)
+    with pytest.raises(TaskRegistrationError, match="No space left"):
+        _switch(windows, tmp_path, on=True)
     assert windows.xml is None

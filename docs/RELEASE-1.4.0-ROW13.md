@@ -93,16 +93,17 @@ Keep the account itself. It is the only one on this PC with the 8.3 short-name T
   3. Open it through the junction.
   4. Roll it back.
 - [ ] Settings shows the assistant setup text, and it can be copied.
-- [ ] Right after the install, **three** tasks exist:
-  - `Reclaim Disk Space Check (ReclaimSmokeTest)`
+- [ ] Right after the install, these tasks exist:
   - `Reclaim Growth Snapshot (ReclaimSmokeTest)`
+  - only if low disk space alerts are on (off on a first install), `Reclaim Disk Space Check (ReclaimSmokeTest)`
   - and, only if the weekly clean is on, `Reclaim Weekly Auto-Clean (ReclaimSmokeTest)`
 
   List them with:
   ```powershell
   Get-ScheduledTask | Where-Object { $_.TaskName -like 'Reclaim*(ReclaimSmokeTest)' } | Select-Object TaskName, State
   ```
-- [ ] Settings → **Low disk space alert** off: the disk task stays registered, and `config.toml` shows `[notifications] enabled = false`. Turn it on again: `true`.
+- [ ] Settings → **Low disk space alert** on: a `Reclaim Disk Space Check (ReclaimSmokeTest)` task appears, and `config.toml` shows `[notifications] enabled = true`. Off: the task is removed, and it shows `false`. Turn it on again.
+- [ ] Disable the disk task in Task Scheduler and run the installer again: it is still disabled.
 - [ ] Settings → **Weekly cache clean** ("Clean my regenerable caches weekly") on: a `Reclaim Weekly Auto-Clean (ReclaimSmokeTest)` task appears. Off: it is removed.
 - [ ] Settings → **Disk growth alert** shows **Off** by default, with the limits text. Turn it on, then off: `config.toml` gains `[growth] alert_enabled = true`, then `false`.
 - [ ] Task Scheduler → right-click `Reclaim Disk Space Check (ReclaimSmokeTest)` → Run. After about 10 s, Last Run Result is `The operation completed successfully. (0x0)`. This is the #248 fix.

@@ -220,14 +220,20 @@ def register_task(
 def create_task(
     label: str, name: str, xml_bytes: bytes, *, runner: SchtasksRunner, diag: Path
 ) -> None:
-    """Creates or overwrites the task `name`; raises `TaskRegistrationError`."""
+    """Creates or overwrites the task `name`; raises `TaskRegistrationError`, also when the
+    definition cannot be written to the temp folder."""
     assert_not_real_profile_under_pytest(tempfile.gettempdir(), operation="write the task XML")
-    fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="reclaim_task_")
+    tmp = ""
     try:
+        fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="reclaim_task_")
         with os.fdopen(fd, "wb") as fh:
             fh.write(xml_bytes)
         argv = ["/create", "/tn", name, "/xml", tmp, "/f"]
         outcome = _run_logged(label, "create", argv, runner, diag)
+    except OSError as exc:
+        raise TaskRegistrationError(
+            f"Could not write the {label} task definition: {exc}", returncode=-1, output=str(exc)
+        ) from exc
     finally:
         with contextlib.suppress(OSError):
             Path(tmp).unlink()
@@ -396,7 +402,11 @@ def plan_reconcile(
         )
     if not _same_exe(owner.path, exe):
         other = Path(owner.path)
-        if other.is_file():
+        try:
+            present = other.is_file()
+        except OSError:  # e.g. a share that drops the connection: handled as unseen below
+            present = False
+        if present:
             return Plan(
                 "leave",
                 message=f"task '{name}' is owned by another install at {other}; not overwritten.",

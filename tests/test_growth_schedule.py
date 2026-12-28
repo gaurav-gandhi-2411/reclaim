@@ -380,6 +380,13 @@ def test_reconcile_fails_closed_when_the_owner_cannot_be_read(
     assert "could not tell" in (tmp_path / "diag.log").read_text(encoding="utf-8")
 
 
+def test_a_timed_out_schtasks_is_not_taken_for_no_such_task(tmp_path: Path) -> None:
+    fake = FakeSchtasks(SchtasksOutcome(-1, "TimeoutExpired"))
+    status = _reconcile(tmp_path, fake, query=FakeQuery(SchtasksOutcome(-1, "blocked")))
+    assert "could not tell" in status
+    assert [c[0] for c in fake.calls] == ["/query"]
+
+
 def test_a_first_install_gets_its_task_where_powershell_does_not_run(tmp_path: Path) -> None:
     class NoSuchTask(FakeSchtasks):
         def __call__(self, argv: Sequence[str]) -> SchtasksOutcome:
@@ -397,6 +404,8 @@ def test_owner_query_passes_the_task_name_out_of_band_and_forces_utf8() -> None:
     script = growth_schedule._OWNER_SCRIPT
     assert "$env:RECLAIM_TASK_NAME" in script and "Alice" not in script
     assert "UTF8Encoding" in script
+    # The setting, not State: a task disabled while it runs still says Running.
+    assert "enabled = [bool]$t.Settings.Enabled" in script and ".State" not in script
     # Case-insensitive like Task Scheduler itself (`/create /f` replaces a case-variant name), and
     # never -like/-match (wildcards/regex from a user name).
     assert "$_.TaskName -eq $n" in script
@@ -425,6 +434,23 @@ def test_reconcile_does_not_overwrite_an_owner_it_cannot_see(
     status = _reconcile(tmp_path, fake, query=_owner(owner))
 
     assert "could not tell" in status and "not overwriting" in status
+    assert fake.calls == []
+
+
+def test_a_share_that_drops_the_connection_is_an_owner_it_cannot_see(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = r"\\server\share\Reclaim\reclaim.exe"
+    real = Path.is_file
+
+    def is_file(self: Path) -> bool:
+        if str(self) == owner:
+            raise OSError(22, "The specified network name is no longer available", owner, 64)
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    fake = FakeSchtasks()
+    assert "could not tell" in _reconcile(tmp_path, fake, query=_owner(owner))
     assert fake.calls == []
 
 

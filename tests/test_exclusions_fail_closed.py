@@ -226,7 +226,14 @@ def _required_values(parser: argparse.ArgumentParser, folder: Path) -> list[str]
 
 
 COMMANDS = {" ".join(words): words for words, _ in _leaf_commands(cli._build_parser()) if words}
-GATED = {k: w for k, w in COMMANDS.items() if w[0] not in cli.COMMANDS_WITHOUT_EXCLUSIONS}
+# The installer's hook: reads config.toml and Task Scheduler, never a folder (its two siblings are
+# flags: `auto-clean --reconcile-task`, `check-disk-space --reconcile-task`).
+RECONCILE = "growth reconcile-task"
+GATED = {
+    k: w
+    for k, w in COMMANDS.items()
+    if w[0] not in cli.COMMANDS_WITHOUT_EXCLUSIONS and k != RECONCILE
+}
 
 
 def test_the_only_ungated_command_is_mode() -> None:
@@ -268,6 +275,40 @@ def test_every_command_refuses_without_an_exclusion_list(
     assert code == 1, captured
     assert REFUSAL in captured.err
     assert "project_names" in captured.err  # says how to fix it
+    assert listings == []
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["growth", "reconcile-task"],
+        ["auto-clean", "--reconcile-task"],
+        ["check-disk-space", "--reconcile-task"],
+    ],
+    ids=lambda a: a[0],
+)
+def test_the_task_hooks_run_without_a_list_and_look_at_no_folder(
+    armed: None,
+    listings: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    argv: list[str],
+) -> None:
+    monkeypatch.setattr(cli, "assert_not_elevated", lambda: None)
+    monkeypatch.setattr(
+        "reclaim.growth_schedule.default_diagnostic_log_path", lambda: tmp_path / "d.log"
+    )
+    config = tmp_path / "config.toml"
+    config.write_text("", encoding="utf-8")
+    listings.clear()
+
+    assert cli.main([argv[0], "--config", str(config), *argv[1:]]) == 0
+
+    captured = capsys.readouterr()
+    assert REFUSAL not in captured.err
+    # A source run has no exe to schedule: the hook itself was reached and said so.
+    assert "nothing to do" in captured.out + captured.err
     assert listings == []
 
 

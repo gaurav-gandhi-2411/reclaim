@@ -818,6 +818,15 @@ def _load_config_or_none(
 COMMANDS_WITHOUT_EXCLUSIONS = frozenset({"mode"})
 
 
+def _reconciles_a_task(args: argparse.Namespace) -> bool:
+    """The installer's hooks read config.toml and Task Scheduler and never look at the user's
+    files. Refused, an upgrade of a config without a list would leave tasks behind that the
+    settings say are off, and would never add the ones that are on (the list can come later; the
+    scheduled runs themselves pass the gate every time)."""
+    growth = args.command == "growth" and args.growth_action == "reconcile-task"
+    return growth or bool(getattr(args, "reconcile_task", False))
+
+
 def _exclusions_gate(args: argparse.Namespace) -> int | None:
     """ADR-0054: the one place every command passes before it runs. Returns an exit code when the
     command must not start because the exclusion list is missing or empty, else None.
@@ -825,7 +834,7 @@ def _exclusions_gate(args: argparse.Namespace) -> int | None:
     A config.toml that cannot be parsed is left to the commands that load it themselves (they
     refuse, in their own words and records); a command with no `--config` of its own is refused
     here."""
-    if args.command in COMMANDS_WITHOUT_EXCLUSIONS:
+    if args.command in COMMANDS_WITHOUT_EXCLUSIONS or _reconciles_a_task(args):
         return None
     own_config: Path | None = getattr(args, "config", None)
     config_path = own_config if own_config is not None else default_config_path()

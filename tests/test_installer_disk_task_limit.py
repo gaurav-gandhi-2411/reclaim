@@ -60,3 +60,22 @@ def test_iso_duration_parser() -> None:
     assert _iso_duration_seconds("PT10M") == 600
     assert _iso_duration_seconds("PT90S") == 90
     assert _iso_duration_seconds("PT1H30M") == 5400
+
+
+def _procedure(name: str) -> str:
+    text = _ISS.read_text(encoding="utf-8")
+    found = re.search(rf"^procedure {name}\(.*?^end;", text, re.MULTILINE | re.DOTALL)
+    assert found is not None, name
+    return found.group(0)
+
+
+def test_the_uninstaller_removes_the_disk_task_only_when_it_is_its_own() -> None:
+    body = _procedure("UnregisterDiskSpaceTask")
+    guard = "if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then"
+    # CompareText: the app registers its resolved path, whose case can differ from {app}.
+    assert body.index(guard) < body.index("/delete /tn \"' + TaskName")
+    assert "UnregisterDiskSpaceTask();" in _procedure("CurUninstallStepChanged")
+
+
+def test_an_install_removes_the_old_task_name_every_account_shared() -> None:
+    assert "/delete /tn \"' + LegacyDiskSpaceTaskName" in _procedure("CurStepChanged")
