@@ -262,7 +262,8 @@ start without `--watch` or `--no-watch`. With `--watch` it stays until the job e
 result and exits like `status`. Run it as a background task of the session (Claude Code:
 `run_in_background`), and that task's completion is the notice. The watcher does no work, so if it is
 reaped only the notice is lost, and its own end is reported too: start `wait NAME` again. A job
-that stops reporting for 5 minutes past the stale limit ends the watch with exit 3.
+that is proved dead ends the watch with exit 4 at the stale limit; one that only stops reporting
+ends it with exit 3 five minutes later.
 
 A `--name` can be used once.
 
@@ -306,10 +307,10 @@ orphaned. That is deliberate (the check never compares process identity), so suc
   appends `END state=orphaned` to `runner.log`, keeps the logs and toasts (unless `status` or
   `launch` already did), and only then deletes the task. If the status write fails the task is
   not deleted. A non-orphaned non-terminal job is still refused, with the reason.
-- Nothing notices a dead job on its own: **no scheduled task or watcher is added for that.** The
-  failure is recorded and toasted when someone next runs `status`, `forget` or `launch`. A job
-  whose runner died with no END line (reboot, the time limit, logoff) therefore stays unrecorded
-  until then; poll `status`.
+- A job started with `--watch`, or followed with `wait`, has its dead runner noticed, recorded and
+  toasted by that watcher. With `--no-watch`, or once the watcher itself has ended (reboot,
+  logoff), nothing notices on its own: the failure is recorded when someone next runs `status`,
+  `wait`, `forget` or `launch`.
 - Nothing is killed and no job file is deleted; the child of a dead runner is not looked for.
 
 ## Proof (2026-10-30, on GG's machine)
