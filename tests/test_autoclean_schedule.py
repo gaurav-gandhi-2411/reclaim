@@ -5,13 +5,14 @@ import os
 import sys
 import uuid
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from reclaim import autoclean_schedule as sched
+from reclaim import disk_schedule, growth_schedule
 from reclaim.autoclean_schedule import (
     NotAnInstalledBuildError,
     SchtasksOutcome,
@@ -368,6 +369,46 @@ def test_real_task_scheduler_round_trip(tmp_path: Path) -> None:
         assert datetime.fromisoformat(status.next_run_time) > datetime.now().astimezone()
         assert unregister_task(username=user, diag_log_path=diag) is True
         assert query_task(username=user, diag_log_path=diag).registered is False
+    finally:
+        unregister_task(username=user, diag_log_path=diag)
+    assert query_task(username=user, diag_log_path=diag).registered is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Task Scheduler is Windows-only")
+@_REAL_SCHEDULER_OPT_IN
+def test_real_task_scheduler_keeps_a_disabled_task_disabled(tmp_path: Path) -> None:
+    """Windows' own Disable, then what an upgrade does, then its Enable and another upgrade: for
+    all three definitions, so each is also shown to be one schtasks accepts."""
+    user = f"pytest-{uuid.uuid4().hex[:10]}"
+    exe = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "whoami.exe"
+    diag = tmp_path / "diag.log"
+    name = sched.task_name(user)
+    definitions = (
+        sched.build_task_xml,
+        growth_schedule.build_task_xml,
+        disk_schedule.build_task_xml,
+    )
+
+    def upgrade(build: Callable[..., bytes]) -> growth_schedule.Plan:
+        plan = growth_schedule.plan_reconcile(
+            name,
+            exe,
+            wanted=True,
+            runner=sched.run_schtasks,
+            query_runner=sched.run_powershell,
+        )
+        assert plan.action == "register"
+        xml = build(str(exe), str(exe.parent), enabled=plan.enabled)
+        growth_schedule.create_task("test", name, xml, runner=sched.run_schtasks, diag=diag)
+        return plan
+
+    try:
+        for build in definitions:
+            assert upgrade(build).enabled is True
+            for switch, state in (("/disable", "Disabled"), ("/enable", "Ready")):
+                assert sched.run_schtasks(["/change", "/tn", name, switch]).returncode == 0
+                assert upgrade(build).enabled is (state == "Ready")
+                assert query_task(username=user, diag_log_path=diag).state == state
     finally:
         unregister_task(username=user, diag_log_path=diag)
     assert query_task(username=user, diag_log_path=diag).registered is False

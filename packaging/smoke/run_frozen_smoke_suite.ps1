@@ -431,15 +431,35 @@ if (-not (Test-Path $regPath)) {
 # not a pass, does not fail the suite).
 $TaskIntervalHours = 4
 
+# Whether `enabled = true` stands in one section of the installed config.toml.
+function Test-SettingOn {
+    param([Parameter(Mandatory)][string]$Section, [Parameter(Mandatory)][bool]$Default)
+    $path = Join-Path $InstallPath 'config.toml'
+    $on = $Default
+    $inside = $false
+    foreach ($line in $(if (Test-Path $path) { Get-Content $path })) {
+        if ($line -match '^\s*\[') { $inside = $line -match "^\s*\[$Section\]"; continue }
+        if ($inside -and $line -match '^\s*enabled\s*=\s*(true|false)') { $on = $Matches[1] -eq 'true' }
+    }
+    return $on
+}
+
 function Test-BackgroundTaskRan {
     param(
         [Parameter(Mandatory)][string]$Id,
-        [Parameter(Mandatory)][string]$TaskName
+        [Parameter(Mandatory)][string]$TaskName,
+        [bool]$SettingOn = $true  # the app's own setting: off means there is no task
     )
     $name = "Scheduled task '$TaskName' ran on schedule"
     try {
         $task = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop |
             Where-Object { $_.TaskName -eq $TaskName } | Select-Object -First 1
+        if (-not $SettingOn) {
+            $result = if ($task) { 'FAIL' } else { 'PASS' }
+            Add-Result -Id $Id -Name $name -Result $result `
+                -Detail "Off in config.toml, so no task is expected; registered: $([bool]$task)."
+            return
+        }
         if (-not $task) {
             Add-Result -Id $Id -Name $name -Result 'FAIL' `
                 -Detail "Task '$TaskName' is not registered (the installer should have created it)."
@@ -491,13 +511,15 @@ function Test-BackgroundTaskRan {
     }
 }
 
-Test-BackgroundTaskRan -Id '5a-disk-check-ran' -TaskName "Reclaim Disk Space Check ($env:USERNAME)"
-Test-BackgroundTaskRan -Id '5b-growth-snapshot-ran' -TaskName "Reclaim Growth Snapshot ($env:USERNAME)"
+Test-BackgroundTaskRan -Id '5a-disk-check-ran' -TaskName "Reclaim Disk Space Check ($env:USERNAME)" `
+    -SettingOn (Test-SettingOn -Section 'notifications' -Default $false)
+Test-BackgroundTaskRan -Id '5b-growth-snapshot-ran' -TaskName "Reclaim Growth Snapshot ($env:USERNAME)" `
+    -SettingOn (Test-SettingOn -Section 'growth' -Default $true)
 
 # --- Check 5: Task Scheduler entry -----------------------------------------------------------
 
-# The installer registers a per-user name, 'Reclaim Disk Space Check (<username>)'
-# (packaging/reclaim.iss, DiskSpaceTaskName), and only removes the legacy unsuffixed name. This
+# The app registers a per-user name, 'Reclaim Disk Space Check (<username>)', while low-disk
+# alerts are on (src/reclaim/disk_schedule.py); the installer only removes the legacy unsuffixed name. This
 # check used to query only the legacy name, so it reported BLOCKED ("no installer has registered
 # it") on every current install. Prefer the per-user name; fall back to the legacy one.
 $taskName = "Reclaim Disk Space Check ($env:USERNAME)"
@@ -510,8 +532,7 @@ $queryExit = $LASTEXITCODE
 if ($queryExit -ne 0) {
     Add-Result -Id '5-task-scheduler' -Name "Scheduled task '$taskName'" -Result 'BLOCKED' `
         -Detail ("Task not queryable (schtasks exit $queryExit): $($queryBefore -join ' ') -- " +
-            "most likely no installer has registered it on this machine. Manual/future step: " +
-            "run reclaim-setup.exe, then re-run this check.")
+            "low-disk alerts are off in the installed config.toml, or Reclaim is not installed.")
 } else {
     $lastRunBefore = ($queryBefore | Select-String '^Last Run Time:\s+(.+)$').Matches.Groups[1].Value
     $runResult = & schtasks.exe /run /tn $taskName 2>&1

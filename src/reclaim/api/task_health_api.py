@@ -9,6 +9,7 @@ import functools
 import getpass
 import threading
 import time
+from collections.abc import Collection
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import UTC, datetime
@@ -193,9 +194,14 @@ def _task_out(
     directory: Path,
     first_seen_at: datetime,
     now: datetime,
+    off: bool,
 ) -> TaskHealthOut:
     record = task_health.read_record(key, directory)
     verdict = task_health.evaluate(record, windows, first_seen_at=first_seen_at, now=now)
+    # Turned off in the app: no task, or a disabled one, is what was asked for, not a fault.
+    not_needed = off and verdict.reason in ("not_registered", "disabled")
+    if not_needed:
+        verdict = task_health.Verdict(False, None, verdict.last_success_utc, False)
     if windows is None:
         win_out = TaskWindowsViewOut(status="unknown")
     else:
@@ -225,7 +231,13 @@ def _task_out(
             if verdict.stale
             else None
         ),
-        note="Running now: it is catching up." if verdict.running else None,
+        note=(
+            "Off in Reclaim's settings, so it is not scheduled."
+            if not_needed
+            else "Running now: it is catching up."
+            if verdict.running
+            else None
+        ),
         last_success_utc=verdict.last_success_utc,
         recorded=(
             None
@@ -261,10 +273,12 @@ def _unreadable(key: TaskKey, task_name: str) -> TaskHealthOut:
     )
 
 
-def build_health(*, now: datetime | None = None) -> ScheduledTasksHealthOut:
+def build_health(
+    *, now: datetime | None = None, off: Collection[TaskKey] = ()
+) -> ScheduledTasksHealthOut:
     """Always returns: a Windows-side problem is "unknown", unreadable record files are "no
     record", and any other failure while evaluating one task makes that task `health_unreadable`
-    (stale), never an exception."""
+    (stale), never an exception. `off`: the tasks whose feature is off in the app's settings."""
     current = now if now is not None else datetime.now(UTC)
     directory = health_directory()
     try:
@@ -298,6 +312,7 @@ def build_health(*, now: datetime | None = None) -> ScheduledTasksHealthOut:
                 directory=directory,
                 first_seen_at=seen,
                 now=current,
+                off=key in off,
             )
         except Exception:
             logger.warning("task_health.evaluation_failed", task=key, exc_info=True)

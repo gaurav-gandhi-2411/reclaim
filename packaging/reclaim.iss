@@ -80,22 +80,23 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameter
 [Run]
 ; ADR-0034 'Upgrade path': an upgraded install keeps the OLD weekly auto-clean task (one trigger)
 ; until the user toggles Settings off/on. This re-registers it with the current definition on every
-; install/upgrade, and only when [autoclean] enabled is true in this user's config.toml (disabled
-; => the command does nothing and creates no task). Runs in {app} so the relative config.toml is
-; the installed one. Same account as the disk-space task: Setup is PrivilegesRequired=lowest, so
-; RegisterDiskSpaceTask (in [Code]) already runs as the installing user; `runasoriginaluser` keeps
-; this step on that user too even if Setup were ever launched elevated over-the-shoulder
-; (autoclean_schedule registers a per-user InteractiveToken task). Best-effort like that task:
+; install/upgrade: on when [autoclean] enabled is true in this user's config.toml, no task when
+; it is false, and still disabled when the user disabled it in Task Scheduler
+; (growth_schedule.plan_reconcile). Runs in {app} so the relative config.toml is
+; the installed one. Setup is PrivilegesRequired=lowest, so it runs as the installing user;
+; `runasoriginaluser` keeps this step on that user even if Setup were ever launched elevated
+; over-the-shoulder (these are per-user InteractiveToken tasks). Best-effort:
 ; Inno never fails the install on a [Run] exit code, `nowait` + `runhidden` keep it silent and off
 ; the critical path, `skipifdoesntexist` skips it if the exe is somehow absent, and the command's
 ; own failure detail goes to data\task_registration_diagnostic.log.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "auto-clean --reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
 ; The growth snapshot has its own scheduled task (it takes ~150 s; the 80 % disk check shares
-; none of that and keeps a 2-minute limit). Same upgrade story and flags as the auto-clean
-; step above, except: it is registered on every install/upgrade whatever [growth] enabled says (the
-; scheduled command does no growth IO while growth is off), never deleted, and a task owned by
-; another still-present install is left alone. Failure detail: data\task_registration_diagnostic.log.
+; none of that and keeps a 2-minute limit). Same rule and flags as the auto-clean step above, with
+; [growth] enabled. A task owned by another still-present install is left alone.
+; Failure detail: data\task_registration_diagnostic.log.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "growth reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
+; The low-disk check: same rule, with [notifications] enabled (src/reclaim/disk_schedule.py).
+Filename: "{app}\{#MyAppExeName}"; Parameters: "check-disk-space --reconcile-task"; WorkingDir: "{app}"; Flags: runhidden nowait skipifdoesntexist runasoriginaluser
 ; An upgrade stops a running tray (PrepareToInstall below); this starts the new one. A first install
 ; does not: the tray comes with the next sign-in.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "tray"; WorkingDir: "{app}"; Flags: nowait skipifdoesntexist runasoriginaluser; Check: TrayWasStopped
@@ -133,8 +134,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Code]
 // R5 (80%-threshold disk-space notification): a per-user, non-elevated Task Scheduler entry
-// that runs `reclaim check-disk-space` a few times a day -- installed here, removed in
-// UnregisterDiskSpaceTask (called from CurUninstallStepChanged below). See
+// that runs `reclaim check-disk-space` a few times a day -- registered by the app itself
+// ([Run] above, src/reclaim/disk_schedule.py), removed in UnregisterDiskSpaceTask (called from
+// CurUninstallStepChanged below). See
 // src/reclaim/notifications.py's module docstring for the feature's own reliability posture
 // (opt-in via config.toml, never raises, debounced/snoozable).
 //
@@ -142,7 +144,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 // LOUD (a diagnostic log file), not fixed -- on a real multi-account PC the second, non-admin
 // account's alert would still silently never register, permanently, unless that user happened
 // to go looking for a diagnostic file they have no reason to expect exists. Fixed for real:
-// LegacyDiskSpaceTaskName is kept only so RegisterDiskSpaceTask can clean up a pre-BE1 install's
+// LegacyDiskSpaceTaskName is kept only so CurStepChanged can clean up a pre-BE1 install's
 // task (best-effort, see below) -- every NEW registration uses GetDiskSpaceTaskName() instead,
 // which embeds the current Windows username, so two accounts can never collide in the shared
 // machine-wide Task Scheduler namespace again, by construction, regardless of install order.
@@ -206,83 +208,9 @@ begin
     end;
 end;
 
-// AY1 (2026-08-24 audit): `SaveStringToFile`'s second parameter is `AnsiString` -- Inno's Pascal
-// Script implicitly narrows the Unicode `String` XmlContent to the system ANSI/UTF-8 codepage
-// when it's passed there, so the file actually written was always single-byte-per-character
-// bytes, never real UTF-16, regardless of what the XML's own `encoding="UTF-16"` declaration
-// claimed. Live-reproduced this session: `schtasks.exe /create /xml` genuinely requires real
-// UTF-16 content for a task-definition XML -- confirmed by direct testing that neither a bare
-// UTF-8 declaration nor a UTF-8 BOM satisfies it ("unable to switch the encoding" / "incorrect
-// document syntax" respectively); only actual UTF-16LE bytes with a UTF-16LE BOM work. This
-// builds those bytes explicitly (BOM + 2 bytes per source character, low byte first) into an
-// AnsiString that SaveStringToFile then writes verbatim -- no further ANSI conversion applies
-// once the value is already an AnsiString. Assumes every character in `S` is within the Latin-1
-// range (0-255), true for this file's actual content (ASCII XML markup plus a Windows install
-// path XmlEscape already sanitizes) -- not a general-purpose UTF-16 encoder.
-function Utf16LEBytes(const S: String): AnsiString;
-var
-  I, Code: Integer;
-begin
-  Result := Chr($FF) + Chr($FE); // UTF-16LE byte-order mark
-  for I := 1 to Length(S) do
-  begin
-    Code := Ord(S[I]);
-    Result := Result + Chr(Code and $FF) + Chr((Code div 256) and $FF);
-  end;
-end;
-
-// BD1 (2026-08-26 audit): live-reproduced -- root-caused why a real ReclaimSmokeTest trip hit
-// "Task 'Reclaim Disk Space Check' not found" even though this exact binary's AY1 fix (the
-// UTF-16 encoding above) is confirmed present and confirmed WORKING when the identical install
-// runs under a different account (gaura's own dev account: task registered, LastResult=0, a
-// real scheduled fire succeeded). The difference is not the binary -- it's that Task Scheduler's
-// root folder is one machine-wide namespace: a task NAME is unique per machine, not per user.
-// This dev machine already had "Reclaim Disk Space Check" registered under gaura (a prior
-// verification install), and `icacls "C:\Windows\System32\Tasks\Reclaim Disk Space Check"`
-// confirms its DACL grants write/delete only to gaura, Administrators, and SYSTEM -- a second,
-// different, non-admin account (ReclaimSmokeTest) has ZERO rights on that task object, so its own
-// `/create ... /f` cannot overwrite it and fails with access denied, silently, every time,
-// deterministically -- not a race, not machine-local corruption of the kind AY1's original retry
-// logic was written to tolerate. This is a real product-facing gap too, not just a test-rig
-// artifact: any real multi-account Windows PC where a second (non-admin) user installs Reclaim
-// after a first user already did will hit the identical silent failure. Not fixed at the
-// namespace level in this pass (a per-user task name would be a larger behavior change, e.g.
-// losing the single predictable task name UnregisterDiskSpaceTask/support docs rely on) --
-// fixed by making the failure loud instead of swallowed, per the actual ask: every attempt now
-// writes its real exit code and captured schtasks output to a durable, always-present log file
-// (success or failure), so this stops being invisible.
-const
-  TaskDiagLogName = 'task_registration_diagnostic.log';
-
-// Runs `schtasks.exe /create /xml ... /f` via cmd.exe with real stdout+stderr redirection --
-// Inno's own `Exec` gives only a process exit code, never captured output, and schtasks writes
-// its actual error text ("ERROR: Access is denied", "ERROR: Invalid Xml...") to stdout, not just
-// a bare exit code -- redirection is the only way to capture the text a human (or a future
-// diagnostic reader) needs to distinguish "access denied by another account's task" from any
-// other failure shape.
-function RunSchtasksCreateCaptured(const TaskName, XmlPath: String; var ResultCode: Integer): String;
-var
-  CmdLine, CapturePath, Output: String;
-  Lines: TArrayOfString;
-  I: Integer;
-begin
-  CapturePath := ExpandConstant('{tmp}\schtasks_create_output.txt');
-  CmdLine := '/c schtasks.exe /create /tn "' + TaskName + '" /xml "' + XmlPath +
-    '" /f > "' + CapturePath + '" 2>&1';
-  Exec('cmd.exe', CmdLine, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Output := '';
-  if LoadStringsFromFile(CapturePath, Lines) then
-  begin
-    for I := 0 to GetArrayLength(Lines) - 1 do
-      Output := Output + Lines[I] + #13#10;
-  end;
-  DeleteFile(CapturePath);
-  Result := Output;
-end;
-
 // BM3 (2026-08-26 audit) fix for BL6: reads a task's currently-registered <Command> element via
 // `schtasks /query /xml`, without any real XML parser -- a plain substring check against the
-// exact "<Command>...</Command>" shape RegisterDiskSpaceTask itself always writes is sufficient
+// exact "<Command>...</Command>" shape the app itself always writes is sufficient
 // for one well-known element. Returns '' if the task doesn't exist at all (nothing registered,
 // or query failed) -- callers treat that as "no owner to protect/match against", not an error.
 function GetRegisteredTaskCommandPath(const TaskName: String): String;
@@ -320,189 +248,6 @@ begin
   Result := Copy(Output, StartPos, EndPos - StartPos);
 end;
 
-procedure RegisterDiskSpaceTask();
-var
-  ResultCode: Integer;
-  ExePath, AppDir, XmlPath, XmlContent, DiagPath, Output, Summary, TaskName, MigrationNote: String;
-  Attempt: Integer;
-  ExistingOwnerPath: String;
-begin
-  TaskName := GetDiskSpaceTaskName();
-  ExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
-  AppDir := XmlEscape(ExpandConstant('{app}'));
-  XmlPath := ExpandConstant('{tmp}\reclaim_disk_space_task.xml');
-
-  // BM3 (2026-08-26 audit) fix for BL6: reproduced live, twice -- a second install for the same
-  // account (e.g. a scratch install to a different directory) used to silently OVERWRITE
-  // (schtasks /f) an existing, still-valid install's task registration, because the task name is
-  // per-account, not per-install-directory. If a task already exists under this name, points at
-  // a DIFFERENT exe path, and that other exe still exists on disk (i.e. that install is still
-  // genuinely present, not orphaned), skip registration here entirely rather than stealing it --
-  // the other install's alert keeps working, and this install simply doesn't get a background
-  // check registered (same "best-effort, not required" posture as every other failure path in
-  // this procedure). An orphaned reference (the other path no longer exists -- that install was
-  // removed some other way, e.g. a manual folder delete) is not "still remaining" and does not
-  // block this registration.
-  ExistingOwnerPath := GetRegisteredTaskCommandPath(TaskName);
-  if (ExistingOwnerPath <> '') and (ExistingOwnerPath <> ExePath) and FileExists(ExistingOwnerPath) then
-  begin
-    DiagPath := ExpandConstant('{app}\data\') + TaskDiagLogName;
-    ForceDirectories(ExpandConstant('{app}\data'));
-    SaveStringToFile(DiagPath,
-      'Reclaim disk-space task registration -- ' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + #13#10 +
-      'RESULT: SKIPPED -- task "' + TaskName + '" is already registered and owned by a different, ' +
-      'still-present install at "' + ExistingOwnerPath + '". Not overwriting it (BM3, 2026-08-26 ' +
-      'audit -- overwriting used to silently steal the task from that install). This install''s ' +
-      'own background disk-space alert is not registered; the other install''s alert is unaffected ' +
-      'and continues to work.' + #13#10, False);
-    Exit;
-  end;
-
-  // BE1: best-effort cleanup of a pre-BE1 install's task under the old shared fixed name --
-  // succeeds (and removes the duplicate/orphan) when THIS account created it on an earlier
-  // install; silently fails (does nothing, harmlessly) when it doesn't exist or belongs to a
-  // different account, exactly the same posture as every other best-effort step in this
-  // procedure. Not gated on ResultCode -- deleting something that isn't there, or that this
-  // account doesn't own, is not a failure worth reacting to.
-  Exec('schtasks.exe', '/delete /tn "' + LegacyDiskSpaceTaskName + '" /f',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if ResultCode = 0 then
-    MigrationNote := 'Removed a pre-existing legacy-named task ("' + LegacyDiskSpaceTaskName +
-      '") owned by this account -- migrated to the per-account name below.' + #13#10
-  else
-    MigrationNote := '';
-
-  // Registered via `/xml`, not the simpler `/tr` flag: schtasks caps a plain `/tr` value at 261
-  // characters (confirmed by direct reproduction against a real install-path-length command
-  // line -- a full "<exe> check-disk-space --config <path> --state <path>" line can realistically
-  // exceed that with a typical per-user install path), and `/tr` has no equivalent to
-  // <WorkingDirectory> either. Using WorkingDirectory here means the scheduled invocation reuses
-  // reclaim's normal relative config.toml/data/ paths, exactly like the Start Menu shortcut's own
-  // "Start in {app}" (see the [Icons] section above) -- no --config/--state override needed for
-  // the periodic check itself (unlike the Snooze protocol handler in [Registry] above, which has
-  // no working-directory concept and so needs the explicit absolute paths there).
-  //
-  // A LogonType of InteractiveToken with no RunLevel element (defaults to LeastPrivilege) is a
-  // per-user task that runs only while this user is logged on, needs no stored password, and
-  // never elevates -- matching PrivilegesRequired=lowest above and this project's own
-  // never-run-elevated invariant (reclaim.elevation.assert_not_elevated).
-  //
-  // The StartBoundary below is a fixed date in the past, intentionally: confirmed by direct
-  // reproduction (schtasks /query /v against a task created with this exact XML shape) that Task
-  // Scheduler computes the next occurrence from the repetition pattern (StartBoundary + N *
-  // Interval, the smallest N at or after now), not by "catching up" on every missed interval
-  // since the literal boundary date -- so this never fires a burst of overdue runs at install
-  // time, regardless of how long ago the boundary date is.
-  // AY1 (2026-08-24 audit): live-reproduced -- this declares "UTF-16" but SaveStringToFile's
-  // AnsiString parameter meant the file actually written was single-byte-per-character bytes
-  // (confirmed by inspecting the real bytes written during a real install: the file starts
-  // `3C 3F 78 6D 6C` -- '<?xml' in single-byte form -- not the UTF-16LE `3C 00 3F 00...` a
-  // genuine UTF-16 file, or any BOM). This mismatch made `schtasks.exe /create /xml` fail
-  // outright (ResultCode 1) on EVERY install this feature has ever shipped in, confirmed across
-  // 11 of 12 real trip runs in this engagement's own history hitting this exact "task not
-  // found" symptom. Also confirmed by direct testing that this ISN'T fixable by just declaring
-  // a different encoding while still writing single-byte bytes: neither a bare UTF-8
-  // declaration ("ERROR: unable to switch the encoding") nor a UTF-8 BOM ("ERROR: incorrect
-  // document syntax") satisfies `schtasks /xml` -- it genuinely requires real UTF-16LE content.
-  // Fixed at the WRITE side instead (`Utf16LEBytes` above, used below) -- this declaration was
-  // always correct, the bytes just never matched it. Verified by direct reproduction: real
-  // `schtasks /create` now succeeds and the task is genuinely present afterward.
-  XmlContent :=
-    '<?xml version="1.0" encoding="UTF-16"?>' + #13#10 +
-    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">' + #13#10 +
-    '  <RegistrationInfo>' + #13#10 +
-    '    <Description>Reclaim: periodic disk-space threshold check (fires a toast if crossed; ' +
-      'see PRIVACY.md).</Description>' + #13#10 +
-    '  </RegistrationInfo>' + #13#10 +
-    '  <Triggers>' + #13#10 +
-    '    <TimeTrigger>' + #13#10 +
-    '      <Repetition>' + #13#10 +
-    '        <Interval>PT4H</Interval>' + #13#10 +
-    '        <StopAtDurationEnd>false</StopAtDurationEnd>' + #13#10 +
-    '      </Repetition>' + #13#10 +
-    '      <StartBoundary>2026-01-01T09:00:00</StartBoundary>' + #13#10 +
-    '      <Enabled>true</Enabled>' + #13#10 +
-    '    </TimeTrigger>' + #13#10 +
-    '  </Triggers>' + #13#10 +
-    '  <Principals>' + #13#10 +
-    '    <Principal id="Author">' + #13#10 +
-    '      <LogonType>InteractiveToken</LogonType>' + #13#10 +
-    '    </Principal>' + #13#10 +
-    '  </Principals>' + #13#10 +
-    '  <Settings>' + #13#10 +
-    '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>' + #13#10 +
-    '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>' + #13#10 +
-    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>' + #13#10 +
-    '    <StartWhenAvailable>true</StartWhenAvailable>' + #13#10 +
-    '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>' + #13#10 +
-    // The check runs alone and measured 0.83-1.01 s with no toast due (installed build 14,
-    // snapshot not due, 3 runs, 17 Dec 2026; a due toast adds a few seconds), so 2 minutes is
-    // >100x margin. The growth snapshot that used to
-    // share this task (~150 s) now has its own 'Reclaim Growth Snapshot' task and limit
-    // (growth_schedule.py); build 14's 2-minute limit killed it here and took the alert down.
-    '    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>' + #13#10 +
-    '  </Settings>' + #13#10 +
-    '  <Actions Context="Author">' + #13#10 +
-    '    <Exec>' + #13#10 +
-    '      <Command>' + ExePath + '</Command>' + #13#10 +
-    '      <Arguments>check-disk-space</Arguments>' + #13#10 +
-    '      <WorkingDirectory>' + AppDir + '</WorkingDirectory>' + #13#10 +
-    '    </Exec>' + #13#10 +
-    '  </Actions>' + #13#10 +
-    '</Task>';
-
-  SaveStringToFile(XmlPath, Utf16LEBytes(XmlContent), False);
-  // /F overwrites a pre-existing task from an earlier install (reinstall/upgrade must not fail
-  // or duplicate the trigger) -- same idempotent-reinstall posture InitializeUninstall's
-  // taskkill already applies to process termination. This is still a best-effort convenience
-  // registration, not a required install step -- the dashboard/CLI work identically without it,
-  // just without the background check -- but as of BD1 (2026-08-26 audit) a failure is no longer
-  // silently discarded: the real exit code and captured schtasks output are always written to
-  // {app}\data\task_registration_diagnostic.log below, success or failure.
-  //
-  // One retry after a short wait: schtasks against a just-written file can plausibly race a
-  // real-time AV scan of a large, freshly-extracted install tree (the same class of hazard
-  // InitializeUninstall's own Sleep(500) already guards against elsewhere in this script) --
-  // cheap insurance. NOT a fix for AY1's original root cause (the encoding bug, confirmed
-  // structurally) or for BD1's ACL-collision root cause above (a retry changes nothing about a
-  // permissions denial) -- kept only because it's free and does catch a genuine transient race.
-  Output := RunSchtasksCreateCaptured(TaskName, XmlPath, ResultCode);
-  Attempt := 1;
-  if ResultCode <> 0 then
-  begin
-    Sleep(1500);
-    Attempt := 2;
-    Output := RunSchtasksCreateCaptured(TaskName, XmlPath, ResultCode);
-  end;
-  DeleteFile(XmlPath);
-
-  DiagPath := ExpandConstant('{app}\data\') + TaskDiagLogName;
-  ForceDirectories(ExpandConstant('{app}\data'));
-  if ResultCode = 0 then
-    Summary := 'RESULT: SUCCESS (attempt ' + IntToStr(Attempt) + ', exit code 0), task name "' +
-      TaskName + '"' + #13#10
-  else if Pos('Access is denied', Output) > 0 then
-    // BE1: per-account task naming (below) is designed to make this branch unreachable for the
-    // ORIGINAL BD1 cause (two different accounts can no longer target the same task name) --
-    // retained, not deleted, because "access is denied" from schtasks can still have other
-    // causes (a locked-down/managed environment restricting Task Scheduler outright) and this
-    // message is still the right shape for those, just no longer able to name BD1 specifically
-    // as the likely cause the way it used to.
-    Summary := 'RESULT: FAILED (attempt ' + IntToStr(Attempt) + ', exit code ' +
-      IntToStr(ResultCode) + ') -- ACCESS DENIED registering "' + TaskName + '". This is no ' +
-      'longer expected to be a same-name collision with another account (BE1, 2026-08-26 audit: ' +
-      'the task name now embeds this account''s own username) -- more likely a locked-down or ' +
-      'managed environment restricting Task Scheduler access outright. The background disk-space ' +
-      'alert is disabled for this account; everything else in Reclaim works normally.' + #13#10
-  else
-    Summary := 'RESULT: FAILED (attempt ' + IntToStr(Attempt) + ', exit code ' +
-      IntToStr(ResultCode) + ') -- see captured output below. The background disk-space alert ' +
-      'is disabled for this account; everything else in Reclaim works normally.' + #13#10;
-  SaveStringToFile(DiagPath,
-    'Reclaim disk-space task registration -- ' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + #13#10 +
-    MigrationNote + Summary + #13#10 + 'Captured schtasks output:' + #13#10 + Output, False);
-end;
-
 procedure UnregisterDiskSpaceTask();
 var
   ResultCode: Integer;
@@ -519,7 +264,8 @@ begin
   TaskName := GetDiskSpaceTaskName();
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
-  if (CurrentOwnerPath = '') or (CurrentOwnerPath = ThisExePath) then
+  // CompareText, not `=`: the app registers its resolved path, whose case may differ from {app}.
+  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then
     // Empty means the task doesn't exist at all -- this delete is then a harmless no-op, same
     // "don't fail the uninstall over a best-effort cleanup step" posture as before.
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
@@ -613,11 +359,14 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
 begin
-  // ssPostInstall fires after [Files] has finished copying, so {app}\{#MyAppExeName} already
-  // exists by the time schtasks' <Command> element is registered against it.
+  // BE1: best-effort cleanup of a pre-BE1 install's task under the old shared fixed name. It does
+  // nothing when there is none or another account owns it.
   if CurStep = ssPostInstall then
-    RegisterDiskSpaceTask();
+    Exec('schtasks.exe', '/delete /tn "' + LegacyDiskSpaceTaskName + '" /f',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 // fix/uninstaller-terminate-running-process: a Reclaim server process (the dashboard, or a
@@ -691,7 +440,7 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    // R5: remove the per-user scheduled task registered by RegisterDiskSpaceTask above. Run at
+    // R5: remove the per-user scheduled task registered by the app ([Run] above). Run at
     // usUninstall (before file removal / the data-folder prompt below) rather than
     // usPostUninstall -- no ordering dependency on either, but this keeps "undo everything this
     // installer registered outside of {app} itself" together as one step, matching

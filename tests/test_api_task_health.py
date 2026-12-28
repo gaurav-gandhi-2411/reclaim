@@ -13,7 +13,7 @@ from reclaim import task_health
 from reclaim.api import security, task_health_api
 from reclaim.api.app import create_app
 from reclaim.autoclean_schedule import SchtasksOutcome
-from reclaim.config import Config
+from reclaim.config import Config, GrowthConfig, NotificationsConfig
 
 _HOST = "127.0.0.1"
 _PORT = 8766
@@ -57,10 +57,10 @@ def health_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
     task_health_api.reset_cache()
 
 
-def _client(tmp_path: Path) -> TestClient:
+def _client(tmp_path: Path, *, alerts: bool = True) -> TestClient:
     app = create_app(
         db_path=tmp_path / "index.sqlite3",
-        config=Config(),
+        config=Config(notifications=NotificationsConfig(enabled=alerts)),
         vault_dir=tmp_path / "vault",
         manifest_path=tmp_path / "manifest.jsonl",
         mode_log_path=tmp_path / "mode_log.jsonl",
@@ -137,6 +137,17 @@ def test_unregistered_task_warns(
     assert "not scheduled in Windows" in body["disk_check"]["warning"]
     assert body["growth_snapshot"]["stale"] is True
 
+    task_health_api.reset_cache()
+    client = _client(tmp_path, alerts=False)
+    body = client.get("/api/health/scheduled-tasks").json()
+    assert body["disk_check"]["stale"] is False
+    assert body["growth_snapshot"]["stale"] is True
+
+    state = client.app.state.reclaim  # type: ignore[attr-defined]
+    state.config = state.config.model_copy(update={"growth": GrowthConfig(enabled=False)})
+    task_health_api.reset_cache()
+    assert client.get("/api/health/scheduled-tasks").json()["any_stale"] is False
+
 
 def test_query_failure_degrades_to_unknown_not_an_error(
     tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -205,3 +216,34 @@ def test_task_names_match_the_installer_and_growth_schedule_shape() -> None:
     names = task_health_api.task_names("gg")
     assert names["disk_check"] == "Reclaim Disk Space Check (gg)"
     assert names["growth_snapshot"] == "Reclaim Growth Snapshot (gg)"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ['{"registered":false}', _query_json().replace("Ready", "Disabled")],
+    ids=["absent", "disabled"],
+)
+def test_a_task_whose_feature_is_off_in_the_app_is_not_reported_as_a_fault(
+    tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    out = SchtasksOutcome(0, answer)
+    _install(monkeypatch, FakePowerShell({"Disk (t)": out, "Growth (t)": out}))
+
+    task_health_api.reset_cache()
+    body = task_health_api.build_health(off={"disk_check"})
+
+    assert body.disk_check.stale is False and body.disk_check.warning is None
+    assert "Off in Reclaim's settings" in (body.disk_check.note or "")
+    assert body.growth_snapshot.stale is True  # on in the app, so a missing task is a fault
+    assert body.any_stale is True
+
+
+def test_a_failing_task_is_still_a_fault_when_its_feature_is_off(
+    tmp_path: Path, health_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failing = SchtasksOutcome(0, _query_json(last_result=1))
+    _install(monkeypatch, FakePowerShell({"Disk (t)": failing, "Growth (t)": failing}))
+
+    body = task_health_api.build_health(off={"disk_check", "growth_snapshot"})
+
+    assert body.disk_check.stale_reason == body.growth_snapshot.stale_reason == "windows_result"

@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from reclaim import alert_log
+from reclaim import alert_log, task_health
 from reclaim.api import (
     ai_orchestration,
     alerts_api,
@@ -801,7 +801,7 @@ def update_notifications_setting(
 ) -> NotificationsSettingOut:
     try:
         return service.update_notifications_setting(get_state(request), enabled=payload.enabled)
-    except ConfigEditError as exc:
+    except (ConfigEditError, AutoCleanScheduleError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
@@ -850,10 +850,18 @@ def update_autoclean_setting(
 
 
 @router.get("/health/scheduled-tasks", response_model=ScheduledTasksHealthOut)
-def scheduled_tasks_health() -> ScheduledTasksHealthOut:
+def scheduled_tasks_health(request: Request) -> ScheduledTasksHealthOut:
     """200 always: a Windows query that fails or times out is `windows.status == "unknown"` and
     the verdict then rests on the tasks' own last-run records."""
-    return task_health_api.build_health()
+    state = get_state(request)
+    with state.lock:
+        config = state.config
+    off: set[task_health.TaskKey] = set()
+    if not config.notifications.enabled:
+        off.add("disk_check")
+    if not config.growth.enabled:
+        off.add("growth_snapshot")
+    return task_health_api.build_health(off=off)
 
 
 # --- ADR-0046: disk growth attribution (read-only) ----------------------------------------------

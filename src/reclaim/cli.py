@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import functools
 import json
 import sqlite3
 import sys
@@ -9,12 +10,14 @@ import time
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 from reclaim import (
     agent_artifacts,
     autoclean_schedule,
     autoclean_state,
+    disk_schedule,
     growth_schedule,
     regenerable,
     relocate_cli,
@@ -507,6 +510,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "packaging/reclaim.iss), never by a user directly. Suppresses checks for "
         "config.toml's [notifications] snooze_days (default 7), then exits; fires no toast.",
     )
+    check_disk_space_parser.add_argument(
+        "--reconcile-task",
+        action="store_true",
+        help="Installer hook: make this account's 'Reclaim Disk Space Check' task follow "
+        "config.toml's [notifications] enabled (run it after changing that by hand), then exit. A "
+        "task you disabled in Task Scheduler stays disabled; another install's is left alone.",
+    )
 
     growth_parser = subparsers.add_parser(
         "growth",
@@ -560,9 +570,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     growth_subparsers.add_parser(
         "reconcile-task",
-        help="Installer hook: (re)register this account's 'Reclaim Growth Snapshot' task on every "
-        "install/upgrade, whatever config.toml's [growth] enabled says (it is honoured when the "
-        "task runs). Never deletes; leaves a task owned by another still-present install alone.",
+        help="Installer hook: make this account's 'Reclaim Growth Snapshot' task follow "
+        "config.toml's [growth] enabled (run it after changing that by hand). A task you disabled "
+        "in Task Scheduler stays disabled; one owned by another install is left alone.",
     )
     growth_report_parser = growth_subparsers.add_parser(
         "report", help="Rank folders by growth over a window, with the volume remainder."
@@ -808,6 +818,15 @@ def _load_config_or_none(
 COMMANDS_WITHOUT_EXCLUSIONS = frozenset({"mode"})
 
 
+def _reconciles_a_task(args: argparse.Namespace) -> bool:
+    """The installer's hooks read config.toml and Task Scheduler and never look at the user's
+    files. Refused, an upgrade of a config without a list would leave tasks behind that the
+    settings say are off, and would never add the ones that are on (the list can come later; the
+    scheduled runs themselves pass the gate every time)."""
+    growth = args.command == "growth" and args.growth_action == "reconcile-task"
+    return growth or bool(getattr(args, "reconcile_task", False))
+
+
 def _exclusions_gate(args: argparse.Namespace) -> int | None:
     """ADR-0054: the one place every command passes before it runs. Returns an exit code when the
     command must not start because the exclusion list is missing or empty, else None.
@@ -815,7 +834,7 @@ def _exclusions_gate(args: argparse.Namespace) -> int | None:
     A config.toml that cannot be parsed is left to the commands that load it themselves (they
     refuse, in their own words and records); a command with no `--config` of its own is refused
     here."""
-    if args.command in COMMANDS_WITHOUT_EXCLUSIONS:
+    if args.command in COMMANDS_WITHOUT_EXCLUSIONS or _reconciles_a_task(args):
         return None
     own_config: Path | None = getattr(args, "config", None)
     config_path = own_config if own_config is not None else default_config_path()
@@ -1379,6 +1398,8 @@ def _run_apply(args: argparse.Namespace) -> int:
 
 
 def _run_check_disk_space(args: argparse.Namespace) -> int:
+    if args.reconcile_task:
+        return _run_reconcile_task(args, disk_schedule)
     # Imports deferred to inside the function, same reasoning as `_run_serve`'s deferred uvicorn
     # import: `reclaim.notifications` is only needed for this one subcommand, so `scan`/`apply`/
     # `undo`/etc. never pay its (small, but non-zero) import cost.
@@ -1491,7 +1512,7 @@ def _run_growth(args: argparse.Namespace) -> int:
 
     if args.growth_action == "reconcile-task":
         # Before the config load: it needs the elevation check first and logs a bad config itself.
-        return _run_growth_reconcile_task(args)
+        return _run_reconcile_task(args, growth_schedule)
     config = _load_config_or_none("growth", args.config)
     db_path: Path = args.growth_db or data_root() / "data" / "growth.sqlite3"
     if config is None:
@@ -1568,32 +1589,34 @@ def _run_growth_scheduled(args: argparse.Namespace, config: Config, db_path: Pat
     return 0
 
 
-def _run_growth_reconcile_task(
+def _run_reconcile_task(
     args: argparse.Namespace,
+    task: ModuleType,
     *,
     exe_path: Path | None = None,
     runner: autoclean_schedule.SchtasksRunner | None = None,
     query_runner: autoclean_schedule.PowerShellRunner | None = None,
     diag_log_path: Path | None = None,
 ) -> int:
-    """`growth reconcile-task`: the installer's per-install/upgrade hook. Registers (never
-    deletes) this install's snapshot task; `[growth] enabled` is honoured at run time. The
+    """`growth reconcile-task` and `check-disk-space --reconcile-task` (`task` is
+    `growth_schedule` or `disk_schedule`): the installer's per-install/upgrade hook. The task
+    follows the app's own setting, and one the user disabled in Windows stays disabled. The
     installer's [Run] step is hidden, so every failure is also appended to the diagnostic log."""
+    record = functools.partial(
+        growth_schedule.record_failure, diag_log_path=diag_log_path, label=task.LABEL
+    )
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim growth: {exc}", file=sys.stderr)  # noqa: T201
-        growth_schedule.record_failure(f"refused: {exc}", diag_log_path=diag_log_path)
+        print(f"reclaim {args.command}: {exc}", file=sys.stderr)  # noqa: T201
+        record(f"refused: {exc}")
         return 1
-    config = _load_config_or_none("growth", args.config)
+    config = _load_config_or_none(args.command, args.config)
     if config is None:
-        growth_schedule.record_failure(
-            f"config.toml is invalid or unreadable ({args.config}); task not changed.",
-            diag_log_path=diag_log_path,
-        )
+        record(f"config.toml is invalid or unreadable ({args.config}); task not changed.")
         return 1
     try:
-        outcome = growth_schedule.reconcile_task(
+        outcome: str = task.reconcile_task(
             config,
             exe_path=exe_path,
             runner=runner,
@@ -1601,12 +1624,15 @@ def _run_growth_reconcile_task(
             diag_log_path=diag_log_path,
         )
     except (autoclean_schedule.AutoCleanScheduleError, OSError) as exc:
-        print(f"reclaim growth: could not update the snapshot task: {exc}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"reclaim {args.command}: could not update the {task.LABEL} task: {exc}",
+            file=sys.stderr,
+        )
         return 1
     if outcome.startswith("nothing to do"):
         # Not an installed build: no schtasks call was made, so nothing else logged it.
-        growth_schedule.record_failure(outcome, diag_log_path=diag_log_path)
-    print(f"reclaim growth: {outcome}")  # noqa: T201
+        record(outcome)
+    print(f"reclaim {args.command}: {outcome}")  # noqa: T201
     return 0
 
 
@@ -1686,7 +1712,8 @@ def _auto_clean_status_json(
     reach the run's own response write this minimal, schema-stable object instead: `status`
     ("skipped" | "error"; `--reconcile-task` adds "ok"), `reason` (autoclean_disabled |
     nothing_to_do | busy | config_invalid | exclusions_missing | elevated | run_failed;
-    `--reconcile-task` adds task_registered), `applied` (always false -- nothing ran) and, for
+    `--reconcile-task` adds task_registered, task_disabled (up to date, but disabled in Windows)
+    and task_left_alone), `applied` (always false -- nothing ran) and, for
     exceptions, `error_type` (the exception class name only: the text may hold paths, so it stays on
     stderr). The normal-path document is the `RegenerableCleanResponse` and has no `status` key.
     Human text goes to stderr."""
@@ -1704,6 +1731,7 @@ def _run_reconcile_autoclean_task(
     *,
     exe_path: Path | None = None,
     runner: autoclean_schedule.SchtasksRunner | None = None,
+    query_runner: autoclean_schedule.PowerShellRunner | None = None,
     diag_log_path: Path | None = None,
 ) -> int:
     """Outer wrapper (same contract as `_run_auto_clean`): with `--json`, an exception that
@@ -1711,7 +1739,11 @@ def _run_reconcile_autoclean_task(
     text on stderr) instead of an empty stdout. Without `--json` the traceback behaviour stays."""
     try:
         return _reconcile_autoclean_task_inner(
-            args, exe_path=exe_path, runner=runner, diag_log_path=diag_log_path
+            args,
+            exe_path=exe_path,
+            runner=runner,
+            query_runner=query_runner,
+            diag_log_path=diag_log_path,
         )
     except Exception as exc:
         if not args.json or getattr(args, "json_emitted", False):
@@ -1726,14 +1758,16 @@ def _reconcile_autoclean_task_inner(
     *,
     exe_path: Path | None,
     runner: autoclean_schedule.SchtasksRunner | None,
+    query_runner: autoclean_schedule.PowerShellRunner | None,
     diag_log_path: Path | None,
 ) -> int:
     """`auto-clean --reconcile-task`: makes an existing install's task match the current
-    definition after an upgrade (ADR-0034 'Upgrade path'). Enabled -> `register_task` (schtasks
-    `/f` overwrite, so an old single-trigger task gains the logon trigger). Disabled -> nothing at
-    all, never a new task. Source/dev run -> a message and exit 0 (nothing to schedule is not a
-    failure). A real failure prints the actionable error and returns 1. With `--json`, human text
-    goes to stderr and `_auto_clean_status_json` writes the one stdout document."""
+    definition after an upgrade (ADR-0034 'Upgrade path'), by the shared rule in
+    `growth_schedule.plan_reconcile`. On in the app -> `register_task` (schtasks `/f` overwrite,
+    so an old single-trigger task gains the logon trigger), still disabled if the user disabled it
+    in Windows. Off in the app -> no task. Source/dev run -> a message and exit 0 (nothing to
+    schedule is not a failure). A real failure prints the error and returns 1. With `--json`,
+    human text goes to stderr and `_auto_clean_status_json` writes the one stdout document."""
     out = sys.stderr if args.json else sys.stdout
     try:
         assert_not_elevated()
@@ -1745,21 +1779,23 @@ def _reconcile_autoclean_task_inner(
     if config is None:
         _auto_clean_status_json(args, "error", "config_invalid")
         return 1
-    if not config.autoclean.enabled:
-        print(
-            "reclaim auto-clean: nothing to do -- weekly auto-clean is off in config.toml "
-            "([autoclean] enabled = false); no task was created or changed.",
-            file=out,
-        )
-        _auto_clean_status_json(args, "skipped", "autoclean_disabled")
-        return 0
+    # Resolved at call time (not default arguments) so tests can substitute the seams.
+    runner = runner if runner is not None else autoclean_schedule.run_schtasks
+    query_runner = query_runner if query_runner is not None else autoclean_schedule.run_powershell
+    name = autoclean_schedule.task_name()
     try:
-        name = autoclean_schedule.register_task(
-            exe_path=exe_path,
-            # Resolved at call time (not a default argument) so tests can substitute the seam.
-            runner=runner if runner is not None else autoclean_schedule.run_schtasks,
-            diag_log_path=diag_log_path,
+        exe = autoclean_schedule.resolve_exe_path(exe_path)
+        plan = growth_schedule.plan_reconcile(
+            name, exe, wanted=config.autoclean.enabled, runner=runner, query_runner=query_runner
         )
+        if plan.action == "register":
+            autoclean_schedule.register_task(
+                exe_path=exe, runner=runner, diag_log_path=diag_log_path, enabled=plan.enabled
+            )
+        elif plan.action == "remove":
+            autoclean_schedule.unregister_task(
+                runner=runner, query_runner=query_runner, diag_log_path=diag_log_path
+            )
     except autoclean_schedule.NotAnInstalledBuildError as exc:
         print(f"reclaim auto-clean: nothing to do -- {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "skipped", "nothing_to_do")
@@ -1768,8 +1804,23 @@ def _reconcile_autoclean_task_inner(
         print(f"reclaim auto-clean: could not update the weekly task: {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "error", "run_failed", type(exc).__name__)
         return 1
-    print(f"reclaim auto-clean: weekly task '{name}' is up to date.", file=out)
-    _auto_clean_status_json(args, "ok", "task_registered")
+    if plan.action == "leave":
+        growth_schedule.record_failure(
+            plan.message, diag_log_path=diag_log_path, label="weekly auto-clean"
+        )
+        print(f"reclaim auto-clean: {plan.message}", file=out)
+        _auto_clean_status_json(args, "skipped", "task_left_alone")
+        return 0
+    if plan.action != "register":
+        print(
+            "reclaim auto-clean: weekly auto-clean is off in config.toml ([autoclean] enabled = "
+            f"false), so the task '{name}' is not registered.",
+            file=out,
+        )
+        _auto_clean_status_json(args, "skipped", "autoclean_disabled")
+        return 0
+    print(f"reclaim auto-clean: weekly task '{name}' is up to date{plan.note}.", file=out)
+    _auto_clean_status_json(args, "ok", "task_registered" if plan.enabled else "task_disabled")
     return 0
 
 

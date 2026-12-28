@@ -17,7 +17,13 @@ from typing import Literal
 
 import structlog
 
-from reclaim import anthropic_key_store, autoclean_schedule, regenerable, update_check
+from reclaim import (
+    anthropic_key_store,
+    autoclean_schedule,
+    disk_schedule,
+    regenerable,
+    update_check,
+)
 from reclaim.ai import category_explainer, presentation
 from reclaim.ai.models import AICluster
 from reclaim.api import ai_orchestration
@@ -2761,8 +2767,29 @@ def update_notifications_setting(state: AppState, *, enabled: bool) -> Notificat
     """Toggles `[notifications] enabled`, both on disk (survives past this process, and is what
     the Task-Scheduler-invoked `reclaim check-disk-space` actually reads) and in memory (so a
     follow-up `GET /api/settings/notifications` in the same process reflects it immediately) --
-    same two-write posture as `update_category_setting` above."""
+    same two-write posture as `update_category_setting` above.
+
+    The Windows task goes with it. If it cannot be registered, the setting is rolled back and the
+    typed error propagates: it must never say "on" with nothing behind it. A source run has no
+    task to schedule and keeps the setting. A task that cannot be removed does no harm (the check
+    itself does nothing while alerts are off), so that is only logged."""
+    with state.lock:
+        previous = state.config.notifications.enabled
     set_notifications_enabled(state.config_path, enabled=enabled)
+    try:
+        disk_schedule.switch(
+            on=enabled,
+            exe_path=autoclean_exe_path(),
+            runner=autoclean_schtasks_runner(),
+            query_runner=autoclean_query_runner(),
+        )
+    except autoclean_schedule.NotAnInstalledBuildError:
+        logger.info("notifications.no_task_on_a_source_run")
+    except autoclean_schedule.AutoCleanScheduleError:
+        if enabled:
+            set_notifications_enabled(state.config_path, enabled=previous)
+            raise
+        logger.warning("notifications.task_not_removed", exc_info=True)
     with state.lock:
         updated_notifications = state.config.notifications.model_copy(update={"enabled": enabled})
         state.config = state.config.model_copy(update={"notifications": updated_notifications})
