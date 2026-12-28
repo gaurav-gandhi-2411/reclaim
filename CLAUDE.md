@@ -30,7 +30,9 @@ bit us. Read `docs/RESUME.md` first (it is the living checkpoint).
    `evals/` safety gates). In a worktree `uv run` would sync a new environment: run its steps through
    `.venv\Scripts\python.exe` with the worktree's `src` first on `sys.path`; the CLIP `.onnx` files must
    be real (a worktree can hold 134-byte Git LFS pointers: copy the real files from the main checkout,
-   never stage them).
+   never stage them). **Run the FULL local suite (`scripts/verify.py`'s whole file list) before
+   calling any PR ready, never a topic-picked subset** (owner-set 2026-12-27: a picked subset of
+   2,421 passing tests missed four failures that CI then found on #306).
 5. **Merge policy (owner-set 2026-10-13).** A PR that passes the global merge gate
    (`~/.claude/scripts/merge_gate.py`, rule 70a) is self-merged by the session after a
    verifier pass that tried to falsify it, with the entry added to the MERGE LOG in

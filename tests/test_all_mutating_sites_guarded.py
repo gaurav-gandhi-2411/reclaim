@@ -551,6 +551,10 @@ ALLOWLIST: dict[str, str] = {
         "UPDATE of the hash columns of existing rows (both build the literal inline), on the "
         "connection opened only by ScanIndex.__init__, which guards db_path (#150/#151)"
     ),
+    "growth.py:GrowthStore.wait_for_others": (
+        "PRAGMA busy_timeout on the connection opened only by GrowthStore.__init__, which guards "
+        "the path; it changes how long this connection waits and nothing in the file"
+    ),
     "ai/image_embeddings.py:ImageEmbeddingCache.put": (
         "SQL on a connection opened only by ImageEmbeddingCache.__init__, which guards db_path"
     ),
@@ -559,6 +563,7 @@ ALLOWLIST: dict[str, str] = {
         for name in (
             "_ensure_name_and_path_lower_columns",
             "_ensure_opaque_columns",
+            "_build_optional_index",
             "_backfill_name_and_path_lower",
             "upsert_rows",
             "begin_scan_tracking",

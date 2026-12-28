@@ -448,6 +448,25 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     3. The hand tests still owed (tray menu, tray memory, new alert text, digest button) and the time of a real weekly clean.
     4. Naming is with GG; no design or rename work until then.
     5. End the growth-alert evaluation on 15 Jan 2027.
+- 27 Dec checkpoint 36 (GG's fourth brief: build 18, exclusions through junctions, lost snapshot, one-time jumps, beta readiness).
+  - **MERGE LOG since checkpoint 35:** #305 weekly release (`0e45843`, GG, 27 Dec, a merge commit; carries #300 and #301). Main CI green on it: ci (5 jobs), eval, scale-nightly, pages.
+  - **Build 18** (`0e45843`) finished on 28 Dec 01:58: installer 308,008,511 B, SHA-256 `08254410…`, kept in `D:\reclaim-build\installers\0e45843`. Not installed: it has the same six gaps as build 17, so build 17 stays until build 19 (with the weekly release in it) passes rows 1 to 7.
+  - **Name:** the check of the last candidate ended with a trademark risk, so the identity and rename work is stopped until GG chooses. The details are private and not in this repo.
+  - **Weekly release** `release/2027-01-31` for GG (merge commit): exclusions through a junction, the lost snapshot, `BETA-READINESS.md`.
+  - **Exclusions through a junction** (`fix/exclusion-through-junction` `fa8dff0`, ADR-0058 addendum). Four data-safety reviews and two re-checks; the last verdict is safe to merge. Wide safety run on `0e727d0`: 2,421 passed, 25 skipped; the files touched after it: 662 passed. Five ways to lose data that main and every earlier build have, all fixed:
+    1. a file reached through a junction with an excluded name was offered, and could be moved to the vault;
+    2. emptying the vault deleted a folder for good although something in it had been excluded since;
+    3. a move to a vault on another drive copied excluded files through a junction to a folder above them;
+    4. a cleanup could remove the junction an exclusion is written through, which ended the exclusion;
+    5. deleting the old copy after a relocation could take something excluded that was left only there, after a confirmation that files are missing.
+  - The reviews also found faults in my own fixes, none merged: Undo refused for a whole batch, a purge blocked by the vault's own path or by a link in a copy, and a relocated folder that could not be tidied up.
+  - **A sixth way, found on 27 Dec while tracing the five in build 17:** the cleaning of the uv, pip, npm, conda and browser caches checked only the cache folder's own path against the exclusions, not what is in it, and the weekly auto-clean runs that unattended. The same branch fixes it (the cache is walked whole first). Read by name on 27 Dec, those caches hold nothing excluded, so nothing could have been lost there on that day.
+  - **The scheduled weekly auto-clean on the owner's PC is OFF since 27 Dec 23:35**, by the owner's rule (off until the build with this release is installed). Switch it on again right after that install. Its definition is saved in `D:\reclaim-build\evidence\weekly-auto-clean-task-2026-12-27.xml`.
+  - **Undo waits out a brief hold** (ADR-0048 addendum). It missed a folder once in a wide test run: Windows refused the rename and the folder stayed in the vault. Now it uses relocate's bounded retry, copies nothing if the hold lasts, says that the item is still safe in the vault, and the dashboard lists what could not be restored (it used to say nothing).
+  - **Rule from the owner:** the FULL local suite runs before a PR is called ready, never a topic-picked subset (CLAUDE.md rule 4).
+  - **Lost snapshot** (`fix/snapshot-saves-partial`, ADR-0046 addendum). The likely cause is one index query without a time limit (33 to 40 s uncached, over 172 s on a busy disk). The run now saves as it goes. A review found that my first fix kept the scan index from opening on a full disk; fixed.
+  - **One-time jumps** (`feat/forecast-level-shifts`, not pushed): 40 development seeds, false alerts 8.8% to 8.0%, on the disk with one jump 19.1% to 14.9%, missed 157 to 146 of 800. Slightly worse on weekly cleanup and very noisy disks. The run on unseen seeds is still to do.
+  - **Incident (sixth slip, read only, no change to any file):** a new test of mine made a junction to the root of D: in the test home that all tests of a worker share. A later test, the assistant's model search, followed it and read text files on the real drive until its limit of 50,000. By the order it takes and the counts, it stopped inside old `tracegauge-w*` folders, before the secrets folder and before any folder with an excluded name. Nothing was printed or stored. The test now uses no link, the nine leftover links are removed, and the test helper refuses a link to a drive root.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above

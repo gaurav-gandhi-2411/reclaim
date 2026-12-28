@@ -1642,11 +1642,13 @@ def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStor
     finally:
         if index is not None:
             index.close()
+    if index is None and index_path is not None and index_path.is_file():
+        snap.stopped = ", ".join(filter(None, (snap.stopped, growth.INDEX_UNREADABLE)))
     store.write(snap)
     partial = sum(1 for m in snap.sizes if m.partial)
     print(  # noqa: T201
         f"reclaim growth snapshot: keys={len(snap.sizes)} partial={partial} "
-        f"complete={snap.complete}"
+        f"complete={snap.complete}" + (f" missing={snap.stopped!r}" if snap.stopped else "")
     )
     return 0
 

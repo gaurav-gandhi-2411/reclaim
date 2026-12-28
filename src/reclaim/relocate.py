@@ -43,6 +43,10 @@ from reclaim.config import Config
 from reclaim.exclusion_guard import require_loaded
 from reclaim.executor import rmtree_reparse_point_safe
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
+from reclaim.rename_hold import ERROR_ACCESS_DENIED as _ERROR_ACCESS_DENIED
+from reclaim.rename_hold import ERROR_SHARING_VIOLATION as _ERROR_SHARING_VIOLATION
+from reclaim.rename_hold import RENAME_HOLD_WAITS_S as _RENAME_HOLD_WAITS_S
+from reclaim.rename_hold import is_hold as _is_hold
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.scanner import long_path
@@ -154,6 +158,9 @@ class Policy:
     # path, so a path pattern naming the original folder would no longer hit (B8 M-B). Hits
     # from either check refuse. None: only `exclusion_match` is applied.
     exclusion_match_text: Callable[[Path], str | None] | None = None
+    # `(folder, original)`: anything in `folder`, checked under the path it was moved away from
+    # (`SafetyValidator.held_tree_exclusion`), for the old copy that is about to be deleted.
+    exclusion_match_held: Callable[[Path, Path], str | None] | None = None
     hardlink_caches: tuple[Path, ...] = ()
     guided: tuple[tuple[Path, str], ...] = ()
     app_dirs: tuple[Path, ...] = ()
@@ -660,15 +667,6 @@ def _named_streams(path: str) -> list[str]:
     return sorted(names)
 
 
-_ERROR_ACCESS_DENIED = 5
-_ERROR_SHARING_VIOLATION = 32
-# Windows refuses to rename a folder (ERROR_ACCESS_DENIED) or a file (ERROR_SHARING_VIOLATION)
-# while another handle is open under it. A virus scanner or indexer opens what was just written
-# for a few ms to a few hundred ms; a rename that fails in that window succeeds moments later.
-# Seconds of waiting in total, so a program that really holds the folder is still reported.
-_RENAME_HOLD_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8)
-
-
 def _rename_once(src: str, dst: str) -> None:
     assert_not_real_profile_under_pytest(src, operation="rename")
     assert_not_real_profile_under_pytest(dst, operation="rename onto")
@@ -708,11 +706,6 @@ def _replace_file(tmp: str, path: str) -> None:
         else:
             return
     os.replace(tmp, path)  # noqa: PTH105
-
-
-def _is_hold(exc: OSError) -> bool:
-    """A Windows access-denied / sharing-violation: what a brief third-party hold looks like."""
-    return getattr(exc, "winerror", None) in (_ERROR_ACCESS_DENIED, _ERROR_SHARING_VIOLATION)
 
 
 # ------------------------------------------------------------------ trees
@@ -1020,6 +1013,7 @@ def default_policy(
         exclusion_match_text=lambda path: validator.exclusion_match(
             path, is_dir=True, lexical=True
         ),
+        exclusion_match_held=validator.held_tree_exclusion,
         protected=validator.path_is_protected_root,
         hardlink_caches=hardlink,
         guided=tuple(guided),
@@ -2652,7 +2646,18 @@ def _refuse_if_excluded(journal: Journal, policy: Policy) -> None:
 
     The original path is a junction by now, and `exclusion_match` resolves it to the target's
     path; so the journaled path text is checked as well, without following the junction, and
-    so is the old copy's path with its `.reclaim-moved` suffix mapped back to it (B8 M-B)."""
+    so is the old copy's path with its `.reclaim-moved` suffix mapped back to it (B8 M-B).
+    That walks the moved folder behind the junction, so what is only left in the old copy is
+    checked under its original path on its own."""
+    if (
+        policy.exclusion_match_held is not None
+        and _exists(journal.moved)
+        and policy.exclusion_match_held(Path(journal.moved), Path(journal.source)) is not None
+    ):
+        raise RelocateError(
+            f"{journal.moved} is, or contains, an excluded project; nothing deleted. Take it off "
+            "the exclusion list first if the old copy may go"
+        )
     for path in (journal.source, journal.moved):
         if _exists(path) and policy.exclusion_match(Path(path)) is not None:
             raise RelocateError(

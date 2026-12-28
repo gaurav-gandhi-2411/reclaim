@@ -30,7 +30,7 @@ from reclaim.models import (
     Verdict,
     is_below_opaque_dir,
 )
-from reclaim.safety import SafetyValidator, first_matching_pattern
+from reclaim.safety import RealFolders, SafetyValidator, first_matching_pattern
 from reclaim.scanner import long_path
 
 logger = structlog.get_logger(__name__)
@@ -997,6 +997,7 @@ def find_duplicate_clusters(
     # The qualifying-size subquery is expensive (15-60 s on a real index): run it once, not per
     # fetch. Each fetch below is a short SELECT consumed in full before anything is written, so
     # no cursor is ever open across a flush (and none can be left open by a cancel unwinding).
+    folders = RealFolders(exclusion_patterns) if exclusion_patterns else None
     qualifying_sizes = index.duplicate_qualifying_sizes(min_reclaim_bytes=min_reclaim_bytes)
     try:
         for sizes in _fetch_chunks(qualifying_sizes):
@@ -1006,11 +1007,12 @@ def find_duplicate_clusters(
                 # A file inside a dependency tree is neither removed nor the copy that is kept.
                 # (bounded by this one bucket)
                 members = [m for m in members_iter if not is_below_opaque_dir(m.path)]
-                if exclusion_patterns:
+                if folders is not None:
                     members = [
                         m
                         for m in members
                         if first_matching_pattern(m.path, exclusion_patterns) is None
+                        and not folders.excluded_file(m.path.as_posix())
                     ]
                 window.append((size, members))
                 window_files += len(members)

@@ -35,6 +35,11 @@ def open_index_read_only(index_path: Path) -> ScanIndex | None:
         return None
 
 
+# Windows stops the task after 15 minutes: this, the index step's 4 and the waits have to fit.
+_MAX_WALK_S = 480.0
+_LAST_SAVE_WAIT_S = 30.0  # everything is measured by then, so it is worth a wait
+
+
 def scheduled_snapshot(
     config: Config,
     store_path: Path,
@@ -45,7 +50,9 @@ def scheduled_snapshot(
     env_factory: EnvFactory = growth.environment_from_config,
 ) -> str:
     """Takes one snapshot when `[growth] enabled` and the last one is at least
-    `min_interval_hours` old. Returns "disabled" | "not_due" | "taken" | "failed". The snapshot
+    `min_interval_hours` old. Returns "disabled" | "not_due" | "taken" | "partial" (the
+    dependency folders could not be read in time) | "failed". The snapshot is saved as it goes
+    along, so a run that is killed leaves what it had, with the step it was in. It
     is bounded by `[growth] budget_seconds` / `budget_entries` (default 120 s / 3M entries).
     `collect`/`env_factory` are the seams tests replace with fakes."""
     if not config.growth.enabled:
@@ -62,15 +69,33 @@ def scheduled_snapshot(
             env = env_factory(config)
             if index_path is not None and index_path.is_file():
                 index = open_index_read_only(index_path)
+            saved: list[int] = []
+
+            def save(part: growth.Snapshot) -> None:
+                saved[:] = [store.write(part, replaces=saved[0] if saved else None)]
+
+            def save_early(part: growth.Snapshot) -> None:
+                try:
+                    save(part)
+                except sqlite3.Error:  # e.g. held by another program: the next save has it all
+                    logger.warning("growth.early_save_failed", exc_info=True)
+
             snap = collect(
                 env,
                 last_seen=store.last_seen(),
                 index=index,
-                budget_s=config.growth.budget_seconds,
+                budget_s=min(config.growth.budget_seconds, _MAX_WALK_S),
                 budget_entries=config.growth.budget_entries,
+                save=save_early,
             )
-            store.write(snap)
-            return "taken"
+            if index is None and index_path is not None and index_path.is_file():
+                snap.stopped = ", ".join(filter(None, (snap.stopped, growth.INDEX_UNREADABLE)))
+            store.wait_for_others(_LAST_SAVE_WAIT_S)
+            save(snap)
+            if growth.STOPPED_INDEX not in snap.stopped:
+                return "taken"  # a walk that used up its budget is ordinary: see ADR-0046
+            logger.warning("growth.snapshot_partial", missing=snap.stopped)
+            return "partial"
     except Exception:  # a growth failure must never break the disk-space check
         logger.warning("growth.scheduled_snapshot_failed", exc_info=True)
         return "failed"
