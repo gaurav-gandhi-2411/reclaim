@@ -2705,3 +2705,44 @@ def test_launch_with_watch_stays_until_the_end_and_passes_the_result_on(
     monkeypatch.setattr(dj.time, "sleep", lambda _s: _watched(tmp_path, "failed"))
     argv = ["launch", "--name", "w", "--cwd", str(tmp_path), "--watch", "--expect-line", "ok"]
     assert dj.main([*argv, "--", "tool"]) == 1
+
+
+@pytest.mark.parametrize("error", [PermissionError("held mid-replace"), TypeError("not a dict")])
+def test_wait_counts_only_unreadable_polls_in_a_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _watched(tmp_path, "done")
+    limit = dj.WAIT_STALE_POLLS
+    answers: list[int | Exception] = [error] * (limit - 1) + [2] + [error] * (limit - 1) + [0]
+
+    def status(_a: object) -> int:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(dj, "status", status)
+    monkeypatch.setattr(dj.time, "sleep", lambda _s: None)
+    assert dj.main(["wait", "w"]) == 0
+    assert answers == []
+
+
+def test_wait_ends_with_the_orphan_code_and_shows_the_end_of_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _watched(tmp_path, "running")
+    (job / "output.log").write_text("\n".join(f"line {i}" for i in range(1, 21)), encoding="utf-8")
+    monkeypatch.setattr(dj, "status", lambda _a: 4)
+    monkeypatch.setattr(dj.time, "sleep", lambda _s: pytest.fail("a proved orphan has ended"))
+    assert dj.main(["wait", "w"]) == 4
+    out = capsys.readouterr().out
+    assert "line 20" in out and "line 16" in out and "line 15" not in out
+
+
+def test_wait_refuses_names_it_cannot_watch(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(dj.time, "sleep", lambda _s: pytest.fail("nothing to wait for"))
+    assert dj.main(["wait", "../elsewhere"]) == 2
+    assert dj.main(["wait", "nope"]) == 1
+    assert "no job named nope" in capsys.readouterr().err

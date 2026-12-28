@@ -175,7 +175,7 @@ def _say(msg: str, *, err: bool = False) -> None:
     cp1252 here): such characters are backslash-escaped instead."""
     stream = sys.stderr if err else sys.stdout
     try:
-        print(msg, file=stream)
+        print(msg, file=stream, flush=True)  # a watcher can be ended at any moment
     except UnicodeEncodeError:
         enc = getattr(stream, "encoding", None) or "ascii"
         print(msg.encode(enc, "backslashreplace").decode(enc), file=stream)
@@ -1407,13 +1407,17 @@ def wait(a: argparse.Namespace) -> int:
     returned: a watcher that never returns would be as silent as none."""
     if not valid_name(a.name):
         return 2
+    spec = JOBS_ROOT / a.name / "spec.json"
+    if not spec.is_file():
+        _say(f"no job named {a.name}", err=True)
+        return 1
     stale = 0
     while True:
         shown = io.StringIO()
         try:
             with contextlib.redirect_stdout(shown):
-                rc = status(a)
-        except (OSError, ValueError, KeyError) as e:
+                rc = status(a) if spec.is_file() else 3  # 3: the jobs folder went away
+        except (OSError, ValueError, KeyError, TypeError) as e:
             rc = 3
             shown.write(f"status unreadable: {e}")
         stale = stale + 1 if rc == 3 else 0
