@@ -7,12 +7,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from reclaim import growth_schedule, task_health
+from reclaim import disk_schedule, growth_schedule, task_health
 from reclaim.api import task_health_api
 
 _ROOT = Path(__file__).parent.parent
 _PS1 = (_ROOT / "packaging" / "smoke" / "run_frozen_smoke_suite.ps1").read_text(encoding="utf-8")
-_ISS = (_ROOT / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
 
 
 def _function_body() -> str:
@@ -125,7 +124,7 @@ def test_the_hardcoded_interval_matches_what_the_tasks_are_registered_with() -> 
     match = re.search(r"^\$TaskIntervalHours = (\d+)$", _PS1, re.MULTILINE)
     assert match is not None
     assert int(match.group(1)) == int(task_health.INTERVAL_HOURS) == 4
-    assert "<Interval>PT4H</Interval>" in _ISS
+    assert disk_schedule._REPEAT_INTERVAL == "PT4H"
     assert growth_schedule._REPEAT_INTERVAL == "PT4H"
 
 

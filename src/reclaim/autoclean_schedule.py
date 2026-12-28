@@ -117,9 +117,12 @@ def build_task_xml(
     workdir: str,
     task_description: str = TASK_DESCRIPTION,
     user_id: str | None = None,
+    *,
+    enabled: bool = True,
 ) -> bytes:
     """The task definition as the exact bytes `schtasks /create /xml` accepts: UTF-16LE with a
-    BOM. Every interpolated value is XML-escaped (a username/path may contain `&`)."""
+    BOM. Every interpolated value is XML-escaped (a username/path may contain `&`).
+    `enabled=False` is the "Disable" of Task Scheduler: registered, but never started."""
     logon_user = user_id if user_id is not None else current_user_id()
     xml = (
         '<?xml version="1.0" encoding="UTF-16"?>\r\n'
@@ -148,6 +151,7 @@ def build_task_xml(
         "    </Principal>\r\n"
         "  </Principals>\r\n"
         "  <Settings>\r\n"
+        f"    <Enabled>{str(enabled).lower()}</Enabled>\r\n"
         "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
         "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
         "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
@@ -261,13 +265,14 @@ def register_task(
     username: str | None = None,
     runner: SchtasksRunner = run_schtasks,
     diag_log_path: Path | None = None,
+    enabled: bool = True,
 ) -> str:
     """Creates (or overwrites, `/f`) this account's weekly task. Returns the task name.
     Raises `NotAnInstalledBuildError` (dev run, no explicit exe) or `TaskRegistrationError`."""
     exe = resolve_exe_path(exe_path)
     name = task_name(username)
     diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
-    xml_bytes = build_task_xml(str(exe), str(exe.parent))
+    xml_bytes = build_task_xml(str(exe), str(exe.parent), enabled=enabled)
     assert_not_real_profile_under_pytest(tempfile.gettempdir(), operation="write the task XML")
     fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="reclaim_autoclean_task_")
     try:

@@ -11,21 +11,21 @@ from __future__ import annotations
 #
 # Everything schtasks-related is reused from `autoclean_schedule` (same XML encoding rules, same
 # injectable runners that refuse to run for real under pytest, same typed status query); only the
-# task definition and the name differ. Registered (never deleted) by `reclaim growth
-# reconcile-task`, which the installer runs on every install/upgrade, whatever `[growth] enabled`
-# says: `growth snapshot --scheduled` itself does no growth IO while growth is off, so turning it
-# on later takes effect without a reinstall. Removal is the uninstaller's job
-# (`UnregisterGrowthTask` in packaging/reclaim.iss, which has the ownership guard). A task of the
-# same name owned by another still-present install is left alone (the installer's BM3 rule).
+# task definition and the name differ. `reclaim growth reconcile-task`, which the installer runs on
+# every install/upgrade, makes the task follow `[growth] enabled` (owner decision 28 Dec 2026):
+# on = registered, off = not registered. A task the user disabled in Windows stays disabled, and a
+# task of the same name owned by another still-present install is left alone (the installer's BM3
+# rule). `plan_reconcile` below decides that for every Reclaim task.
 import contextlib
 import getpass
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from xml.sax.saxutils import escape
 
 import structlog
@@ -55,6 +55,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 TASK_NAME_PREFIX = "Reclaim Growth Snapshot"
+LABEL = "growth snapshot"  # how messages and the diagnostic log name this task
 TASK_ARGUMENTS = "growth snapshot --scheduled"
 TASK_DESCRIPTION = (
     "Reclaim: periodic read-only disk growth snapshot (folder sizes into data/growth.sqlite3, "
@@ -82,7 +83,11 @@ _EXECUTION_TIME_LIMIT = "PT15M"
 
 def task_name(username: str | None = None) -> str:
     """`Reclaim Growth Snapshot (<username>)`, same per-account shape as the other two tasks."""
-    return f"{TASK_NAME_PREFIX} ({username if username is not None else getpass.getuser()})"
+    return per_account_name(TASK_NAME_PREFIX, username)
+
+
+def per_account_name(prefix: str, username: str | None) -> str:
+    return f"{prefix} ({username if username is not None else getpass.getuser()})"
 
 
 def build_task_xml(
@@ -90,6 +95,8 @@ def build_task_xml(
     workdir: str,
     task_description: str = TASK_DESCRIPTION,
     user_id: str | None = None,
+    *,
+    enabled: bool = True,
 ) -> bytes:
     """The task definition as the exact bytes `schtasks /create /xml` accepts: UTF-16LE with a
     BOM (a UTF-8 file is rejected). Every interpolated value is XML-escaped. The sign-in and
@@ -129,6 +136,7 @@ def build_task_xml(
         "    </Principal>\r\n"
         "  </Principals>\r\n"
         "  <Settings>\r\n"
+        f"    <Enabled>{str(enabled).lower()}</Enabled>\r\n"
         "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
         "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
         "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
@@ -147,20 +155,22 @@ def build_task_xml(
     return b"\xff\xfe" + xml.encode("utf-16-le")
 
 
-def _resolve_exe(exe_path: Path | None) -> Path:
+def resolve_exe(exe_path: Path | None) -> Path:
     # Not autoclean's `resolve_exe_path`: its error text names the weekly auto-clean.
     if exe_path is not None:
         return exe_path
     exe_dir = compiled_exe_dir()
     if exe_dir is None:
         raise NotAnInstalledBuildError(
-            "The growth snapshot task can only be scheduled from the installed Reclaim app "
+            "Background tasks can only be scheduled from the installed Reclaim app "
             "(reclaim.exe). This is a source/development run with no executable to schedule."
         )
     return exe_dir / EXE_NAME
 
 
-def _append_diag(action: str, command: str, outcome: SchtasksOutcome, diag_log_path: Path) -> None:
+def _append_diag(
+    label: str, action: str, command: str, outcome: SchtasksOutcome, diag_log_path: Path
+) -> None:
     """Appends to the shared `task_registration_diagnostic.log` (autoclean's own writer stamps its
     entries as the weekly auto-clean, which would mislabel these)."""
     stamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
@@ -169,7 +179,7 @@ def _append_diag(action: str, command: str, outcome: SchtasksOutcome, diag_log_p
         diag_log_path.parent.mkdir(parents=True, exist_ok=True)
         with diag_log_path.open("a", encoding="utf-8") as fh:
             fh.write(
-                f"Reclaim growth snapshot task -- {stamp}Z\n"
+                f"Reclaim {label} task -- {stamp}Z\n"
                 f"ACTION: {action} ({command})\n"
                 f"EXIT CODE: {outcome.returncode}\n"
                 f"Captured output:\n{outcome.output}\n\n"
@@ -179,11 +189,13 @@ def _append_diag(action: str, command: str, outcome: SchtasksOutcome, diag_log_p
 
 
 def _run_logged(
-    action: str, argv: list[str], runner: SchtasksRunner, diag_log_path: Path
+    label: str, action: str, argv: list[str], runner: SchtasksRunner, diag_log_path: Path
 ) -> SchtasksOutcome:
     outcome = runner(argv)
-    logger.info("growth_schedule.schtasks", action=action, returncode=outcome.returncode)
-    _append_diag(action, f"schtasks {' '.join(argv)}", outcome, diag_log_path)
+    logger.info(
+        "growth_schedule.schtasks", task=label, action=action, returncode=outcome.returncode
+    )
+    _append_diag(label, action, f"schtasks {' '.join(argv)}", outcome, diag_log_path)
     return outcome
 
 
@@ -193,30 +205,39 @@ def register_task(
     username: str | None = None,
     runner: SchtasksRunner = run_schtasks,
     diag_log_path: Path | None = None,
+    enabled: bool = True,
 ) -> str:
     """Creates (or overwrites, `/f`) this account's snapshot task. Returns the task name.
     Raises `NotAnInstalledBuildError` (dev run, no explicit exe) or `TaskRegistrationError`."""
-    exe = _resolve_exe(exe_path)
+    exe = resolve_exe(exe_path)
     name = task_name(username)
     diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
-    xml_bytes = build_task_xml(str(exe), str(exe.parent))
+    xml_bytes = build_task_xml(str(exe), str(exe.parent), enabled=enabled)
+    create_task(LABEL, name, xml_bytes, runner=runner, diag=diag)
+    return name
+
+
+def create_task(
+    label: str, name: str, xml_bytes: bytes, *, runner: SchtasksRunner, diag: Path
+) -> None:
+    """Creates or overwrites the task `name`; raises `TaskRegistrationError`."""
     assert_not_real_profile_under_pytest(tempfile.gettempdir(), operation="write the task XML")
-    fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="reclaim_growth_task_")
+    fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="reclaim_task_")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(xml_bytes)
-        outcome = _run_logged("create", ["/create", "/tn", name, "/xml", tmp, "/f"], runner, diag)
+        argv = ["/create", "/tn", name, "/xml", tmp, "/f"]
+        outcome = _run_logged(label, "create", argv, runner, diag)
     finally:
         with contextlib.suppress(OSError):
             Path(tmp).unlink()
     if outcome.returncode != 0:
         raise TaskRegistrationError(
-            f"Could not register the growth snapshot task (schtasks exit "
+            f"Could not register the {label} task (schtasks exit "
             f"{outcome.returncode}): {outcome.output.strip()[:300]}. Details: {diag}",
             returncode=outcome.returncode,
             output=outcome.output,
         )
-    return name
 
 
 def query_task(
@@ -227,14 +248,17 @@ def query_task(
 ) -> TaskStatus:
     """Typed, locale-independent status (autoclean's query script and parser, this task's name).
     Not registered = `registered=False`; a failed/garbled query raises `TaskQueryError`."""
-    name = task_name(username)
     diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
+    return _query(LABEL, task_name(username), runner=runner, diag=diag)
+
+
+def _query(label: str, name: str, *, runner: PowerShellRunner, diag: Path) -> TaskStatus:
     outcome = runner(_QUERY_SCRIPT, name)
     logger.info("growth_schedule.query", returncode=outcome.returncode)
     if outcome.returncode != 0:
-        _append_diag("query", "powershell Get-ScheduledTask", outcome, diag)
+        _append_diag(label, "query", "powershell Get-ScheduledTask", outcome, diag)
         raise TaskQueryError(
-            f"Could not query the growth snapshot task (powershell exit "
+            f"Could not query the {label} task (powershell exit "
             f"{outcome.returncode}): {outcome.output.strip()[:300]}. Details: {diag}"
         )
     return parse_query_json(name, outcome.output)
@@ -249,15 +273,21 @@ def unregister_task(
 ) -> bool:
     """Deletes this account's task. Idempotent: False when there was nothing to delete, True when
     removed; raises `TaskRegistrationError` if it exists but cannot be removed."""
-    name = task_name(username)
     diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
-    outcome = _run_logged("delete", ["/delete", "/tn", name, "/f"], runner, diag)
+    name = task_name(username)
+    return delete_task(LABEL, name, runner=runner, query_runner=query_runner, diag=diag)
+
+
+def delete_task(
+    label: str, name: str, *, runner: SchtasksRunner, query_runner: PowerShellRunner, diag: Path
+) -> bool:
+    outcome = _run_logged(label, "delete", ["/delete", "/tn", name, "/f"], runner, diag)
     if outcome.returncode == 0:
         return True
-    if not query_task(username=username, runner=query_runner, diag_log_path=diag).registered:
+    if not _query(label, name, runner=query_runner, diag=diag).registered:
         return False
     raise TaskRegistrationError(
-        f"Could not remove the growth snapshot task (schtasks exit {outcome.returncode}): "
+        f"Could not remove the {label} task (schtasks exit {outcome.returncode}): "
         f"{outcome.output.strip()[:300]}. Details: {diag}",
         returncode=outcome.returncode,
         output=outcome.output,
@@ -273,56 +303,116 @@ def reconcile_task(
     query_runner: PowerShellRunner | None = None,
     diag_log_path: Path | None = None,
 ) -> str:
-    """Registers (or refreshes, `/f`) this install's task. It NEVER deletes.
-
-    `[growth] enabled` is deliberately not a gate: the scheduled command itself does no growth IO
-    while growth is off, and a task registered up front means turning growth on later needs no
-    reinstall. Exception (the installer's BM3 rule): when a task of this name already exists whose
-    <Command> is a different exe that still exists on disk, it belongs to another install and is
-    left alone; if the owner cannot be determined the task is not overwritten either (fail
-    closed). An owner path that no longer exists is orphaned and does not block.
+    """Makes this install's task follow `[growth] enabled`, as `plan_reconcile` decides.
 
     Returns a one-line human status. A source/dev run (no exe to schedule) and the skip cases are
     reported, not raised. Real schtasks failures raise `TaskRegistrationError`. The runners
     default to None and are resolved here at call time (not as default arguments) so a test
     can substitute the module-level seams."""
-    runner = runner if runner is not None else run_schtasks
-    query_runner = query_runner if query_runner is not None else run_powershell
+    return follow_setting(
+        LABEL,
+        task_name(username),
+        build_task_xml,
+        wanted=config.growth.enabled,
+        off_text="growth is off in config.toml",
+        exe_path=exe_path,
+        runner=runner if runner is not None else run_schtasks,
+        query_runner=query_runner if query_runner is not None else run_powershell,
+        diag_log_path=diag_log_path,
+    )
+
+
+def follow_setting(
+    label: str,
+    name: str,
+    build_xml: Callable[..., bytes],
+    *,
+    wanted: bool,
+    off_text: str,
+    exe_path: Path | None,
+    runner: SchtasksRunner,
+    query_runner: PowerShellRunner,
+    diag_log_path: Path | None,
+) -> str:
+    """Carries out `plan_reconcile` for one task; returns the one-line status."""
     diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
     try:
-        exe = _resolve_exe(exe_path)
+        exe = resolve_exe(exe_path)
     except NotAnInstalledBuildError as exc:
         return f"nothing to do -- {exc}"
-    name = task_name(username)
+    plan = plan_reconcile(name, exe, wanted=wanted, runner=runner, query_runner=query_runner)
+    if plan.action == "leave":
+        record_failure(plan.message, diag_log_path=diag, label=label)
+        return plan.message
+    if plan.action == "remove":
+        delete_task(label, name, runner=runner, query_runner=query_runner, diag=diag)
+    if plan.action in ("remove", "nothing"):
+        return f"{off_text}, so the task '{name}' is not registered."
+    xml = build_xml(str(exe), str(exe.parent), enabled=plan.enabled)
+    create_task(label, name, xml, runner=runner, diag=diag)
+    return f"{label} task '{name}' is up to date{plan.note}."
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """What an install or upgrade does with one task. "nothing": not wanted and not there."""
+
+    action: Literal["register", "remove", "nothing", "leave"]
+    enabled: bool = True
+    message: str = ""
+
+    @property
+    def note(self) -> str:
+        return "" if self.enabled else " and stays disabled, as set in Task Scheduler"
+
+
+def plan_reconcile(
+    name: str,
+    exe: Path,
+    *,
+    wanted: bool,
+    runner: SchtasksRunner,
+    query_runner: PowerShellRunner,
+) -> Plan:
+    """The one rule for every Reclaim task on install/upgrade (owner decision 28 Dec 2026).
+
+    `wanted` is the app's own setting: off = the task goes, on = it is registered with the current
+    definition, and stays disabled if the user disabled it in Windows. A task whose <Command> is a
+    different exe that still exists belongs to another install and is left alone (the installer's
+    BM3 rule); an owner path that no longer exists is orphaned and does not block. If the task
+    cannot be read it is left as it is: overwriting could enable what the user disabled. Only
+    when schtasks itself finds no such task is there nothing to protect, so a PC where PowerShell
+    does not run still gets its tasks on a first install."""
     owner = _registered_command(name, query_runner)
+    if owner.state == "unknown" and runner(["/query", "/tn", name]).returncode == 1:
+        owner = _Owner("absent")
+    if owner.state == "absent":
+        return Plan("register" if wanted else "nothing")
     if owner.state == "unknown":
-        message = (
-            f"could not tell whether the task '{name}' belongs to another install "
-            f"({owner.detail}); not overwriting it."
+        return Plan(
+            "leave",
+            message=f"could not tell whether the task '{name}' belongs to another install or was "
+            f"disabled in Windows ({owner.detail}); not overwriting it.",
         )
-        record_failure(message, diag_log_path=diag)
-        return message
-    if owner.state == "registered" and not _same_exe(owner.path, exe):
+    if not _same_exe(owner.path, exe):
         other = Path(owner.path)
         if other.is_file():
-            message = f"task '{name}' is owned by another install at {other}; not overwritten."
-            record_failure(message, diag_log_path=diag)
-            return message
+            return Plan(
+                "leave",
+                message=f"task '{name}' is owned by another install at {other}; not overwritten.",
+            )
         # "Not a file" proves an orphan only on a local drive that is there: an owner on a
         # network share, or on a drive letter that is disconnected right now, may be a present
         # install we just cannot see. Fail closed.
         anchor = PureWindowsPath(owner.path).anchor
         if anchor.startswith("\\\\") or not Path(anchor).exists():
-            message = (
-                f"could not tell whether the task '{name}' belongs to another install "
+            return Plan(
+                "leave",
+                message=f"could not tell whether the task '{name}' belongs to another install "
                 f"(its owner {other} is on a network share or a drive that is not available); "
-                "not overwriting it."
+                "not overwriting it.",
             )
-            record_failure(message, diag_log_path=diag)
-            return message
-    registered = register_task(exe_path=exe, username=username, runner=runner, diag_log_path=diag)
-    note = "" if config.growth.enabled else " Growth is off in config.toml: it does nothing yet."
-    return f"growth snapshot task '{registered}' is up to date.{note}"
+    return Plan("register", enabled=owner.enabled) if wanted else Plan("remove")
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,6 +423,7 @@ class _Owner:
     state: str
     path: str = ""
     detail: str = ""
+    enabled: bool = True
 
 
 # Typed owner lookup, same pattern as autoclean's QUERY_SCRIPT: UTF-8 stdout (schtasks text is
@@ -360,7 +451,9 @@ _OWNER_SCRIPT = (
     "if (-not $t) { '{\"registered\":false}'; exit 0 }; "
     "$a = @($t.Actions); "
     "$c = $null; if ($a.Count -ge 1) { $c = [string]$a[0].Execute }; "
-    "[ordered]@{ registered = $true; actions = $a.Count; command = $c } "
+    "[ordered]@{ registered = $true; actions = $a.Count; command = $c; "
+    # Settings.Enabled, not State: a task disabled while it runs still says Running.
+    "enabled = [bool]$t.Settings.Enabled } "
     "| ConvertTo-Json -Compress"
 )
 _UNREADABLE_CHARS = ("?", "\ufffd")  # a code-page-mangled path: its existence check proves nothing
@@ -391,7 +484,10 @@ def _parse_owner(text: str) -> _Owner:
     # existence check would wrongly report a present install as gone: fail closed.
     if "%" in path or not PureWindowsPath(path).is_absolute():
         return _Owner("unknown", detail="the task's command is not a plain absolute path")
-    return _Owner("registered", path)
+    enabled = data.get("enabled")
+    if not isinstance(enabled, bool):
+        return _Owner("unknown", detail="the task does not say whether it is enabled")
+    return _Owner("registered", path, enabled=enabled)
 
 
 def _registered_command(name: str, query_runner: PowerShellRunner) -> _Owner:
@@ -413,9 +509,9 @@ def _same_exe(owner: str, exe: Path) -> bool:
         )
 
 
-def record_failure(message: str, *, diag_log_path: Path | None = None) -> None:
+def record_failure(message: str, *, diag_log_path: Path | None = None, label: str = LABEL) -> None:
     """Appends a reconcile problem that happened outside any schtasks call (invalid config,
     elevated, not an installed build, an owner we must not overwrite) to the shared diagnostic
     log: the installer's [Run] step is hidden, so stderr is never seen."""
     diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
-    _append_diag("reconcile", message, SchtasksOutcome(1, message), diag)
+    _append_diag(label, "reconcile", message, SchtasksOutcome(1, message), diag)

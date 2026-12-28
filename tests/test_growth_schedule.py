@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from reclaim import cli, growth, growth_schedule
+from reclaim import cli, disk_schedule, growth, growth_schedule
 from reclaim.autoclean_schedule import SchtasksOutcome
 from reclaim.config import Config, GrowthConfig
 from reclaim.growth import Measurement, Root, Snapshot
@@ -201,7 +201,7 @@ def _owner(command: str | None, *, actions: int = 1, registered: bool = True) ->
     """The typed owner query's UTF-8 JSON answer for a task whose action runs `command`."""
     if not registered:
         return FakeQuery(_ABSENT)
-    body = json.dumps({"registered": True, "actions": actions, "command": command})
+    body = json.dumps({"registered": True, "actions": actions, "command": command, "enabled": True})
     return FakeQuery(SchtasksOutcome(0, body))
 
 
@@ -234,16 +234,13 @@ def test_reconcile_registers_when_growth_is_enabled(tmp_path: Path) -> None:
     assert [c[0] for c in fake.calls] == ["/create"]
 
 
-def test_reconcile_registers_even_when_growth_is_disabled_and_never_deletes(
-    tmp_path: Path,
-) -> None:
-    # Enabling growth later must work without a reinstall: the run-time `--scheduled` is the gate.
+def test_reconcile_registers_nothing_while_growth_is_off(tmp_path: Path) -> None:
     fake = FakeSchtasks()
 
     status = _reconcile(tmp_path, fake, enabled=False)
 
-    assert "up to date" in status and "Growth is off" in status
-    assert [c[0] for c in fake.calls] == ["/create"]
+    assert "growth is off" in status and "not registered" in status
+    assert fake.calls == []
 
 
 def test_reconcile_refreshes_its_own_task(tmp_path: Path) -> None:
@@ -367,6 +364,8 @@ def test_reconcile_overwrites_a_task_whose_owner_path_no_longer_exists(tmp_path:
         _owner("reclaim.exe").outcome,
         _owner("Reclaim\\reclaim.exe").outcome,
         SchtasksOutcome(0, json.dumps({"registered": True, "actions": True, "command": "x"})),
+        # Ours, but it does not say whether the user disabled it.
+        SchtasksOutcome(0, json.dumps({"registered": True, "actions": 1, "command": str(_EXE)})),
     ],
 )
 def test_reconcile_fails_closed_when_the_owner_cannot_be_read(
@@ -377,8 +376,21 @@ def test_reconcile_fails_closed_when_the_owner_cannot_be_read(
     status = _reconcile(tmp_path, fake, query=FakeQuery(answer))
 
     assert "could not tell" in status and "not overwriting" in status
-    assert fake.calls == []
+    assert [c[0] for c in fake.calls] == ["/query"]  # there: read, never written
     assert "could not tell" in (tmp_path / "diag.log").read_text(encoding="utf-8")
+
+
+def test_a_first_install_gets_its_task_where_powershell_does_not_run(tmp_path: Path) -> None:
+    class NoSuchTask(FakeSchtasks):
+        def __call__(self, argv: Sequence[str]) -> SchtasksOutcome:
+            super().__call__(argv)
+            return SchtasksOutcome(1 if argv[0] == "/query" else 0, "")
+
+    fake = NoSuchTask()
+    status = _reconcile(tmp_path, fake, query=FakeQuery(SchtasksOutcome(-1, "blocked")))
+
+    assert "up to date" in status
+    assert [c[0] for c in fake.calls] == ["/query", "/create"]
 
 
 def test_owner_query_passes_the_task_name_out_of_band_and_forces_utf8() -> None:
@@ -416,11 +428,16 @@ def test_reconcile_does_not_overwrite_an_owner_it_cannot_see(
     assert fake.calls == []
 
 
-def test_reconcile_never_issues_a_delete(tmp_path: Path) -> None:
+def test_reconcile_deletes_only_its_own_task_and_only_while_growth_is_off(tmp_path: Path) -> None:
     present = _present_exe(tmp_path)
+    fake = FakeSchtasks()
+    _reconcile(tmp_path, fake, enabled=False, query=_owner(str(_EXE)))
+    assert [c[0] for c in fake.calls] == ["/delete"]
+    fake = FakeSchtasks()
+    _reconcile(tmp_path, fake, enabled=True, query=_owner(str(_EXE)))
+    assert [c[0] for c in fake.calls] == ["/create"]
     queries = [
         FakeQuery(_ABSENT),
-        _owner(str(_EXE)),
         _owner(str(present)),
         FakeQuery(SchtasksOutcome(0, "garbage")),
     ]
@@ -456,9 +473,8 @@ def _iso_hms_seconds(boundary: str) -> int:
 
 
 def _disk_task_start_boundary() -> str:
-    found = re.findall(r"<StartBoundary>([^<]+)</StartBoundary>", _ISS.read_text(encoding="utf-8"))
-    assert len(found) == 1, found
-    return found[0]
+    root = _root(disk_schedule.build_task_xml(str(_EXE), str(_EXE.parent)))
+    return _text(root, "t:Triggers/t:TimeTrigger/t:StartBoundary")
 
 
 def _newest_sample_age_at_check_seconds() -> int:
@@ -536,7 +552,7 @@ def test_cli_reconcile_task_registers_and_exits_zero(
     assert "up to date" in capsys.readouterr().out
 
 
-def test_cli_reconcile_task_registers_but_never_deletes_when_growth_is_off(
+def test_cli_reconcile_task_registers_nothing_when_growth_is_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = FakeSchtasks()
@@ -546,7 +562,7 @@ def test_cli_reconcile_task_registers_but_never_deletes_when_growth_is_off(
 
     assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 0
 
-    assert [c[0] for c in fake.calls] == ["/create"]
+    assert fake.calls == []
 
 
 def test_cli_reconcile_task_registration_error_exits_nonzero_with_message(
@@ -559,7 +575,7 @@ def test_cli_reconcile_task_registration_error_exits_nonzero_with_message(
     assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 1
 
     err = capsys.readouterr().err
-    assert "could not update the snapshot task" in err and "Access is denied" in err
+    assert "could not update the growth snapshot task" in err and "Access is denied" in err
 
 
 def test_cli_reconcile_task_logs_an_invalid_config_to_the_diagnostic_log(

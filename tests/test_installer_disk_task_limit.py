@@ -9,11 +9,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from reclaim import growth_schedule
+from reclaim import disk_schedule, growth_schedule
 from reclaim.config import GrowthConfig
 
 _ISS = Path(__file__).parent.parent / "packaging" / "reclaim.iss"
 _EXPECTED_LIMIT = "PT2M"
+
+
+def _disk_task_xml() -> str:
+    return disk_schedule.build_task_xml(r"C:\R\reclaim.exe", r"C:\R").decode("utf-16")
 
 
 def _iso_duration_seconds(value: str) -> int:
@@ -24,14 +28,25 @@ def _iso_duration_seconds(value: str) -> int:
 
 
 def test_disk_space_task_limit_is_two_minutes() -> None:
-    text = _ISS.read_text(encoding="utf-8")
-    limits = re.findall(r"<ExecutionTimeLimit>([^<]+)</ExecutionTimeLimit>", text)
+    limits = re.findall(r"<ExecutionTimeLimit>([^<]+)</ExecutionTimeLimit>", _disk_task_xml())
     assert limits == [_EXPECTED_LIMIT], f"expected the one disk task limit, found {limits}"
 
 
 def test_disk_space_task_command_never_includes_the_snapshot() -> None:
+    assert "<Arguments>check-disk-space</Arguments>" in _disk_task_xml()
+
+
+def test_the_installer_leaves_registration_to_the_app() -> None:
+    # Its own registration switched a task the user had disabled back on (28 Dec 2026).
     text = _ISS.read_text(encoding="utf-8")
-    assert "<Arguments>check-disk-space</Arguments>" in text
+    assert "schtasks.exe /create" not in text and "<Task " not in text
+    runs = re.findall(r'Parameters: "([^"]*reconcile-task)"; (.*)', text)
+    assert [command for command, _ in runs] == [
+        "auto-clean --reconcile-task",
+        "growth reconcile-task",
+        "check-disk-space --reconcile-task",
+    ]
+    assert len({flags for _, flags in runs}) == 1
 
 
 def test_growth_task_limit_exceeds_the_snapshot_budget_with_real_margin() -> None:

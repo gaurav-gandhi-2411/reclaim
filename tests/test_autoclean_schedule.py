@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from reclaim import autoclean_schedule as sched
+from reclaim import growth_schedule
 from reclaim.autoclean_schedule import (
     NotAnInstalledBuildError,
     SchtasksOutcome,
@@ -368,6 +369,38 @@ def test_real_task_scheduler_round_trip(tmp_path: Path) -> None:
         assert datetime.fromisoformat(status.next_run_time) > datetime.now().astimezone()
         assert unregister_task(username=user, diag_log_path=diag) is True
         assert query_task(username=user, diag_log_path=diag).registered is False
+    finally:
+        unregister_task(username=user, diag_log_path=diag)
+    assert query_task(username=user, diag_log_path=diag).registered is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Task Scheduler is Windows-only")
+@_REAL_SCHEDULER_OPT_IN
+def test_real_task_scheduler_keeps_a_disabled_task_disabled(tmp_path: Path) -> None:
+    """Windows' own Disable, then what an upgrade does, then its Enable and another upgrade."""
+    user = f"pytest-{uuid.uuid4().hex[:10]}"
+    exe = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "whoami.exe"
+    diag = tmp_path / "diag.log"
+    name = sched.task_name(user)
+
+    def upgrade() -> growth_schedule.Plan:
+        plan = growth_schedule.plan_reconcile(
+            name,
+            exe,
+            wanted=True,
+            runner=sched.run_schtasks,
+            query_runner=sched.run_powershell,
+        )
+        assert plan.action == "register"
+        register_task(exe_path=exe, username=user, diag_log_path=diag, enabled=plan.enabled)
+        return plan
+
+    try:
+        assert upgrade().enabled is True
+        for switch, state in (("/disable", "Disabled"), ("/enable", "Ready")):
+            assert sched.run_schtasks(["/change", "/tn", name, switch]).returncode == 0
+            assert upgrade().enabled is (state == "Ready")
+            assert query_task(username=user, diag_log_path=diag).state == state
     finally:
         unregister_task(username=user, diag_log_path=diag)
     assert query_task(username=user, diag_log_path=diag).registered is False
