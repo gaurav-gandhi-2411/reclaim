@@ -467,6 +467,19 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Lost snapshot** (`fix/snapshot-saves-partial`, ADR-0046 addendum). The likely cause is one index query without a time limit (33 to 40 s uncached, over 172 s on a busy disk). The run now saves as it goes. A review found that my first fix kept the scan index from opening on a full disk; fixed.
   - **One-time jumps** (`feat/forecast-level-shifts`, not pushed): 40 development seeds, false alerts 8.8% to 8.0%, on the disk with one jump 19.1% to 14.9%, missed 157 to 146 of 800. Slightly worse on weekly cleanup and very noisy disks. The run on unseen seeds is still to do.
   - **Incident (sixth slip, read only, no change to any file):** a new test of mine made a junction to the root of D: in the test home that all tests of a worker share. A later test, the assistant's model search, followed it and read text files on the real drive until its limit of 50,000. By the order it takes and the counts, it stopped inside old `tracegauge-w*` folders, before the secrets folder and before any folder with an excluded name. Nothing was printed or stored. The test now uses no link, the nine leftover links are removed, and the test helper refuses a link to a drive root.
+- 29 Dec checkpoint 37 (GG's seventh brief: build 19 checks, tasks a user disabled, the launcher's notice, forecast round three).
+  - **MERGE LOG since checkpoint 36:** #306 weekly release (`40efd23`, GG, 28 Dec), #307 launcher notice (`72b5ad0`, self-merged after a review), #309 forecast round three (`0933ef8`, self-merged after a review). All merge commits.
+  - **Build 19** (`40efd23`) is installed and passed rows 1 to 12: `docs/RELEASE-1.4.0-BUILD19.md`. The way back is build 17's installer in `D:\reclaim-build\installers\1aa2e51`.
+  - **Weekly release** `release/2027-02-07` for GG (merge commit): #308 and these records.
+  - **#308:** an install or upgrade leaves a task disabled when it was disabled in Windows, and otherwise follows the app's setting. One rule for all three tasks. With low-disk alerts off there is no disk-check task any more.
+  - **#307:** build 19 ended at 20:44 on 28 Dec and was noticed at 23:35, because a job under Task Scheduler tells nobody that it ended. `launch` now needs `--watch` or `--no-watch`. The soak was the first real job with it, and its end was reported at once.
+  - **Correction to checkpoint 36:** the weekly clean is on again since the build 19 install. That install switched it on by itself, which is the fault #308 fixes.
+  - **Next:**
+    1. GG: hand tests on build 19, a name, the weekly release PR.
+    2. The forecast on real data once 7 observed days exist (about 30 Dec).
+    3. The weekly clean of 3 Jan 2027, 10:00: its time against 2,437 s, and whether it took the crash dumps.
+    4. The tray is over its memory limit (61 MB against 50).
+    5. End the growth-alert evaluation on 15 Jan 2027.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above

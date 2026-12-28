@@ -5,7 +5,7 @@ from `main` `4cceeda`, after the weekly release PR #260 (merged by GG). It carri
 (#259), the brief-hold fix (#261) and the button fix (#262). It does NOT carry the vault no-orphan fix
 (#268), which landed with weekly release PR #269 (merged by GG as `1aa2e51`). GG decided on 20 Dec
 that 1.4.0 ships from build 17 (`1aa2e51`, carrying #268), which repeats rows 1-12. Build 17's record is
-`RELEASE-1.4.0-BUILD17.md`. Build 15's record
+`RELEASE-1.4.0-BUILD17.md`, and that of build 19, installed since 28 Dec, is `RELEASE-1.4.0-BUILD19.md`. Build 15's record
 follows below for comparison.
 
 ## Summary (build 16, main `4cceeda`)
