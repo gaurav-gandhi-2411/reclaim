@@ -164,7 +164,7 @@ def test_holds_reparse_point_false_for_plain_tree(tmp_path: Path) -> None:
     assert dj.holds_reparse_point(tmp_path / "missing") is True
 
 
-_OK = ["--expect-line", "ok"]
+_OK = ["--no-watch", "--expect-line", "ok"]
 
 
 def test_launch_refuses_a_start_floor_below_8_gb(capsys: pytest.CaptureFixture[str]) -> None:
@@ -273,7 +273,8 @@ root = Path(sys.argv[2])
 dj.JOBS_ROOT, dj.CLEANUP_ROOT, dj.SCHTASKS = root / "jobs", root, str(root / "no-schtasks.exe")
 dj.subprocess = types.SimpleNamespace(
     run=lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
-raise SystemExit(dj.main(["launch", "--name", "gb", "--expect-line", "x", "--"] + sys.argv[3:]))
+argv = ["launch", "--name", "gb", "--no-watch", "--expect-line", "x", "--"]
+raise SystemExit(dj.main(argv + sys.argv[3:]))
 """
 
 
@@ -2630,3 +2631,77 @@ def test_launch_onto_an_existing_job_dir_is_refused_and_changes_nothing(
     assert dj.main(["launch", "--name", "x", *_OK, "--", "cmd", "/c", "exit"]) == 2
     assert "exists; pick a new --name" in capsys.readouterr().err
     assert (job / "spec.json").read_text(encoding="utf-8") == "old"
+
+
+# --- being told when a job ends (build 19 sat finished from 20:44 to 23:35, 28 Dec 2026) ----------
+
+
+def _watched(tmp_path: Path, state: str) -> Path:
+    job = dj.JOBS_ROOT / "w"
+    job.mkdir(parents=True, exist_ok=True)
+    (job / "spec.json").write_text(json.dumps(_spec(tmp_path)), encoding="utf-8")
+    body = {"state": state, "heartbeat": dj._now().isoformat(), "runner_pid": 1}
+    (job / "status.json").write_text(json.dumps(body), encoding="utf-8")
+    return job
+
+
+def test_launch_refuses_to_start_a_job_nobody_would_hear_about(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert dj.main(["launch", "--name", "x", "--expect-line", "ok", "--", "tool"]) == 2
+    assert "--watch" in capsys.readouterr().err
+    assert not (dj.JOBS_ROOT / "x").exists()
+
+
+@pytest.mark.parametrize(("end", "code"), [("done", 0), ("failed", 1), ("aborted", 1)])
+def test_wait_returns_only_when_the_job_has_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    end: str,
+    code: int,
+) -> None:
+    job = _watched(tmp_path, "waiting")
+    (job / "output.log").write_text("first\nlast line\n", encoding="utf-8")
+    states = ["running", "running", end]
+    monkeypatch.setattr(dj.time, "sleep", lambda _s: _watched(tmp_path, states.pop(0)))
+
+    assert dj.main(["wait", "w"]) == code
+
+    assert states == []
+    out = capsys.readouterr().out
+    assert f'"state": "{end}"' in out and "last line" in out
+    assert '"state": "running"' not in out
+
+
+def test_wait_gives_up_on_a_job_that_stops_reporting_but_not_on_one_bad_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _watched(tmp_path, "running")
+    slept: list[float] = []
+
+    def tear_then_finish(seconds: float) -> None:
+        slept.append(seconds)
+        if len(slept) == 1:
+            (job / "status.json").write_text("{", encoding="utf-8")  # caught mid-write
+        else:
+            _watched(tmp_path, "done")
+
+    monkeypatch.setattr(dj.time, "sleep", tear_then_finish)
+    assert dj.main(["wait", "w"]) == 0 and len(slept) == 2
+
+    (job / "status.json").write_text("{", encoding="utf-8")
+    slept.clear()
+    monkeypatch.setattr(dj.time, "sleep", slept.append)
+    assert dj.main(["wait", "w"]) == 3
+    assert len(slept) == dj.WAIT_STALE_POLLS - 1
+    assert "stopped reporting" in capsys.readouterr().out
+
+
+def test_launch_with_watch_stays_until_the_end_and_passes_the_result_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_schtasks(monkeypatch)
+    monkeypatch.setattr(dj.time, "sleep", lambda _s: _watched(tmp_path, "failed"))
+    argv = ["launch", "--name", "w", "--cwd", str(tmp_path), "--watch", "--expect-line", "ok"]
+    assert dj.main([*argv, "--", "tool"]) == 1
