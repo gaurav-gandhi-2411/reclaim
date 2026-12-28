@@ -235,7 +235,7 @@ an empty argument, non-ASCII).
 From the repo root, with the venv's Python (the runner itself uses only the standard library):
 
 ```powershell
-& .venv\Scripts\python.exe packaging\detached_job.py launch --name verify-bff0752 `
+& .venv\Scripts\python.exe packaging\detached_job.py launch --name verify-bff0752 --watch `
     --kind verify --cwd D:\reclaim-build\tmp\verifyexp_bff0752 --expect-line "OK: all checks passed" -- `
     C:\Users\gaura\ml-projects\reclaim\.venv\Scripts\python.exe scripts\verify.py
 & .venv\Scripts\python.exe packaging\detached_job.py status verify-bff0752
@@ -256,8 +256,15 @@ no heartbeat for 3 periods plus a minute, or no status at all that long after la
 | `output.log` | the command's stdout and stderr |
 | `cancel.request` | only while an operator cancel is pending or after one (see "Cancelling a job") |
 
-A session polls `status` or the log files; it never waits on the job from a background shell
-(the waiter could be reaped, though the job would not). A `--name` can be used once.
+**Being told when it ends.** Task Scheduler runs the job, so its end reaches nobody by itself:
+build 19 finished at 20:44 on 28 Dec 2026 and was noticed at 23:35. `launch` therefore refuses to
+start without `--watch` or `--no-watch`. With `--watch` it stays until the job ends, prints the
+result and exits like `status`. Run it as a background task of the session (Claude Code:
+`run_in_background`), and that task's completion is the notice. The watcher does no work, so if it is
+reaped only the notice is lost, and its own end is reported too: start `wait NAME` again. A job
+that stops reporting for 5 minutes past the stale limit ends the watch with exit 3.
+
+A `--name` can be used once.
 
 ## Orphaned jobs (runner died, status.json still says running)
 

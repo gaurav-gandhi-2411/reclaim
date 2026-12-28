@@ -37,7 +37,9 @@ The job keeps its own watchdog instead:
   exits on its own before the request is seen is judged as usual; a cancel never relabels it.
 
 Usage (venv python; see packaging/DETACHED_JOBS.md):
-  detached_job.py launch --name NAME --expect-file PATH|--expect-line TEXT [options] -- COMMAND...
+  detached_job.py launch --name NAME --watch|--no-watch --expect-file PATH|--expect-line TEXT
+                         [options] -- COMMAND...
+  detached_job.py wait NAME     # stay until the job ends; exit code as `status`
   detached_job.py status NAME   # exit 0 done, 1 failed/aborted/suspect/orphaned/cancelled
                                 # (recorded), 2 waiting/running, 3 stale, 4 orphaned (proved and
                                 # recorded by this very call, with its failure dir and toast)
@@ -45,6 +47,11 @@ Usage (venv python; see packaging/DETACHED_JOBS.md):
   detached_job.py forget NAME   # deletes a finished or proved-orphaned job's scheduled task (not
                                 # its logs); an orphan is first recorded as state=orphaned
   (`launch` also records any other job it can prove orphaned before it starts.)
+Task Scheduler runs the job, so nothing tells the launching session when it ends (build 19 sat
+finished for almost three hours). `--watch` makes launch stay until the job ends: run it as a
+background task of the session and the task's completion is the notice. If the watcher is
+stopped the job runs on, and `wait NAME` picks it up again. `--no-watch` says it out loud: nobody
+will be told.
 Each job writes to JOBS_ROOT\\NAME\\: spec.json, status.json (state + heartbeat), runner.log
 (gate, samples, abort, END line), output.log (the command's stdout and stderr), and
 cancel.request while an operator cancel is pending.
@@ -59,6 +66,7 @@ import csv
 import ctypes
 import datetime as dt
 import hashlib
+import io
 import json
 import math
 import os
@@ -95,6 +103,8 @@ TERMINAL = ("done", "failed", "aborted", "gave_up", "error", "suspect", "orphane
 # Ends that are not failures: finish() keeps no failure dir and shows no toast for these.
 QUIET_ENDS = ("done", "cancelled")
 CANCEL_FILE = "cancel.request"
+WAIT_POLL_S = 10.0
+WAIT_STALE_POLLS = 30  # 5 minutes
 # The exit code TerminateJobObject gives the child tree. It must not be one a program returns on
 # its own: 0xC0DE (49374) is above the 0-255 convention and clear of the NTSTATUS 0xC0000xxx range,
 # so a child that exits 1 (or any usual code) by itself in the poll-to-kill window is told apart.
@@ -1345,6 +1355,13 @@ def launch(a: argparse.Namespace) -> int:
             err=True,
         )
         return 2
+    if a.watch is None:
+        _say(
+            "error: say who learns that the job ended: --watch (stay until then; run this as a "
+            "background task, so its completion is the notice) or --no-watch (nobody is told)",
+            err=True,
+        )
+        return 2
     try:
         spec["disk_floors"] = parse_disk_floors(a.disk)
     except ValueError as e:
@@ -1380,7 +1397,35 @@ def launch(a: argparse.Namespace) -> int:
             _say(f"error: {' '.join(cmd)}: {r.stdout}{r.stderr}", err=True)
             return 1
     _say(f"launched task {task}; logs in {job_dir}")
-    return 0
+    return wait(a) if a.watch else 0
+
+
+def wait(a: argparse.Namespace) -> int:
+    """Blocks until the job has ended or is proved dead, then prints how it ended and the last
+    lines of its output, and returns what `status` returns. A job that only looks stale (the PC
+    slept, a status file mid-replace) gets WAIT_STALE_POLLS polls to come back before 3 is
+    returned: a watcher that never returns would be as silent as none."""
+    if not valid_name(a.name):
+        return 2
+    stale = 0
+    while True:
+        shown = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(shown):
+                rc = status(a)
+        except (OSError, ValueError, KeyError) as e:
+            rc = 3
+            shown.write(f"status unreadable: {e}")
+        stale = stale + 1 if rc == 3 else 0
+        if rc != 2 and (rc != 3 or stale >= WAIT_STALE_POLLS):
+            break
+        time.sleep(WAIT_POLL_S)
+    _say(shown.getvalue().strip())
+    _say(f"job {a.name} {'ended' if rc != 3 else 'stopped reporting'}, status exit {rc}")
+    with contextlib.suppress(OSError):
+        out = (JOBS_ROOT / a.name / "output.log").read_text(encoding="utf-8", errors="replace")
+        _say("\n".join(line[:300] for line in out.splitlines()[-5:]))
+    return rc
 
 
 def status(a: argparse.Namespace) -> int:
@@ -1693,6 +1738,12 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_KIND,
         help="build/install toast on failure; verify (tests, mutation runs) and soak do not",
     )
+    la.add_argument(
+        "--watch",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="stay until the job ends (--no-watch: return at once); one of the two is required",
+    )
     la.add_argument("--start-ram-gb", type=float, default=8.0)
     la.add_argument("--abort-ram-gb", type=float, default=2.0)
     la.add_argument("--disk", action="append", default=None, help="DRIVE=GB, repeatable")
@@ -1710,7 +1761,7 @@ def main(argv: list[str] | None = None) -> int:
         help="absolute file or dir copied to FAILED_ROOT if the job does not end done; repeatable",
     )
     la.add_argument("command", nargs=argparse.REMAINDER)
-    for name in ("status", "forget"):
+    for name in ("status", "wait", "forget"):
         sub.add_parser(name).add_argument("name")
     ca = sub.add_parser("cancel")
     ca.add_argument("name")
@@ -1725,6 +1776,8 @@ def main(argv: list[str] | None = None) -> int:
         return launch(a)
     if a.cmd == "status":
         return status(a)
+    if a.cmd == "wait":
+        return wait(a)
     if a.cmd == "forget":
         return forget(a)
     if a.cmd == "cancel":
