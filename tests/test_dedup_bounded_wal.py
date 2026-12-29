@@ -11,10 +11,11 @@ except in the real-file golden test), no sleeps.
 
 from __future__ import annotations
 
+import gc
 import os
 import random
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -264,6 +265,37 @@ def test_a_fetch_is_bounded_by_rows_and_by_sizes(monkeypatch: pytest.MonkeyPatch
     pairs = [(1, 4), (2, 6), (3, 1), (4, 50), (5, 2), (6, 2), (7, 2), (8, 2)]
     assert list(dedup._fetch_chunks(pairs)) == [[1, 2], [3], [4], [5, 6, 7], [8]]
     assert list(dedup._fetch_chunks([])) == []
+
+
+def test_a_bucket_is_let_go_before_the_next_one_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The peak is one bucket, not two. A name still holding the last bucket's rows while the next
+    is read cost 25 MB on 400,000 rows (122 MB became 147 MB, limit 150) and changed no result."""
+    monkeypatch.setattr(dedup, "_compute_partial_hash", lambda path, size: path.name)
+    monkeypatch.setattr(dedup, "_WINDOW_FILES", 10)
+    monkeypatch.setattr(dedup, "_ROWS_PER_FETCH", 10)
+    with ScanIndex(tmp_path / "let_go.sqlite3") as index:
+        index.upsert_records(
+            [
+                _record(f"C:/syn/f{size}_{n}.bin", size)
+                for size in (100, 200, 300)
+                for n in range(40)
+            ],
+            scanned_at=1.0,
+        )
+        real = index.duplicate_candidates_for_sizes
+        alive: list[int] = []
+
+        def fetch(sizes: Sequence[int]) -> list[FileRecord]:
+            gc.collect()
+            alive.append(sum(1 for o in gc.get_objects() if type(o) is FileRecord))
+            return real(sizes)
+
+        before = sum(1 for o in gc.get_objects() if type(o) is FileRecord)
+        monkeypatch.setattr(index, "duplicate_candidates_for_sizes", fetch)
+        assert dedup.find_duplicate_clusters(index, min_reclaim_bytes=0) == []
+    assert [n - before for n in alive] == [0, 0, 0]
 
 
 def test_cancel_mid_pass_leaves_hashes_committed_and_the_wal_small(

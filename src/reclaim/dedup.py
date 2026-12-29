@@ -1019,6 +1019,10 @@ def find_duplicate_clusters(
                 if window_files >= _WINDOW_FILES:
                     run_window(window)
                     window, window_files = [], 0
+                # Let go of this bucket before the next one is read: any name that still holds its
+                # rows would make the peak two buckets instead of one.
+                del members
+            del rows
         if window:
             run_window(window)
     finally:
