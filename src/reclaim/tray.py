@@ -29,6 +29,7 @@ from reclaim.exclusion_guard import (
     refusal_text,
     require_exclusions,
 )
+from reclaim.identity import CURRENT
 from reclaim.safety_env import refuse_real_side_effect_under_pytest
 from reclaim.tray_state import (
     ITEM_CLEAN,
@@ -177,7 +178,7 @@ class DefaultActions:
         directory = the install folder); from source, `python -m reclaim.cli dashboard`."""
         exe_dir = compiled_exe_dir()
         if exe_dir is not None:
-            return [str(exe_dir / "reclaim.exe"), "dashboard"], str(exe_dir)
+            return [str(exe_dir / CURRENT.exe_name), "dashboard"], str(exe_dir)
         return [sys.executable, "-m", "reclaim.cli", "dashboard"], None
 
     def open_dashboard(self) -> None:

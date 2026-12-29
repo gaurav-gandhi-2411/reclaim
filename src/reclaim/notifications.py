@@ -14,6 +14,7 @@ import structlog
 from reclaim.app_paths import data_root
 from reclaim.branding import PRODUCT_NAME
 from reclaim.config import NotificationsConfig
+from reclaim.identity import CURRENT
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
     refuse_real_side_effect_under_pytest,
@@ -54,7 +55,7 @@ _SECONDS_PER_DAY = 86400.0
 
 # The weekly toast's button: opens the dashboard at the digest (ADR-0053). Registered by
 # packaging/reclaim.iss [Registry] with a fixed command that takes nothing from the URI.
-DIGEST_SCHEME = "reclaim-digest"
+DIGEST_SCHEME = CURRENT.digest_scheme
 DIGEST_LAUNCH_URI = f"{DIGEST_SCHEME}:open"
 
 # The custom URI scheme the toast's Snooze button launches (via `ToastButton(launch=...)`'s
@@ -62,7 +63,7 @@ DIGEST_LAUNCH_URI = f"{DIGEST_SCHEME}:open"
 # activation, not an in-process on_activated callback, is the right mechanism for a short-lived
 # scheduled-task process). packaging/reclaim.iss registers this scheme at install time under
 # HKCU\Software\Classes (no admin needed) to invoke `reclaim check-disk-space --apply-snooze`.
-SNOOZE_LAUNCH_URI = "reclaim-notify:snooze-disk-alert"
+SNOOZE_LAUNCH_URI = f"{CURRENT.notify_scheme}:snooze-disk-alert"
 
 
 # Toast sender identity. windows_toasts' InteractableWindowsToaster defaults to Command Prompt's
@@ -72,7 +73,7 @@ SNOOZE_LAUNCH_URI = "reclaim-notify:snooze-disk-alert"
 # machine in source and frozen builds alike (2026-10-10 diagnosis; the registry counter for the
 # cmd.exe sender stopped at 18 on 2026-08-26). A dedicated, registered AUMID makes Reclaim its own
 # sender (own entry in Settings > Notifications) and independent of Command Prompt's switch.
-TOAST_AUMID = "Reclaim.DiskCleanup"
+TOAST_AUMID = CURRENT.toast_sender
 _TOAST_FAILURE_WAIT_SECONDS = 0.75  # the failure callback arrived in ~20 ms when measured
 
 
@@ -88,7 +89,7 @@ def ensure_toast_aumid() -> bool:
         with winreg.CreateKey(
             winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{TOAST_AUMID}"
         ) as key:
-            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Reclaim")
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, PRODUCT_NAME)
     except OSError:
         logger.info("notifications.aumid_register_failed", exc_info=True)
         return False
@@ -414,7 +415,7 @@ def send_disk_space_toast(result: DiskSpaceCheckResult) -> bool:
 
         _refuse_real_toast_under_pytest()
         ensure_toast_aumid()
-        toaster = InteractableWindowsToaster("Reclaim", TOAST_AUMID)
+        toaster = InteractableWindowsToaster(PRODUCT_NAME, TOAST_AUMID)
         toast = Toast(["Disk space is running low", disk_space_toast_body(result)])
         toast.AddAction(ToastButton("Snooze for a week", launch=SNOOZE_LAUNCH_URI))
         return _show_toast_checked(toaster, toast)

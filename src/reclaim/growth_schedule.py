@@ -48,6 +48,7 @@ from reclaim.autoclean_schedule import (
     run_schtasks,
 )
 from reclaim.autoclean_schedule import QUERY_SCRIPT as _QUERY_SCRIPT
+from reclaim.identity import CURRENT
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-TASK_NAME_PREFIX = "Reclaim Growth Snapshot"
+TASK_NAME_PREFIX = CURRENT.growth_task
 LABEL = "growth snapshot"  # how messages and the diagnostic log name this task
 TASK_ARGUMENTS = "growth snapshot --scheduled"
 TASK_DESCRIPTION = (
