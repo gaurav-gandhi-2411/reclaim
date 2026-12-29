@@ -162,6 +162,19 @@ def test_removal_takes_the_folders_name_literally(tmp_path: Path, neighbour: boo
     assert (tmp_path / "b1").exists() is neighbour
 
 
+def test_only_a_full_build_path_is_accepted(tmp_path: Path) -> None:
+    """PowerShell and uv can take any other spelling for two different folders."""
+    text = _code(_REPO_ROOT / "packaging" / "build_installer.ps1")
+    check = next(ln for ln in text.splitlines() if ln.startswith("if ($BuildVenvPath -notmatch "))
+    bad = ("~\\x", "", "  ", "x", ".\\x", "..\\x", "\\x", "/x", "C:x", "C:", " C:\\x")
+    good = ("C:\\x", "d:/x y", "\\\\server\\share\\x")
+    body = (
+        f"$ok = @(); foreach ($BuildVenvPath in {_ps_lines(bad + good)}) "
+        f"{{ try {{ {check}; $ok += $BuildVenvPath }} catch {{ }} }}\n$out = @{{ok = $ok}}"
+    )
+    assert _run(tmp_path, body)["ok"] == list(good)
+
+
 def _code(script: Path) -> str:
     """The script without its comment lines."""
     lines = script.read_text(encoding="utf-8").splitlines()
@@ -181,6 +194,6 @@ def test_build_script_wires_the_helper_and_keeps_flags() -> None:
     # Without --refresh, uv can still take this path for the shared Python after an accident.
     install = text.index('uv pip install --refresh --python "$BuildVenvPath')
     assert text.count("uv pip install") == 1
-    rooted = text.index("if (-not [IO.Path]::IsPathRooted($BuildVenvPath)) { throw ")
+    rooted = text.index("if ($BuildVenvPath -notmatch ")
     assert rooted < first
     assert text.index("Assert-OwnEnvironment -Path $BuildVenvPath") < install

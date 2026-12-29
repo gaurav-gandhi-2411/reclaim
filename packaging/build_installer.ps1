@@ -196,8 +196,8 @@ function Remove-DirectoryWithRetry {
 }
 
 Write-Output "==> [2/6] Provisioning a clean build venv (uv sync --extra ai --no-dev)..."
-# PowerShell and uv read a path like '~\x' differently, so the checks below could look elsewhere.
-if (-not [IO.Path]::IsPathRooted($BuildVenvPath)) { throw "-BuildVenvPath must be a full path" }
+# PowerShell and uv can read '~\x' or 'C:x' differently, so the checks below could look elsewhere.
+if ($BuildVenvPath -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw "-BuildVenvPath must be a full path" }
 Remove-DirectoryWithRetry -Path $BuildVenvPath
 $env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath
 . "$PSScriptRoot\uv_sync_retry.ps1"
