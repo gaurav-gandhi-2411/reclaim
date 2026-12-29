@@ -3391,7 +3391,7 @@ def update_autoclean_setting(state: AppState, *, enabled: bool) -> AutoCleanSett
     _set_autoclean_in_memory(state, enabled=enabled)
     try:
         after = autoclean_settings(state)
-    except autoclean_schedule.TaskQueryError:
+    except (autoclean_schedule.TaskQueryError, OSError):
         # The change is made; only the look at the task failed. An error here would make the page
         # put the switch back.
         return AutoCleanSettingOut(

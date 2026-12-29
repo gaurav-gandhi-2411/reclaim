@@ -183,12 +183,19 @@ def test_a_task_windows_will_not_remove_stays_off_and_the_user_is_told(
     assert load_config(config_path).autoclean.enabled is False
 
 
+@pytest.mark.parametrize("raises", [False, True])
 def test_a_change_that_worked_is_not_an_error_when_the_status_cannot_be_read(
-    tmp_path: Path, fake_tasks: FakeSchtasks
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_tasks: FakeSchtasks, raises: bool
 ) -> None:
     config_path = tmp_path / "config.toml"
     client = _client(tmp_path, config_path)
     fake_tasks.status_rc = 1
+    if raises:
+
+        def no_status(_state: object) -> None:
+            raise OSError(5, "Access is denied")
+
+        monkeypatch.setattr(service, "autoclean_settings", no_status)
 
     response = client.post("/api/settings/autoclean", json={"enabled": True})
 
@@ -229,6 +236,8 @@ def test_an_owner_on_a_locked_drive_leaves_setting_page_and_task_in_agreement(
 
     off = client.post(url, json={"enabled": False})
     assert off.status_code == 200 and "not available" in off.json()["task_problem"]
+    # "may": when Windows does not answer at all, nobody knows whether there is a task.
+    assert "may still be in place" in off.json()["task_problem"]
     assert saved() is False and client.get(url).json()["enabled"] is False
     assert fake_tasks.calls == []
 

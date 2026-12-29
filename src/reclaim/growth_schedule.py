@@ -388,7 +388,7 @@ def switch_task(
                 f"The {label} could not be turned on: {plan.message}", returncode=1, output=""
             )
         return (
-            f"It is off in this app, but a Windows task was left in place: {plan.message} "
+            f"It is off in this app, but a Windows task may still be in place: {plan.message} "
             "Unless another install uses it, you can delete it in Task Scheduler."
         )
     if plan.action == "register":
