@@ -1293,6 +1293,11 @@ a:active {
   min-height: 1.2em;
 }
 
+/* .rc-settings-panel > p would otherwise keep an error on those panels in the muted text colour. */
+.rc-settings-panel > .rc-form-error {
+  color: var(--rc-danger);
+}
+
 .rc-scan-confirm-path {
   background: var(--rc-surface-alt);
   border: 1px solid var(--rc-border);
