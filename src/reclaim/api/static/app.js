@@ -3288,6 +3288,7 @@ function formatTaskTime(iso) {
 }
 
 function describeAutoCleanTask(data) {
+  if (data.task_registered === null) return "Saved. Windows did not say how the scheduled task is doing.";
   if (!data.task_registered) {
     return data.enabled
       ? "Turned on, but no scheduled task was found. Switch it off and on again to re-create it."

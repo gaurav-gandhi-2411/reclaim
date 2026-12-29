@@ -3396,9 +3396,9 @@ def update_autoclean_setting(state: AppState, *, enabled: bool) -> AutoCleanSett
         # put the switch back.
         return AutoCleanSettingOut(
             enabled=enabled,
-            task_registered=enabled,
+            task_registered=None,
             task_name=autoclean_schedule.task_name(),
-            task_problem=problem or "Saved, but Windows did not say how the task is doing.",
+            task_problem=problem or None,
         )
     return after.model_copy(update={"task_problem": problem or None})
 

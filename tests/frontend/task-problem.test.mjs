@@ -63,3 +63,20 @@ for (const [name, load] of [
     assert.doesNotMatch(status.className, /rc-form-error/);
   });
 }
+
+test("autoclean: when Windows does not answer, the page does not claim there is no task", async () => {
+  globalThis.fetch = async (_path, options = {}) => ({
+    ok: true,
+    status: 200,
+    statusText: "",
+    headers: { get: () => "application/json" },
+    json: async () => ({ enabled: false, task_registered: options.method === "POST" ? null : true, task_problem: null }),
+  });
+  await loadAutoCleanSettings();
+  const box = byId("autoclean-enabled-checkbox");
+  box.checked = false;
+  box.dispatchEvent(new dom.window.Event("change"));
+  await settle();
+  assert.match(byId("autoclean-task-note").textContent, /did not say/);
+  assert.doesNotMatch(byId("autoclean-task-note").textContent, /No weekly task/);
+});

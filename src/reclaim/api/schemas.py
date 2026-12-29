@@ -818,7 +818,7 @@ class AutoCleanSettingOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
-    task_registered: bool
+    task_registered: bool | None  # None: Windows did not answer after a change was saved
     task_name: str
     task_state: str | None = None
     last_run_time: str | None = None

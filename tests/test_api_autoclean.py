@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from reclaim import autoclean_schedule
+from reclaim import autoclean_schedule, disk_schedule
 from reclaim.api import security, service
 from reclaim.api.app import create_app
 from reclaim.autoclean_schedule import SchtasksOutcome
@@ -193,9 +193,44 @@ def test_a_change_that_worked_is_not_an_error_when_the_status_cannot_be_read(
     response = client.post("/api/settings/autoclean", json={"enabled": True})
 
     assert response.status_code == 200
-    assert response.json()["enabled"] is True and response.json()["task_problem"]
+    # None, not a guess: the page would otherwise state that a task is, or is not, there.
+    assert response.json()["enabled"] is True and response.json()["task_registered"] is None
     assert fake_tasks.registered is True
     assert load_config(config_path).autoclean.enabled is True
+
+
+@pytest.mark.parametrize("name", ["autoclean", "notifications"])
+def test_an_owner_on_a_locked_drive_leaves_setting_page_and_task_in_agreement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_tasks: FakeSchtasks, name: str
+) -> None:
+    """Looking at a locked drive raises OSError. That used to answer 500 after the config was
+    written, so the file, the running app and the page disagreed."""
+    real = Path.exists
+
+    def exists(path: Path, **kwargs: bool) -> bool:
+        if path.drive.upper() == "Q:":
+            raise OSError(22, "This drive is locked by BitLocker Drive Encryption", str(path))
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(disk_schedule, "default_diagnostic_log_path", lambda: tmp_path / "d.log")
+    fake_tasks.registered, fake_tasks.owner = True, r"Q:\Apps\reclaim.exe"
+    config_path = tmp_path / "config.toml"
+    client = _client(tmp_path, config_path)
+    url = f"/api/settings/{name}"
+
+    def saved() -> bool:
+        return bool(getattr(load_config(config_path), name).enabled)
+
+    before = client.get(url).json()["enabled"]
+    on = client.post(url, json={"enabled": True})
+    assert on.status_code == 409
+    assert saved() is before and client.get(url).json()["enabled"] is before
+
+    off = client.post(url, json={"enabled": False})
+    assert off.status_code == 200 and "not available" in off.json()["task_problem"]
+    assert saved() is False and client.get(url).json()["enabled"] is False
+    assert fake_tasks.calls == []
 
 
 def test_a_source_run_can_be_switched_off_and_touches_no_task(
