@@ -67,4 +67,8 @@ def installer_defines(current: Identity = CURRENT) -> str:
 
 if __name__ == "__main__":
     # Written here, not by a shell redirect: Windows PowerShell's `>` writes UTF-16.
-    Path(sys.argv[1]).write_text(installer_defines(), encoding="utf-8", newline="\n")
+    from reclaim.safety_env import assert_not_real_profile_under_pytest
+
+    target = Path(sys.argv[1])
+    assert_not_real_profile_under_pytest(target, operation="write the installer names")
+    target.write_text(installer_defines(), encoding="utf-8", newline="\n")
