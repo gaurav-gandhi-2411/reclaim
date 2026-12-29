@@ -21,9 +21,15 @@ import pytest
 from agent_fixtures import World, add_worktree, make_junction, make_repo, make_world
 
 from reclaim import agent_artifacts as aa
-from reclaim import executor
+from reclaim import executor, relocate
 
 _NAME = "zqexcl"
+
+
+def _move(src: Path, dst: Path) -> None:
+    """A folder written a moment ago can be held briefly by a scanner; the app waits that out, so
+    its test does too (access denied once in a full run, 29 Dec 2026)."""
+    relocate._rename(str(src), str(dst))
 
 
 class _Counting:
@@ -134,7 +140,7 @@ def _vaulted_worktree(tmp_path: Path, run: aa.GitRunner) -> tuple[Path, Path, Pa
     world = make_world(tmp_path, exclusions=(_NAME,), run=run)
     vaulted = world.vault / "item"
     vaulted.parent.mkdir(parents=True)
-    wt.rename(vaulted)
+    _move(wt, vaulted)
     return repo, wt, vaulted, world
 
 
@@ -314,7 +320,7 @@ def _borrowing_repo(tmp_path: Path, how: str, run: aa.GitRunner) -> tuple[Path, 
     world = make_world(tmp_path, exclusions=(_NAME,), run=run)
     vaulted = world.vault / "item"
     vaulted.parent.mkdir(parents=True)
-    wt.rename(vaulted)
+    _move(wt, vaulted)
     return repo, wt, vaulted, world
 
 
@@ -514,10 +520,10 @@ def _restored_with_backup(tmp_path: Path, wt_name: str) -> tuple[Path, Path]:
     (wt / "work.txt").write_text("mine\n", encoding="utf-8")
     vaulted = tmp_path / "vault" / "item"
     vaulted.parent.mkdir()
-    wt.rename(vaulted)
+    _move(wt, vaulted)
     plain = make_world(tmp_path, exclusions=())
     assert aa.after_vault_move(wt, vaulted, repo_excluded=aa.repo_guard(plain.safety)) is None
-    vaulted.rename(wt)
+    _move(vaulted, wt)
     return repo, wt
 
 
