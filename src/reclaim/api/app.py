@@ -23,6 +23,7 @@ from reclaim.api.security import LocalOriginPolicy, generate_csrf_token, local_o
 from reclaim.api.state import AppState
 from reclaim.app_paths import data_root
 from reclaim.approvals import channel_file_path, remove_channel_file, write_channel_file
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import Config
 from reclaim.first_run import DEFAULT_FIRST_RUN_STATE_PATH
 from reclaim.logging_config import DEFAULT_LOG_PATH, configure_logging
@@ -123,7 +124,7 @@ def create_app(
             remove_channel_file(channel_path, token=reclaim_state.mcp_channel_token)
             service.shutdown_candidates_warm(reclaim_state)
 
-    app = FastAPI(title="Reclaim", version=service.installed_version(), lifespan=_lifespan)
+    app = FastAPI(title=PRODUCT_NAME, version=service.installed_version(), lifespan=_lifespan)
     # Created eagerly (not lazily inside a route) so every read-only endpoint (summary,
     # treemap, candidates) can open `ScanIndex(db_path)` even before the first scan has run —
     # `sqlite3.connect` fails outright if the parent directory doesn't exist yet.

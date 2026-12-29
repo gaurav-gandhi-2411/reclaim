@@ -684,7 +684,7 @@ def quarantine(request: Request) -> QuarantineListResponse:
 @router.get("/recovery/status", response_model=RecoveryStatusResponse)
 def recovery_status(request: Request) -> RecoveryStatusResponse:
     """Read-only preview of ADR-0026 crash recovery — see `service.recovery_status`. Never
-    writes anything; a real fix still requires `reclaim recover --apply` from the CLI."""
+    writes anything; a real fix still requires `recover --apply` from the CLI."""
     return service.recovery_status(get_state(request))
 
 

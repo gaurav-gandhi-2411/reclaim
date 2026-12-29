@@ -11,6 +11,7 @@ from reclaim import relocate
 from reclaim.api import relocate_routes
 from reclaim.api.state import AppState
 from reclaim.app_paths import data_root
+from reclaim.branding import COMMAND_NAME
 
 # The choke point `reclaim.mcp.server` reaches relocation through (docs/specs/assistant-mcp.md
 # section 4a), the same role `service.mcp_execute_delete` plays for deletes: the MCP package never
@@ -101,7 +102,7 @@ def _relocate_prefix(state: AppState) -> str:
     # The CLI's own default journal folder needs no flag; any other one must be named or the
     # command would look in the wrong place and report "no move with that id".
     flag = "" if journals == data_root() / "data" / "relocate" else f' --journal-dir "{journals}"'
-    return f"reclaim relocate{flag}"
+    return f"{COMMAND_NAME} relocate{flag}"
 
 
 def resolve_relocation(
