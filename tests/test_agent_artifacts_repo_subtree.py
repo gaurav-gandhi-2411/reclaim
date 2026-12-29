@@ -27,8 +27,8 @@ _NAME = "zqexcl"
 
 
 def _move(src: Path, dst: Path) -> None:
-    """A folder written a moment ago can be held briefly by a scanner; the app waits that out, so
-    its test does too (access denied once in a full run, 29 Dec 2026)."""
+    """Test setup only: wait out a brief hold on a folder written a moment ago (access denied once
+    in a full run, 29 Dec 2026). The app does this for a restore, not for a move into the vault."""
     relocate._rename(str(src), str(dst))
 
 
