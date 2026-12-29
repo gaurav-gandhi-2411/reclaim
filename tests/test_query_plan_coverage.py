@@ -84,6 +84,11 @@ _SCOPE = Path("C:/Data/dir1")
 # Every `ScanIndex` method whose source references `self._conn.execute` must have exactly one
 # entry here — see `test_every_sql_issuing_method_is_classified`.
 _CASES: dict[str, Case] = {
+    "_under_clause": Case(
+        lambda idx: idx._under_clause(_SCOPE),
+        expect_index=True,
+        reason="64 rowid point reads, spread over the table, to choose the cheaper read order",
+    ),
     "iter_paths": Case(
         _consume(lambda idx: idx.iter_paths()),
         expect_index=False,
