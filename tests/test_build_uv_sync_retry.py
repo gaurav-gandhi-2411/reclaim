@@ -48,10 +48,14 @@ def _retry_body(outcomes: list[tuple[int, tuple[str, ...]]]) -> str:
     """PowerShell that feeds `outcomes` (exit, output) to the retry loop with a recording sleep."""
     queue = ",".join(f"@{{ExitCode={code}; Output={_ps_lines(out)}}}" for code, out in outcomes)
     return (
-        f"$script:q = @({queue}); $script:i = 0; $script:sleeps = @()\n"
+        f"$script:q = @({queue}); $script:i = 0; $script:sleeps = @(); $script:log = @()\n"
         "$r = Invoke-UvSyncWithRetry -Invoke { $x = $script:q[$script:i]; $script:i++; "
-        "[pscustomobject]$x } -Sleep { param($s) $script:sleeps += $s }\n"
-        "$out = @{exit=$r.ExitCode; calls=$script:i; sleeps=@($script:sleeps)}\n"
+        "$script:log += 'sync'; "
+        "[pscustomobject]$x } -Sleep { param($s) $script:sleeps += $s } "
+        "-RemoveEnvironment { $script:log += 'remove'; 'busy, retrying' }\n"
+        "if (@($r).Count -ne 1) { throw 'text in the result' }\n"
+        "$out = @{exit=$r.ExitCode; calls=$script:i; sleeps=@($script:sleeps); "
+        "log=$script:log -join ' '}\n"
     )
 
 
@@ -75,21 +79,45 @@ def test_retries_twice_then_succeeds_with_backoff(tmp_path: Path) -> None:
     out = _run(
         tmp_path, _retry_body([(2, _PE_ERROR), (2, _PE_ERROR), (0, ("Installed 1 package",))])
     )
-    assert out == {"exit": 0, "calls": 3, "sleeps": [5, 15]}
+    assert out == {
+        "exit": 0,
+        "calls": 3,
+        "sleeps": [5, 15],
+        "log": "sync remove sync remove sync",
+    }
 
 
 def test_gives_up_after_three_attempts(tmp_path: Path) -> None:
     out = _run(tmp_path, _retry_body([(2, _PE_ERROR)] * 3))
-    assert out == {"exit": 2, "calls": 3, "sleeps": [5, 15]}
+    assert out["exit"] == 2
+    assert out["log"] == "sync remove sync remove sync"
 
 
 def test_other_failure_is_not_retried(tmp_path: Path) -> None:
     out = _run(tmp_path, _retry_body([(2, _OTHER_ERROR), (0, ())]))
-    assert out == {"exit": 2, "calls": 1, "sleeps": []}
+    assert out == {"exit": 2, "calls": 1, "sleeps": [], "log": "sync"}
 
 
 def test_success_first_try_never_sleeps(tmp_path: Path) -> None:
-    assert _run(tmp_path, _retry_body([(0, ())])) == {"exit": 0, "calls": 1, "sleeps": []}
+    out = _run(tmp_path, _retry_body([(0, ())]))
+    assert out == {"exit": 0, "calls": 1, "sleeps": [], "log": "sync"}
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_half_made_environment_is_refused(tmp_path: Path, complete: bool) -> None:
+    """Its python.exe is uv's shared Python: build 20 filled that with 77 packages."""
+    env = tmp_path / "an env"
+    (env / "Scripts").mkdir(parents=True)
+    (env / "Scripts" / "python.exe").write_bytes(b"")
+    if complete:
+        (env / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    body = (
+        f"$m = ''; try {{ Assert-OwnEnvironment -Path '{env}' }} catch {{ $m = \"$_\" }}\n"
+        "$out = @{m = $m}"
+    )
+    message = str(_run(tmp_path, body)["m"])
+    assert (message == "") is complete
+    assert complete or "shared Python" in message
 
 
 def test_build_script_wires_the_helper_and_keeps_flags() -> None:
@@ -97,3 +125,7 @@ def test_build_script_wires_the_helper_and_keeps_flags() -> None:
     assert 'uv_sync_retry.ps1"' in text
     assert "Invoke-UvSyncWithRetry" in text
     assert "uv sync --extra ai --no-dev 2>&1" in text
+    removal = text[text.index("-RemoveEnvironment {") :].split("} -Invoke {")[0]
+    assert "Remove-DirectoryWithRetry -Path $BuildVenvPath" in removal
+    install = text.index("uv pip install --python")
+    assert text.index("Assert-OwnEnvironment -Path $BuildVenvPath") < install
