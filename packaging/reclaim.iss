@@ -139,7 +139,7 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#MyAppName}.DiskCleanup"; 
 ; that choice in a value of its own).
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" tray"; Flags: uninsdeletevalue
 ; Installed: the note about kept settings has done its job (see NoteKeptFolder below).
-Root: HKCU; Subkey: "Software\{#MyAppName}"; ValueType: none; ValueName: "KeptFolder"; Flags: deletevalue dontcreatekey uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\{#MyAppName}"; ValueType: none; ValueName: "KeptFolder"; Flags: deletevalue dontcreatekey uninsdeletekeyifempty; Check: IsNotedFolder('{#MyAppName}')
 
 [Code]
 // R5 (80%-threshold disk-space notification): a per-user, non-elevated Task Scheduler entry
@@ -367,21 +367,80 @@ begin
   Sleep(500);  // the process ends, and frees its files, a moment after its window
 end;
 
-// The settings hold the folders the user protected. True when an uninstall left them in Folder.
+// True when an uninstall left this app's settings in Folder; they hold the folders the user protected.
+// A folder with some `data` or some `config.toml` is not enough: it may be another program's by now,
+// and an install there followed by "also delete the data" would erase that program's files.
 function HoldsSettings(const Folder: String): Boolean;
+var
+  Text: AnsiString;
 begin
-  Result := (Folder <> '') and (FileExists(Folder + '\config.toml') or DirExists(Folder + '\data'));
+  Result := False;
+  if Folder = '' then
+    exit;
+  Result := FileExists(Folder + '\data\logs\reclaim.log');
+  if not Result and LoadStringFromFile(Folder + '\config.toml', Text) then
+    Result := (Pos('[safety]', Text) > 0) or (Pos('[exclusions]', Text) > 0) or (Pos('[categories.', Text) > 0);
+end;
+
+// When the app last wrote File, if that is later than Last.
+procedure TakeLaterTime(const File: String; var Last: TFileTime);
+var
+  Found: TFindRec;
+begin
+  if not FindFirst(File, Found) then
+    exit;
+  if (Found.LastWriteTime.dwHighDateTime > Last.dwHighDateTime) or
+     ((Found.LastWriteTime.dwHighDateTime = Last.dwHighDateTime) and
+      (Found.LastWriteTime.dwLowDateTime > Last.dwLowDateTime)) then
+    Last := Found.LastWriteTime;
+  FindClose(Found);
+end;
+
+// Folder becomes Best when it holds settings that were used later than those in Best.
+procedure Consider(const Folder: String; var Best: String; var BestUsed: TFileTime);
+var
+  Used, Later: TFileTime;
+begin
+  if not HoldsSettings(Folder) then
+    exit;
+  TakeLaterTime(Folder + '\config.toml', Used);
+  TakeLaterTime(Folder + '\data\logs\reclaim.log', Used);
+  Later := BestUsed;
+  if Best <> '' then
+  begin
+    if (Used.dwHighDateTime < Later.dwHighDateTime) or
+       ((Used.dwHighDateTime = Later.dwHighDateTime) and (Used.dwLowDateTime <= Later.dwLowDateTime)) then
+      exit;
+  end;
+  Best := Folder;
+  BestUsed := Used;
+end;
+
+function KeptFolder(const Name: String): String;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\' + Name, 'KeptFolder', Result) then
+    Result := '';
 end;
 
 // An upgrade finds its folder by the AppId. An uninstall removes that record, so somebody who had
 // chosen their own folder got a new, empty one on the next install, without the folders they had
-// protected. The uninstaller now notes such a folder and this offers it again.
+// protected. The uninstaller now notes such a folder and this offers it again. A note can be out of
+// date (an older version does not know it), so the settings used last win.
 function DefaultInstallDir(Param: String): String;
+var
+  Used: TFileTime;
 begin
-  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder', Result) then
-    Result := '';
-  if not HoldsSettings(Result) then
+  Result := '';
+  Consider(KeptFolder('{#MyAppName}'), Result, Used);
+  Consider(ExpandConstant('{autopf}\{#MyAppName}'), Result, Used);
+  if Result = '' then
     Result := ExpandConstant('{autopf}\{#MyAppName}');
+end;
+
+// Is the note about the folder Setup installs into? Any other note stays: its drive may be back later.
+function IsNotedFolder(Name: String): Boolean;
+begin
+  Result := CompareText(KeptFolder(Name), ExpandConstant('{app}')) = 0;
 end;
 
 // Only for a folder of the user's own choice: the usual one is found without a note.
@@ -391,6 +450,33 @@ begin
      (CompareText(Folder, ExpandConstant('{autopf}\{#MyAppName}')) <> 0) then
     if not RegWriteStringValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder', Folder) then
       Log('The folder with the kept settings could not be noted.');
+end;
+
+// A line under the folder box. A silent install shows no page: there it is only in the log.
+procedure ShowFolderHint(const Text: String);
+var
+  Hint: TNewStaticText;
+begin
+  Log(Text);
+  Hint := TNewStaticText.Create(WizardForm);
+  Hint.Parent := WizardForm.SelectDirPage;
+  Hint.AutoSize := False;
+  Hint.WordWrap := True;
+  Hint.Left := WizardForm.DirEdit.Left;
+  Hint.Top := WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(16);
+  Hint.Width := WizardForm.SelectDirPage.Width - Hint.Left;
+  Hint.Height := ScaleY(80);
+  Hint.Caption := Text;
+end;
+
+procedure InitializeWizard();
+var
+  Kept: String;
+begin
+  Kept := KeptFolder('{#MyAppName}');
+  if (Kept <> '') and not DirExists(Kept) then
+    ShowFolderHint('Your settings from an earlier install were kept in ' + Kept + ', which is not there now. ' +
+      'If it is on another drive, connect it and start Setup again to get your protected folders and vault back.');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -539,7 +625,7 @@ begin
         // so without this an empty {app} folder is left behind (seen after a real uninstall,
         // 2026-10-10). RemoveDir fails on a non-empty directory, so it cannot delete anything.
         RemoveDir(AppDir);
-        if not HoldsSettings(AppDir) then
+        if not HoldsSettings(AppDir) and (CompareText(KeptFolder('{#MyAppName}'), AppDir) = 0) then
         begin
           RegDeleteValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder');
           RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\{#MyAppName}');
