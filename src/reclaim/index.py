@@ -275,6 +275,10 @@ def _escape_like_prefix(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+# Rows looked at to judge whether a folder holds most of the index: 64 point reads.
+_SPREAD_SAMPLES = 64
+
+
 def _prefix_range(prefix: str) -> tuple[str, str]:
     """Returns `(lower, upper)` bounds for an indexed range scan matching every `path` that
     starts with `prefix + '/'` — the fix for a real performance bug found on the actual
@@ -896,14 +900,35 @@ class ScanIndex:
         self._conn.commit()
         return count
 
+    def _under_clause(self, under: Path) -> tuple[str, tuple[str, str, str]]:
+        """The WHERE condition (and its parameters) for every row at or under `under`, for a read
+        of ALL of them. Through the path index each row costs a jump to another page of the table,
+        so when most rows are wanted, reading the table front to back is much faster: 13 s against
+        31 to 34 s for a 2.1 GB index not in memory. `+path` keeps SQLite off the index. How much
+        is wanted is judged from rows spread evenly over the table; a wrong guess costs time only.
+        """
+        prefix = under.as_posix().rstrip("/")
+        lower, upper = _prefix_range(prefix)
+        last = self._conn.execute("SELECT max(rowid) FROM files").fetchone()[0] or 0
+        sample: dict[int, bool] = {}  # by rowid: the row after a gap of deleted ones counts once
+        for step in range(_SPREAD_SAMPLES):
+            row = self._conn.execute(
+                "SELECT rowid, path FROM files WHERE rowid >= ? ORDER BY rowid LIMIT 1",
+                (1 + last * step // _SPREAD_SAMPLES,),
+            ).fetchone()
+            if row is not None:
+                sample[row[0]] = row[1] == prefix or lower <= row[1] < upper
+        column = "+path" if sum(sample.values()) * 2 > len(sample) else "path"
+        condition = f"({column} = ? OR ({column} >= ? AND {column} < ?))"
+        return condition, (prefix, lower, upper)
+
     def iter_paths(self, under: Path | None = None) -> Iterator[tuple[str, bool]]:
         """Streams `(path, is_dir)` of every row (at or under `under`), unordered: names only."""
         sql = "SELECT path, is_dir FROM files"
         params: tuple[object, ...] = ()
         if under is not None:
-            prefix = under.as_posix().rstrip("/")
-            sql += " WHERE path = ? OR (path >= ? AND path < ?)"
-            params = (prefix, *_prefix_range(prefix))
+            condition, params = self._under_clause(under)
+            sql += f" WHERE {condition}"
         for row in self._conn.execute(sql, params):
             yield str(row[0]), bool(row[1])
 
@@ -1281,12 +1306,10 @@ class ScanIndex:
         if root is None:
             cursor = self._conn.execute("SELECT path, size, mtime FROM files WHERE opaque = 0")
         else:
-            prefix = root.as_posix().rstrip("/")
-            lower, upper = _prefix_range(prefix)
+            condition, params = self._under_clause(root)
             cursor = self._conn.execute(
-                "SELECT path, size, mtime FROM files "
-                "WHERE (path = ? OR (path >= ? AND path < ?)) AND opaque = 0",
-                (prefix, lower, upper),
+                f"SELECT path, size, mtime FROM files WHERE {condition} AND opaque = 0",  # noqa: S608
+                params,
             )
         return {row["path"]: StoredStat(size=row["size"], mtime=row["mtime"]) for row in cursor}
 
