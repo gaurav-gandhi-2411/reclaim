@@ -910,16 +910,15 @@ class ScanIndex:
         prefix = under.as_posix().rstrip("/")
         lower, upper = _prefix_range(prefix)
         last = self._conn.execute("SELECT max(rowid) FROM files").fetchone()[0] or 0
-        inside = seen = 0
+        sample: dict[int, bool] = {}  # by rowid: the row after a gap of deleted ones counts once
         for step in range(_SPREAD_SAMPLES):
             row = self._conn.execute(
-                "SELECT path FROM files WHERE rowid >= ? ORDER BY rowid LIMIT 1",
+                "SELECT rowid, path FROM files WHERE rowid >= ? ORDER BY rowid LIMIT 1",
                 (1 + last * step // _SPREAD_SAMPLES,),
             ).fetchone()
             if row is not None:
-                seen += 1
-                inside += row[0] == prefix or lower <= row[0] < upper
-        column = "+path" if inside * 2 > seen else "path"
+                sample[row[0]] = row[1] == prefix or lower <= row[1] < upper
+        column = "+path" if sum(sample.values()) * 2 > len(sample) else "path"
         condition = f"({column} = ? OR ({column} >= ? AND {column} < ?))"
         return condition, (prefix, lower, upper)
 

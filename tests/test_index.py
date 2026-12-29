@@ -742,6 +742,19 @@ def test_reading_most_of_the_index_goes_front_to_back_and_finds_the_same_rows(
     assert {path for path, _ in indexed_bulk.iter_paths(Path("C:/Data/dir1"))} == small
 
 
+def test_a_small_folder_after_a_mass_delete_still_uses_the_index(tmp_path: Path) -> None:
+    """Its first row follows the gap, so most samples landed on that one row."""
+    with ScanIndex(tmp_path / "gap.sqlite3") as idx:
+        for folder, count in (("D:/gone", 1600), ("C:/small", 5), ("C:/big", 1200)):
+            idx.upsert_records(
+                [_record(f"{folder}/{i}", size_bytes=1) for i in range(count)], scanned_at=1000.0
+            )
+        idx._conn.execute("DELETE FROM files WHERE path LIKE 'D:/gone/%'")
+        idx._conn.commit()
+        assert idx._under_clause(Path("C:/small"))[0].startswith("(path =")
+        assert idx._under_clause(Path("C:/big"))[0].startswith("(+path =")
+
+
 def test_load_hash_cache_scoped_query_plan_uses_an_index(indexed_bulk: ScanIndex) -> None:
     sql = _captured_sql(
         indexed_bulk, lambda: indexed_bulk.load_hash_cache(root=Path("C:/Data/dir1"))
