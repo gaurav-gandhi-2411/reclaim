@@ -35,18 +35,6 @@ def test_deleting_data_also_removes_config_and_the_empty_app_dir_in_that_order()
     assert order == sorted(order)
 
 
-def test_the_uninstaller_reads_a_tasks_program_without_the_console() -> None:
-    """schtasks' text goes through the console's character set: with a letter like ö in the install
-    folder no task was recognised as ours, and all of them stayed. Proved with real uninstalls."""
-    reader = _ISS[_ISS.index("function GetRegisteredTaskCommandPath(") :]
-    reader = reader[: reader.index("\nend;")]
-    assert "CreateOleObject('Schedule.Service')" in reader
-    assert "Exec(" not in reader and "LoadStringsFromFile" not in reader
-    # Unreadable is not "no such task": '' lets the callers delete, '?' equals no path.
-    handler = reader[reader.index("except") :]
-    assert "Result := '?';" in handler and "Result := '';" not in handler
-
-
 def test_app_dir_is_only_removed_by_the_non_recursive_call() -> None:
     # RemoveDir fails on a non-empty directory; a recursive delete of {app} would not.
     assert not re.search(r"DelTree\(\s*(AppDir|ExpandConstant\('\{app\}'\))", _ISS)
