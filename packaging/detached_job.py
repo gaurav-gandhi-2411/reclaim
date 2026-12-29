@@ -1464,17 +1464,17 @@ def status(a: argparse.Namespace) -> int:
     try:
         st = _read_status(path)
     except OSError as e:  # 3, not 1: 1 would claim that the job ended without being done
-        _say(f"status.json of {a.name} cannot be read ({type(e).__name__}); cannot tell", err=True)
+        _say(f"status.json of {a.name} cannot be read ({type(e).__name__}); cannot tell")
         return 3
     except RecursionError:  # absurdly nested JSON: refuse, never a traceback
         _say(f"refusing: status.json of {a.name} is unreadable (nested too deeply)", err=True)
         return 1
+    stored = dict(st)  # as read: `record_orphan` compares it with the file again before it writes
     age = (_now() - dt.datetime.fromisoformat(st["heartbeat"])).total_seconds()
     st["heartbeat_age_s"] = round(age)
     live_orphan = False
     if st["state"] not in TERMINAL and age > stale_after_s(a.name):
         st["state"] = "stale"  # the runner stopped sampling: killed, logged off, rebooted
-        stored = _read_status(path)
         live_orphan, facts = orphan_verdict(a.name, stored)
         if live_orphan:
             # Proved dead: record it now (state first, then the kept logs and the toast), so the
