@@ -91,8 +91,10 @@ function Assert-InstallTarget {
     $want = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
     foreach ($who in $answers.Keys) {
         $got = "$($answers[$who])".Trim()
-        # uv shortens a path below the current folder.
-        if ($got) { $got = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $got)) }
+        # uv shortens a path below the current folder. What is no path at all stays as it is: refused.
+        try {
+            if ($got) { $got = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $got)) }
+        } catch { }
         if ($got.TrimEnd('\', '/') -ne $want) {
             throw "packages would not go into the build environment $want; $who says '$got'"
         }
