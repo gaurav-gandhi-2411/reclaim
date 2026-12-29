@@ -52,6 +52,7 @@ from reclaim.executor import (
     should_warn_about_batch_duration,
 )
 from reclaim.first_run import DEFAULT_FIRST_RUN_STATE_PATH
+from reclaim.identity import CURRENT
 from reclaim.index import ScanIndex
 from reclaim.index_location import default_config_path, resolve_index_db
 from reclaim.index_prune import prune_dead_rows
@@ -511,14 +512,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--apply-snooze",
         action="store_true",
         help="Apply a snooze instead of running a normal check -- invoked by the toast's "
-        "Snooze action button via the registered 'reclaim-notify:' protocol handler (see "
+        f"Snooze action button via the registered '{CURRENT.notify_scheme}:' protocol handler (see "
         "packaging/reclaim.iss), never by a user directly. Suppresses checks for "
         "config.toml's [notifications] snooze_days (default 7), then exits; fires no toast.",
     )
     check_disk_space_parser.add_argument(
         "--reconcile-task",
         action="store_true",
-        help=f"Installer hook: make this account's '{PRODUCT_NAME} Disk Space Check' task follow "
+        help=f"Installer hook: make this account's '{CURRENT.disk_check_task}' task follow "
         "config.toml's [notifications] enabled (run it after changing that by hand), then exit. A "
         "task you disabled in Task Scheduler stays disabled; another install's is left alone.",
     )
@@ -568,15 +569,14 @@ def _build_parser() -> argparse.ArgumentParser:
     growth_snapshot_parser.add_argument(
         "--scheduled",
         action="store_true",
-        help=f"What the '{PRODUCT_NAME} Growth Snapshot' scheduled task runs: the due-gated "
-        f"snapshot, then "
+        help=f"What the '{CURRENT.growth_task}' scheduled task runs: the due-gated snapshot, then "
         "the opt-in growth toast; a failed sample never raises. Exits 0 except for an unreadable "
         "or invalid config.toml (exit 1, so Task Scheduler records a real failure). Ignores the "
         "other snapshot flags.",
     )
     growth_subparsers.add_parser(
         "reconcile-task",
-        help=f"Installer hook: make this account's '{PRODUCT_NAME} Growth Snapshot' task follow "
+        help=f"Installer hook: make this account's '{CURRENT.growth_task}' task follow "
         "config.toml's [growth] enabled (run it after changing that by hand). A task you disabled "
         "in Task Scheduler stays disabled; one owned by another install is left alone.",
     )
@@ -661,8 +661,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--open-digest",
         action="store_true",
         help='Open the page at "Your week". This is what the weekly notification\'s button '
-        "runs, through the registered 'reclaim-digest:' link; a dashboard that is already "
-        "running is used instead of starting another one.",
+        f"runs, through the registered '{CURRENT.digest_scheme}:' link; a dashboard that is "
+        "already running is used instead of starting another one.",
     )
 
     mcp_serve_parser = subparsers.add_parser(
@@ -1586,7 +1586,7 @@ def _run_growth(args: argparse.Namespace) -> int:
 
 
 def _run_growth_scheduled(args: argparse.Namespace, config: Config, db_path: Path) -> int:
-    """`growth snapshot --scheduled`, the body of the 'Reclaim Growth Snapshot' task: the due-gated
+    """`growth snapshot --scheduled`, the body of the growth snapshot task: the due-gated
     snapshot, then the growth anomaly toast (its own debounce state, same state file the 80 %
     check uses). Both contain their own failures; this always exits 0 so Task Scheduler's last
     result reflects a crash or kill, not a skipped or failed sample."""

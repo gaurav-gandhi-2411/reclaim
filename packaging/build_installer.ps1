@@ -426,6 +426,11 @@ if (Test-Path $LogPath) { Remove-Item $LogPath -Force }
 # and refused to start: "specify only one positional argument"). `ProcessStartInfo.ArgumentList`
 # (a real, ordered collection, not a string to re-parse) is the correct, quoting-bug-free way to
 # pass argv on .NET -- used here instead.
+# The exe's name: generated from src/reclaim/identity.py, shared with the installer script.
+if ((Get-Content "$PSScriptRoot\identity.iss" -Raw) -notmatch '#define MyAppExeName "([^"]+)"') {
+    throw "packaging\identity.iss does not name the exe -- run: python -m reclaim.identity"
+}
+$exeName = $Matches[1]
 $nuitkaArgs = @(
     "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
     "--low-memory", # Real, targeted fix (not a contention workaround -- see $NuitkaJobs comment
@@ -496,7 +501,7 @@ $nuitkaArgs = @(
     # Compilation report (module list, per-module Python-level timing, included DLLs/data). Does
     # NOT carry per-file gcc time -- nuitka_compile_breakdown.py after the build covers that.
     "--report=packaging/build/nuitka-report.xml",
-    "--output-dir=packaging/build", "--output-filename=reclaim.exe",
+    "--output-dir=packaging/build", "--output-filename=$exeName",
     "packaging/entry_point.py"
 )
 # Inserted before the positional entry-point script, which must stay last.

@@ -6,9 +6,10 @@ from __future__ import annotations
 # while data\ still exists), and config.toml -- which holds the user's safety exclusions -- was
 # removed by Inno's file pass even when the user kept their data.
 import re
-from pathlib import Path
 
-_ISS = (Path(__file__).parent.parent / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
+from installer_script import installer_script
+
+_ISS = installer_script()
 
 
 def test_config_toml_survives_the_file_removal_pass() -> None:

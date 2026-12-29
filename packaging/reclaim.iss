@@ -7,10 +7,10 @@
 ; working directory at the install folder itself so reclaim's relative data/ and config.toml
 ; paths land somewhere the user already owns.
 
-#define MyAppName "Reclaim"
+; MyAppName, MyAppSlug and MyAppExeName: generated from src/reclaim/identity.py.
+#include "identity.iss"
 #define MyAppVersion "1.4.0"
 #define MyAppPublisher "Gaurav Gandhi"
-#define MyAppExeName "reclaim.exe"
 #define MyDistDir "build\entry_point.dist"
 
 [Setup]
@@ -119,19 +119,19 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "dashboard"; WorkingDir: "{app}";
 ; PrivilegesRequired=lowest above. `Flags: uninsdeletekey` on the top-level key removes this
 ; entire subtree (including \shell\open\command below) automatically on uninstall -- no [Code]
 ; needed for cleanup, unlike the scheduled task registered in [Code] further down.
-Root: HKCU; Subkey: "Software\Classes\reclaim-notify"; ValueType: string; ValueName: ""; ValueData: "URL:Reclaim Notification Action"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\reclaim-notify"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\reclaim-notify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" check-disk-space --apply-snooze --config ""{app}\config.toml"" --state ""{app}\data\notification_state.json"""
+Root: HKCU; Subkey: "Software\Classes\{#MyAppSlug}-notify"; ValueType: string; ValueName: ""; ValueData: "URL:{#MyAppName} Notification Action"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#MyAppSlug}-notify"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#MyAppSlug}-notify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" check-disk-space --apply-snooze --config ""{app}\config.toml"" --state ""{app}\data\notification_state.json"""
 ; The weekly toast's "See your week" button. Same rules as above: a fixed command, nothing taken
 ; from the URI (any web page may try to open it, and all it can do is open the local dashboard).
-Root: HKCU; Subkey: "Software\Classes\reclaim-digest"; ValueType: string; ValueName: ""; ValueData: "URL:Reclaim Weekly Digest"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\reclaim-digest"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\reclaim-digest\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" dashboard --open-digest --config ""{app}\config.toml"""
+Root: HKCU; Subkey: "Software\Classes\{#MyAppSlug}-digest"; ValueType: string; ValueName: ""; ValueData: "URL:{#MyAppName} Weekly Digest"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#MyAppSlug}-digest"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#MyAppSlug}-digest\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" dashboard --open-digest --config ""{app}\config.toml"""
 ; Toast sender identity (src/reclaim/notifications.py TOAST_AUMID): without its own registered
 ; AUMID the toast library falls back to Command Prompt's, and Windows drops every toast when that
 ; sender is switched off (diagnosed 2026-10-10). The app also registers it at runtime; this makes
 ; the entry exist, and be removed again, with the install.
-Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Reclaim.DiskCleanup"; ValueType: string; ValueName: "DisplayName"; ValueData: "Reclaim"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#MyAppName}.DiskCleanup"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
 ; ADR-0052: the tray starts at sign-in, for this user, without admin rights. No window opens: the
 ; exe is built with --windows-console-mode=attach. Windows lists it under Settings > Apps >
 ; Startup, where the user can switch it off; an upgrade does not switch it back on (Windows keeps
@@ -159,7 +159,7 @@ const
 
 function GetDiskSpaceTaskName(): String;
 begin
-  Result := 'Reclaim Disk Space Check (' + ExpandConstant('{username}') + ')';
+  Result := '{#MyAppName} Disk Space Check (' + ExpandConstant('{username}') + ')';
 end;
 
 // Minimal escaping for the handful of XML-significant characters that could in principle appear
@@ -295,7 +295,7 @@ var
   ResultCode: Integer;
   TaskName, ThisExePath, CurrentOwnerPath: String;
 begin
-  TaskName := 'Reclaim Weekly Auto-Clean (' + ExpandConstant('{username}') + ')';
+  TaskName := '{#MyAppName} Weekly Auto-Clean (' + ExpandConstant('{username}') + ')';
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
   if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then
@@ -313,7 +313,7 @@ var
   ResultCode: Integer;
   TaskName, ThisExePath, CurrentOwnerPath: String;
 begin
-  TaskName := 'Reclaim Growth Snapshot (' + ExpandConstant('{username}') + ')';
+  TaskName := '{#MyAppName} Growth Snapshot (' + ExpandConstant('{username}') + ')';
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
   // CompareText, not `=`: the app registers the path via Path.resolve() (canonical case, 8.3
@@ -471,9 +471,9 @@ begin
       Sleep(1000);
       if AppDirHasLeftoverFiles(AppDir) and (not UninstallSilent) then
         MsgBox(
-          'Reclaim removed most of its program files, but some are still in use by another ' +
+          '{#MyAppName} removed most of its program files, but some are still in use by another ' +
           'process and could not be deleted:' + #13#10 + #13#10 + AppDir + #13#10#13#10 +
-          'Close any other program using Reclaim (or restart your PC), then delete this ' +
+          'Close any other program using {#MyAppName} (or restart your PC), then delete this ' +
           'folder by hand if it still exists.',
           mbInformation, MB_OK
         );
@@ -489,10 +489,10 @@ begin
     if DirExists(DataDir) then
     begin
       Response := MsgBox(
-        'Reclaim leaves its data folder and your settings file (config.toml, including the ' +
+        '{#MyAppName} leaves its data folder and your settings file (config.toml, including the ' +
         'folders you protected) behind by default (scan history, the quarantine vault, ' +
         'and logs) so you can reinstall without losing anything -- including any files still ' +
-        'held in Reclaim''s vault that you have not restored yet.' + #13#10 + #13#10 +
+        'held in {#MyAppName}''s vault that you have not restored yet.' + #13#10 + #13#10 +
         'Also delete this data folder now?' + #13#10 + #13#10 +
         'Choose No if you are not sure, or if you still have files in the vault you might want ' +
         'back.',

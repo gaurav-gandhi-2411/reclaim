@@ -15,8 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reclaim.app_paths import compiled_exe_dir
+from reclaim.identity import CURRENT
 
-SERVER_NAME = "reclaim"
+SERVER_NAME = CURRENT.slug
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +46,7 @@ def assistant_setup(exe_dir: Path | None = None, python: str | None = None) -> A
     exe_dir = exe_dir if exe_dir is not None else compiled_exe_dir()
     args: tuple[str, ...]
     if exe_dir is not None:
-        command, args, installed = str(exe_dir / "reclaim.exe"), ("mcp-serve",), True
+        command, args, installed = str(exe_dir / CURRENT.exe_name), ("mcp-serve",), True
     else:
         command = python or sys.executable
         args, installed = ("-m", "reclaim.cli", "mcp-serve"), False

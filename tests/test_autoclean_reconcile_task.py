@@ -8,6 +8,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from installer_script import installer_script
 from structlog.testing import capture_logs
 
 from reclaim import autoclean_schedule as sched
@@ -18,7 +19,6 @@ from reclaim.autoclean_schedule import SchtasksOutcome
 # every install/upgrade. No test here touches the real Task Scheduler: schtasks is an injected fake.
 
 _NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
-_ISS = Path(__file__).resolve().parents[1] / "packaging" / "reclaim.iss"
 _EXE = Path(r"C:\Users\someone\AppData\Local\Programs\Reclaim\reclaim.exe")
 
 # The task as it was registered before ADR-0034's addendum: the weekly trigger only.
@@ -228,7 +228,7 @@ def test_reconcile_conflicts_with_apply() -> None:
 
 
 def _iss_run_entries() -> list[str]:
-    text = _ISS.read_text(encoding="utf-8")
+    text = installer_script()
     section = re.search(r"^\[Run\]\s*$(.*?)(?=^\[)", text, re.MULTILINE | re.DOTALL)
     assert section is not None, "[Run] section missing from packaging/reclaim.iss"
     return [
@@ -254,7 +254,7 @@ def test_installer_run_entry_reconciles_task_as_original_user_and_ignores_failur
 
 
 def test_uninstaller_removes_weekly_task_with_matching_name_and_ownership_guard() -> None:
-    text = _ISS.read_text(encoding="utf-8")
+    text = installer_script()
     proc = re.search(
         r"procedure UnregisterAutoCleanTask\(\);.*?^end;", text, re.MULTILINE | re.DOTALL
     )
