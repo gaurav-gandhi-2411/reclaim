@@ -33,6 +33,7 @@ import structlog
 from reclaim.app_paths import compiled_exe_dir
 from reclaim.autoclean_schedule import (
     EXE_NAME,
+    AutoCleanScheduleError,
     NotAnInstalledBuildError,
     PowerShellRunner,
     SchtasksOutcome,
@@ -357,6 +358,45 @@ def follow_setting(
     xml = build_xml(str(exe), str(exe.parent), enabled=plan.enabled)
     create_task(label, name, xml, runner=runner, diag=diag)
     return f"{label} task '{name}' is up to date{plan.note}."
+
+
+def switch_task(
+    label: str,
+    name: str,
+    build_xml: Callable[..., bytes],
+    *,
+    on: bool,
+    exe: Path,
+    runner: SchtasksRunner,
+    query_runner: PowerShellRunner,
+    diag: Path,
+) -> str:
+    """A switch in Settings, for any of the tasks. Turning it on is an explicit choice, so it also
+    enables a task that was disabled in Windows. Another install's task is never touched.
+
+    On: raises `TaskRegistrationError` with the reason when there is no task afterwards. Off: the
+    setting alone already stops the work (every scheduled command reads it first), so a task that
+    stays is no failure, but the user is told: returns what to say, "" when all is well."""
+    plan = plan_reconcile(name, exe, wanted=on, runner=runner, query_runner=query_runner)
+    if plan.action == "leave":
+        record_failure(plan.message, diag_log_path=diag, label=label)
+        if on:
+            raise TaskRegistrationError(
+                f"The {label} could not be turned on: {plan.message}", returncode=1, output=""
+            )
+        return f"It is off in this app. A Windows task was left alone: {plan.message}"
+    if plan.action == "register":
+        create_task(label, name, build_xml(str(exe), str(exe.parent)), runner=runner, diag=diag)
+    elif plan.action == "remove":
+        try:
+            delete_task(label, name, runner=runner, query_runner=query_runner, diag=diag)
+        except AutoCleanScheduleError:
+            logger.warning("growth_schedule.task_not_removed", label=label, exc_info=True)
+            return (
+                f"It is off, but Windows did not remove the scheduled task '{name}'. The task does "
+                "nothing while this is off. To remove it, open Task Scheduler and delete it there."
+            )
+    return ""
 
 
 @dataclass(frozen=True, slots=True)

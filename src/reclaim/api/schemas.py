@@ -783,6 +783,8 @@ class NotificationsSettingOut(BaseModel):
 
     enabled: bool
     disk_threshold_percent: float
+    # Set by a change only: what to tell the user when the Windows task did not follow.
+    task_problem: str | None = None
 
 
 class UpdateNotificationsSettingRequest(BaseModel):
@@ -822,6 +824,8 @@ class AutoCleanSettingOut(BaseModel):
     last_run_time: str | None = None
     last_result: int | None = None
     next_run_time: str | None = None
+    # Set by a change only: what to tell the user when the Windows task did not follow.
+    task_problem: str | None = None
 
 
 # --- Background-task health (GET /api/health/scheduled-tasks; reclaim.task_health) -------------

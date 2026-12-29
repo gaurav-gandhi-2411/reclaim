@@ -21,6 +21,7 @@ from reclaim import (
     anthropic_key_store,
     autoclean_schedule,
     disk_schedule,
+    growth_schedule,
     regenerable,
     update_check,
 )
@@ -2772,12 +2773,13 @@ def update_notifications_setting(state: AppState, *, enabled: bool) -> Notificat
     The Windows task goes with it. If it cannot be registered, the setting is rolled back and the
     typed error propagates: it must never say "on" with nothing behind it. A source run has no
     task to schedule and keeps the setting. A task that cannot be removed does no harm (the check
-    itself does nothing while alerts are off), so that is only logged."""
+    itself does nothing while alerts are off): it stays off, and `task_problem` tells the user."""
     with state.lock:
         previous = state.config.notifications.enabled
     set_notifications_enabled(state.config_path, enabled=enabled)
+    problem = ""
     try:
-        disk_schedule.switch(
+        problem = disk_schedule.switch(
             on=enabled,
             exe_path=autoclean_exe_path(),
             runner=autoclean_schtasks_runner(),
@@ -2786,14 +2788,12 @@ def update_notifications_setting(state: AppState, *, enabled: bool) -> Notificat
     except autoclean_schedule.NotAnInstalledBuildError:
         logger.info("notifications.no_task_on_a_source_run")
     except autoclean_schedule.AutoCleanScheduleError:
-        if enabled:
-            set_notifications_enabled(state.config_path, enabled=previous)
-            raise
-        logger.warning("notifications.task_not_removed", exc_info=True)
+        set_notifications_enabled(state.config_path, enabled=previous)
+        raise
     with state.lock:
         updated_notifications = state.config.notifications.model_copy(update={"enabled": enabled})
         state.config = state.config.model_copy(update={"notifications": updated_notifications})
-    return notifications_settings(state)
+    return notifications_settings(state).model_copy(update={"task_problem": problem or None})
 
 
 def growth_alert_settings(state: AppState) -> GrowthAlertSettingOut:
@@ -3361,35 +3361,46 @@ def autoclean_settings(state: AppState) -> AutoCleanSettingOut:
 
 
 def update_autoclean_setting(state: AppState, *, enabled: bool) -> AutoCleanSettingOut:
-    """Turns weekly auto-clean on/off: config.toml AND the Windows scheduled task, never one
-    without the other.
+    """Turns weekly auto-clean on/off: config.toml AND the Windows scheduled task.
 
-    ON: the flag is written first, then the task registered; if registration fails (e.g. a
-    non-installed dev build, Task Scheduler locked down) the flag is rolled back to its previous
-    value and the typed `AutoCleanScheduleError` propagates -- config must never say "on" with no
-    task behind it. OFF: the flag is written first so a task that then fails to delete is already
-    neutralised by `auto-clean --scheduled`'s own enabled check; the delete error still propagates
-    (after the in-memory config reflects "off") so the user is told the task is still there."""
+    ON: the flag is written first, then the task registered; if that fails (a non-installed dev
+    build, Task Scheduler locked down, another install's task under the same name) the flag is
+    rolled back and the typed `AutoCleanScheduleError` propagates -- config must never say "on"
+    with no task behind it. OFF: only this install's own task is removed. One that Windows keeps
+    is already neutralised by `auto-clean --scheduled`'s own enabled check, so the setting stays
+    off and `task_problem` tells the user. A source run has no task of its own to remove."""
     with state.lock:
         previous = state.config.autoclean.enabled
     set_autoclean_enabled(state.config_path, enabled=enabled)
+    problem = ""
     try:
-        if enabled:
-            autoclean_schedule.register_task(
-                exe_path=autoclean_exe_path(), runner=autoclean_schtasks_runner()
-            )
-        else:
-            autoclean_schedule.unregister_task(
-                runner=autoclean_schtasks_runner(), query_runner=autoclean_query_runner()
-            )
-    except autoclean_schedule.AutoCleanScheduleError:
-        if enabled:
+        problem = growth_schedule.switch_task(
+            "weekly auto-clean",
+            autoclean_schedule.task_name(),
+            autoclean_schedule.build_task_xml,
+            on=enabled,
+            exe=autoclean_schedule.resolve_exe_path(autoclean_exe_path()),
+            runner=autoclean_schtasks_runner(),
+            query_runner=autoclean_query_runner(),
+            diag=autoclean_schedule.default_diagnostic_log_path(),
+        )
+    except autoclean_schedule.AutoCleanScheduleError as exc:
+        if enabled or not isinstance(exc, autoclean_schedule.NotAnInstalledBuildError):
             set_autoclean_enabled(state.config_path, enabled=previous)
-        else:
-            _set_autoclean_in_memory(state, enabled=False)
-        raise
+            raise
     _set_autoclean_in_memory(state, enabled=enabled)
-    return autoclean_settings(state)
+    try:
+        after = autoclean_settings(state)
+    except autoclean_schedule.TaskQueryError:
+        # The change is made; only the look at the task failed. An error here would make the page
+        # put the switch back.
+        return AutoCleanSettingOut(
+            enabled=enabled,
+            task_registered=enabled,
+            task_name=autoclean_schedule.task_name(),
+            task_problem=problem or "Saved, but Windows did not say how the task is doing.",
+        )
+    return after.model_copy(update={"task_problem": problem or None})
 
 
 def _set_autoclean_in_memory(state: AppState, *, enabled: bool) -> None:
