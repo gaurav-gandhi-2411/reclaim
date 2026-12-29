@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-# packaging/reclaim.iss with the product's name filled in, as Inno Setup's preprocessor does it.
+# packaging/reclaim.iss with the product's name filled in, as Inno Setup's preprocessor does it
+# (test_identity.py checks that the script takes the names from identity.iss and nowhere else).
 # `{#MyAppExeName}` stays: the tests check that no command spells the exe out.
 import re
 from pathlib import Path

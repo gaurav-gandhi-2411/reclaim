@@ -2,11 +2,14 @@ from __future__ import annotations
 
 # Every identifier Windows knows this app by, derived from the one name in `branding.py`. The
 # installer reads the same values from packaging/identity.iss, which is generated from here
-# (`python -m reclaim.identity`); tests/test_identity.py fails when the two differ.
+# (`python -m reclaim.identity packaging/identity.iss`); tests/test_identity.py fails when the
+# two differ.
 #
 # NOT here, on purpose: names inside the user's data (index and log file names, `.reclaim-*`
 # suffixes, the vault's folders) and the install folder. Files on users' disks carry them.
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from reclaim.branding import PRODUCT_NAME
 
@@ -63,4 +66,5 @@ def installer_defines(current: Identity = CURRENT) -> str:
 
 
 if __name__ == "__main__":
-    print(installer_defines(), end="")  # noqa: T201 -- the output is the file
+    # Written here, not by a shell redirect: Windows PowerShell's `>` writes UTF-16.
+    Path(sys.argv[1]).write_text(installer_defines(), encoding="utf-8", newline="\n")

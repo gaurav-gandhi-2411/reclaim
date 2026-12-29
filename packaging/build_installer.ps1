@@ -428,9 +428,14 @@ if (Test-Path $LogPath) { Remove-Item $LogPath -Force }
 # pass argv on .NET -- used here instead.
 # The exe's name: generated from src/reclaim/identity.py, shared with the installer script.
 if ((Get-Content "$PSScriptRoot\identity.iss" -Raw) -notmatch '#define MyAppExeName "([^"]+)"') {
-    throw "packaging\identity.iss does not name the exe -- run: python -m reclaim.identity"
+    throw "packaging\identity.iss does not name the exe -- run: python -m reclaim.identity packaging/identity.iss"
 }
 $exeName = $Matches[1]
+# A file left over from another name would give an exe the app itself does not look for.
+$branding = Get-Content "$PSScriptRoot\..\src\reclaim\branding.py" -Raw
+if ($branding -notmatch '(?m)^PRODUCT_NAME = "([^"]+)"' -or $exeName -cne "$($Matches[1].ToLowerInvariant()).exe") {
+    throw "packaging\identity.iss does not match src\reclaim\branding.py -- run: python -m reclaim.identity packaging/identity.iss"
+}
 $nuitkaArgs = @(
     "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
     "--low-memory", # Real, targeted fix (not a contention workaround -- see $NuitkaJobs comment
