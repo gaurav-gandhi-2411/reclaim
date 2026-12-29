@@ -16,7 +16,6 @@ from reclaim import growth_schedule, task_health
 from reclaim.autoclean_schedule import (
     PowerShellRunner,
     SchtasksRunner,
-    TaskRegistrationError,
     default_diagnostic_log_path,
     run_powershell,
     run_schtasks,
@@ -122,28 +121,16 @@ def switch(
     runner: SchtasksRunner | None = None,
     query_runner: PowerShellRunner | None = None,
     diag_log_path: Path | None = None,
-) -> None:
-    """The Settings switch. Turning alerts on is an explicit choice, so it also enables a task
-    that was disabled in Windows. Another install's task is never touched: turning on then raises
-    `TaskRegistrationError` with the reason. Raises `NotAnInstalledBuildError` on a source run."""
-    exe = growth_schedule.resolve_exe(exe_path)
-    name = task_name(username)
-    runner = runner if runner is not None else run_schtasks
-    query_runner = query_runner if query_runner is not None else run_powershell
-    diag = diag_log_path if diag_log_path is not None else default_diagnostic_log_path()
-    plan = growth_schedule.plan_reconcile(
-        name, exe, wanted=on, runner=runner, query_runner=query_runner
+) -> str:
+    """The Settings switch: `growth_schedule.switch_task` for this task. Raises
+    `NotAnInstalledBuildError` on a source run."""
+    return growth_schedule.switch_task(
+        LABEL,
+        task_name(username),
+        build_task_xml,
+        on=on,
+        exe=growth_schedule.resolve_exe(exe_path),
+        runner=runner if runner is not None else run_schtasks,
+        query_runner=query_runner if query_runner is not None else run_powershell,
+        diag=diag_log_path if diag_log_path is not None else default_diagnostic_log_path(),
     )
-    if plan.action == "register":
-        xml = build_task_xml(str(exe), str(exe.parent))
-        growth_schedule.create_task(LABEL, name, xml, runner=runner, diag=diag)
-    elif plan.action == "remove":
-        growth_schedule.delete_task(
-            LABEL, name, runner=runner, query_runner=query_runner, diag=diag
-        )
-    elif plan.action == "leave":
-        growth_schedule.record_failure(plan.message, diag_log_path=diag, label=LABEL)
-        if on:
-            raise TaskRegistrationError(
-                f"Low-disk alerts could not be turned on: {plan.message}", returncode=1, output=""
-            )

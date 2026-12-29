@@ -27,6 +27,7 @@ from xml.sax.saxutils import escape
 import structlog
 
 from reclaim.app_paths import compiled_exe_dir, data_root
+from reclaim.identity import CURRENT
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
     refuse_real_side_effect_under_pytest,
@@ -34,14 +35,14 @@ from reclaim.safety_env import (
 
 logger = structlog.get_logger(__name__)
 
-TASK_NAME_PREFIX = "Reclaim Weekly Auto-Clean"
+TASK_NAME_PREFIX = CURRENT.weekly_clean_task
 TASK_ARGUMENTS = "auto-clean --apply --notify --scheduled"
 TASK_DESCRIPTION = (
     "Reclaim: weekly clean of provably-regenerable caches only (package-manager caches, old "
     "temp files, crash dumps, closed-browser caches). Never touches documents, the Recycle Bin "
     "or the quarantine vault; see PRIVACY.md."
 )
-EXE_NAME = "reclaim.exe"
+EXE_NAME = CURRENT.exe_name
 DIAGNOSTIC_LOG_NAME = "task_registration_diagnostic.log"
 
 # Fixed Sunday in the past, like the disk task's fixed StartBoundary: Task Scheduler derives the

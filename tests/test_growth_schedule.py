@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from installer_script import installer_script
 
 from reclaim import cli, disk_schedule, growth, growth_schedule
 from reclaim.autoclean_schedule import SchtasksOutcome
@@ -21,7 +22,6 @@ from reclaim.growth_alerts import recent_growth_line
 # both runners are injected fakes (the real ones also refuse under pytest).
 
 _NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
-_ISS = Path(__file__).resolve().parents[1] / "packaging" / "reclaim.iss"
 _EXE = Path(r"C:\Users\someone\AppData\Local\Programs\Reclaim\reclaim.exe")
 
 
@@ -665,7 +665,7 @@ def test_scheduled_snapshot_exits_one_on_an_invalid_config(tmp_path: Path) -> No
 
 
 def _iss_run_entries() -> list[str]:
-    text = _ISS.read_text(encoding="utf-8")
+    text = installer_script()
     section = re.search(r"^\[Run\]\s*$(.*?)(?=^\[)", text, re.MULTILINE | re.DOTALL)
     assert section is not None, "[Run] section missing from packaging/reclaim.iss"
     return [
@@ -690,7 +690,7 @@ def test_installer_run_entry_reconciles_the_growth_task_as_original_user() -> No
 
 
 def test_uninstaller_removes_the_growth_task_with_the_name_the_app_registers() -> None:
-    text = _ISS.read_text(encoding="utf-8")
+    text = installer_script()
     proc = re.search(r"procedure UnregisterGrowthTask\(\);.*?^end;", text, re.MULTILINE | re.DOTALL)
     assert proc is not None, "UnregisterGrowthTask missing from packaging/reclaim.iss"
     body = proc.group(0)

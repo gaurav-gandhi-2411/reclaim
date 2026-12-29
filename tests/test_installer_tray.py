@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from installer_script import installer_script
+
 from reclaim import tray_win32
 
-_ISS = (Path(__file__).parent.parent / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
+_ISS = installer_script()
 
 
 def test_the_tray_starts_at_sign_in_for_this_user_and_is_removed_with_the_app() -> None:
