@@ -72,8 +72,8 @@ def _upgrade(windows: Windows, tmp_path: Path, *, alerts: bool) -> str:
     )
 
 
-def _switch(windows: Windows, tmp_path: Path, *, on: bool) -> None:
-    disk_schedule.switch(
+def _switch(windows: Windows, tmp_path: Path, *, on: bool) -> str:
+    return disk_schedule.switch(
         on=on,
         exe_path=_EXE,
         username="alice",
@@ -141,9 +141,10 @@ def test_the_switch_never_touches_another_installs_task(tmp_path: Path) -> None:
 
     with pytest.raises(TaskRegistrationError, match="another install"):
         _switch(windows, tmp_path, on=True)
-    _switch(windows, tmp_path, on=False)
+    told = _switch(windows, tmp_path, on=False)
 
     assert windows.calls == []
+    assert "off in this app" in told and str(other) in told
 
 
 def test_cli_reconcile_registers_and_never_runs_the_check(
@@ -195,14 +196,20 @@ def test_the_api_setting_and_the_task_go_together(
         return
     assert service.update_notifications_setting(state, enabled=True).enabled is True
     assert windows.enabled is True
-    assert service.update_notifications_setting(state, enabled=False).enabled is False
+    off = service.update_notifications_setting(state, enabled=False)
+    assert (off.enabled, off.task_problem) == (False, None)
     assert windows.xml is None
 
-    # A task that cannot be removed is harmless (the check does nothing): off stays off.
+    # A task that cannot be removed is harmless (the check does nothing): off stays off, and the
+    # user is told which task is still there.
     service.update_notifications_setting(state, enabled=True)
     monkeypatch.setattr(windows, "schtasks", lambda _argv: SchtasksOutcome(1, "denied"))
-    assert service.update_notifications_setting(state, enabled=False).enabled is False
+    kept = service.update_notifications_setting(state, enabled=False)
+    assert kept.enabled is False
+    assert disk_schedule.task_name() in str(kept.task_problem)
+    assert "Task Scheduler" in str(kept.task_problem)
     assert load_config(config_path).notifications.enabled is False
+    assert service.notifications_settings(state).enabled is False
 
 
 def test_a_definition_that_cannot_be_written_is_a_registration_error(

@@ -2515,6 +2515,8 @@ export {
   refreshActiveView,
   switchToSafeMode,
   confirmPowerMode,
+  loadAutoCleanSettings,
+  loadNotificationsSettings,
   describeAutoCleanTask,
   renderTaskHealth,
   loadTaskHealth,
@@ -3192,17 +3194,23 @@ async function loadNotificationsSettings() {
   }
 }
 
+// The change was saved, but the Windows task did not follow: say so, and leave the switch alone.
+function showTaskProblem(statusEl, problem) {
+  statusEl.className = problem ? "rc-settings-card-status rc-form-error" : "rc-settings-card-status";
+  statusEl.textContent = problem || "";
+}
+
 async function updateNotificationsSetting(checkbox, toggleText, statusEl) {
   const nextEnabled = checkbox.checked;
   checkbox.disabled = true;
   statusEl.className = "rc-settings-card-status";
   statusEl.textContent = "Saving…";
   try {
-    await api("/api/settings/notifications", {
+    const data = await api("/api/settings/notifications", {
       method: "POST",
       body: JSON.stringify({ enabled: nextEnabled }),
     });
-    statusEl.textContent = "";
+    showTaskProblem(statusEl, data.task_problem);
   } catch (err) {
     checkbox.checked = !nextEnabled;
     toggleText.textContent = checkbox.checked ? "On" : "Off";
@@ -3280,6 +3288,7 @@ function formatTaskTime(iso) {
 }
 
 function describeAutoCleanTask(data) {
+  if (data.task_registered === null) return "Saved. Windows did not say how the scheduled task is doing.";
   if (!data.task_registered) {
     return data.enabled
       ? "Turned on, but no scheduled task was found. Switch it off and on again to re-create it."
@@ -3333,7 +3342,7 @@ async function updateAutoCleanSetting(checkbox, taskNote, statusEl) {
       body: JSON.stringify({ enabled: nextEnabled }),
     });
     taskNote.textContent = describeAutoCleanTask(data);
-    statusEl.textContent = "";
+    showTaskProblem(statusEl, data.task_problem);
   } catch (err) {
     // The server rolls the setting back when it cannot register the task (e.g. a non-installed
     // build), so mirror that here rather than leaving the box ticked.

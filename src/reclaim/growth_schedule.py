@@ -33,6 +33,7 @@ import structlog
 from reclaim.app_paths import compiled_exe_dir
 from reclaim.autoclean_schedule import (
     EXE_NAME,
+    AutoCleanScheduleError,
     NotAnInstalledBuildError,
     PowerShellRunner,
     SchtasksOutcome,
@@ -359,6 +360,57 @@ def follow_setting(
     return f"{label} task '{name}' is up to date{plan.note}."
 
 
+def switch_task(
+    label: str,
+    name: str,
+    build_xml: Callable[..., bytes],
+    *,
+    on: bool,
+    exe: Path,
+    runner: SchtasksRunner,
+    query_runner: PowerShellRunner,
+    diag: Path,
+) -> str:
+    """A switch in Settings, for any of the tasks. Turning it on is an explicit choice, so it also
+    enables a task that was disabled in Windows. Another install's task is never touched.
+
+    On: raises `TaskRegistrationError` with the reason when there is no task afterwards. Off: the
+    setting alone already stops the work (every scheduled command reads it first), so a task that
+    stays is no failure, but the user is told: returns what to say, "" when all is well."""
+    try:
+        plan = plan_reconcile(name, exe, wanted=on, runner=runner, query_runner=query_runner)
+    except OSError as exc:
+        plan = Plan("leave", message=f"could not look at the task '{name}' ({exc}).")
+    if plan.action == "leave":
+        record_failure(plan.message, diag_log_path=diag, label=label)
+        if on:
+            raise TaskRegistrationError(
+                f"The {label} could not be turned on: {plan.message}", returncode=1, output=""
+            )
+        return (
+            f"It is off in this app, but a Windows task may still be in place: {plan.message} "
+            "Unless another install uses it, you can delete it in Task Scheduler."
+        )
+    if plan.action == "register":
+        try:
+            xml = build_xml(str(exe), str(exe.parent))
+            create_task(label, name, xml, runner=runner, diag=diag)
+        except OSError as exc:
+            raise TaskRegistrationError(
+                f"The {label} could not be turned on: {exc}", returncode=1, output=""
+            ) from exc
+    elif plan.action == "remove":
+        try:
+            delete_task(label, name, runner=runner, query_runner=query_runner, diag=diag)
+        except (AutoCleanScheduleError, OSError):
+            logger.warning("growth_schedule.task_not_removed", label=label, exc_info=True)
+            return (
+                f"It is off, but Windows did not remove the scheduled task '{name}'. The task does "
+                "nothing while this is off. To remove it, open Task Scheduler and delete it there."
+            )
+    return ""
+
+
 @dataclass(frozen=True, slots=True)
 class Plan:
     """What an install or upgrade does with one task. "nothing": not wanted and not there."""
@@ -415,7 +467,11 @@ def plan_reconcile(
         # network share, or on a drive letter that is disconnected right now, may be a present
         # install we just cannot see. Fail closed.
         anchor = PureWindowsPath(owner.path).anchor
-        if anchor.startswith("\\\\") or not Path(anchor).exists():
+        try:
+            drive_there = not anchor.startswith("\\\\") and Path(anchor).exists()
+        except OSError:  # e.g. a drive locked by BitLocker
+            drive_there = False
+        if not drive_there:
             return Plan(
                 "leave",
                 message=f"could not tell whether the task '{name}' belongs to another install "
