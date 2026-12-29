@@ -4,10 +4,11 @@ import argparse
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from reclaim import autoclean_schedule as sched
 from reclaim import cli
@@ -24,7 +25,7 @@ _EXE = Path(r"C:\Users\someone\AppData\Local\Programs\Reclaim\reclaim.exe")
 _OLD_SINGLE_TRIGGER_XML = (
     '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers>'
     "<CalendarTrigger><StartBoundary>2026-01-04T10:00:00</StartBoundary></CalendarTrigger>"
-    "</Triggers></Task>"
+    f"</Triggers><Actions><Exec><Command>{_EXE}</Command></Exec></Actions></Task>"
 )
 
 
@@ -46,7 +47,33 @@ class FakeTaskScheduler:
             self.created_xml.append(raw)
             if self.create_result.returncode == 0:
                 self.stored_xml = raw.decode("utf-16")
+        if argv[0] == "/delete" and self.create_result.returncode == 0:
+            self.stored_xml = None
         return self.create_result
+
+    def disable_in_windows(self) -> None:
+        """What Task Scheduler's own "Disable" does to the stored definition."""
+        assert self.stored_xml is not None
+        root = ET.fromstring(self.stored_xml)  # noqa: S314 -- our own generated XML
+        node = root.find("t:Settings/t:Enabled", _NS)
+        assert node is not None
+        node.text = "false"
+        self.stored_xml = ET.tostring(root, encoding="unicode")
+
+    def query(self, _script: str, _name: str) -> SchtasksOutcome:
+        """The owner query's answer about the stored task, like PowerShell would give it."""
+        if self.stored_xml is None:
+            return SchtasksOutcome(0, '{"registered":false}')
+        root = ET.fromstring(self.stored_xml)  # noqa: S314 -- our own generated XML
+        commands = [n.text for n in root.findall("t:Actions/t:Exec/t:Command", _NS)]
+        enabled = root.findtext("t:Settings/t:Enabled", "true", _NS) == "true"
+        body = {
+            "registered": True,
+            "actions": len(commands),
+            "command": commands[0],
+            "enabled": enabled,
+        }
+        return SchtasksOutcome(0, json.dumps(body))
 
 
 def _config(tmp_path: Path, *, enabled: bool, as_json: bool = False) -> argparse.Namespace:
@@ -59,7 +86,11 @@ def _run(
     args: argparse.Namespace, fake: FakeTaskScheduler, tmp_path: Path, *, exe: Path | None = _EXE
 ) -> int:
     return cli._run_reconcile_autoclean_task(
-        args, exe_path=exe, runner=fake, diag_log_path=tmp_path / "diag.log"
+        args,
+        exe_path=exe,
+        runner=fake,
+        query_runner=fake.query,
+        diag_log_path=tmp_path / "diag.log",
     )
 
 
@@ -84,17 +115,46 @@ def test_enabled_upgrades_old_single_trigger_task_to_both_triggers(tmp_path: Pat
     assert "LogonTrigger" in str(fake.stored_xml)
 
 
-def test_disabled_makes_no_schtasks_call_and_exits_zero(
+def test_disabled_in_windows_stays_disabled_after_an_upgrade(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = FakeTaskScheduler(existing_xml=_OLD_SINGLE_TRIGGER_XML)
+    # Build 19's install turned the owner's disabled weekly clean back on (28 Dec 2026).
+    fake = FakeTaskScheduler()
+    args = _config(tmp_path, enabled=True)
+    assert _run(args, fake, tmp_path) == 0
+    assert json.loads(fake.query("", "").output)["enabled"] is True
+    fake.disable_in_windows()
 
-    code = _run(_config(tmp_path, enabled=False), fake, tmp_path)
+    for _ in range(2):  # and after the upgrade after that
+        assert _run(args, fake, tmp_path) == 0
+        assert json.loads(fake.query("", "").output)["enabled"] is False
+        assert _trigger_tags(fake.created_xml[-1]) == {"CalendarTrigger", "LogonTrigger"}
+    assert "stays disabled" in capsys.readouterr().out
 
-    assert code == 0
-    assert fake.calls == []
-    assert fake.stored_xml == _OLD_SINGLE_TRIGGER_XML  # an old task is left exactly as it was
-    assert "nothing to do" in capsys.readouterr().out
+
+def test_disabled_in_the_app_means_no_task(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    absent = FakeTaskScheduler()
+    assert _run(_config(tmp_path, enabled=False), absent, tmp_path) == 0
+    assert absent.calls == []
+
+    left_over = FakeTaskScheduler(existing_xml=_OLD_SINGLE_TRIGGER_XML)
+    assert _run(_config(tmp_path, enabled=False), left_over, tmp_path) == 0
+    assert left_over.stored_xml is None
+    assert "is not registered" in capsys.readouterr().out
+
+
+def test_another_installs_task_is_neither_removed_nor_replaced(tmp_path: Path) -> None:
+    other = tmp_path / "Other" / "reclaim.exe"
+    other.parent.mkdir()
+    other.write_bytes(b"MZ")
+    xml = _OLD_SINGLE_TRIGGER_XML.replace(str(_EXE), str(other))
+    for enabled in (True, False):
+        fake = FakeTaskScheduler(existing_xml=xml)
+        assert _run(_config(tmp_path, enabled=enabled), fake, tmp_path) == 0
+        assert fake.stored_xml == xml and fake.calls == []
+    assert "another install" in (tmp_path / "diag.log").read_text(encoding="utf-8")
 
 
 def test_missing_config_counts_as_disabled(tmp_path: Path) -> None:
@@ -153,6 +213,7 @@ def test_main_routes_reconcile_flag_without_running_a_clean(
 ) -> None:
     fake = FakeTaskScheduler()
     monkeypatch.setattr(sched, "run_schtasks", fake)
+    monkeypatch.setattr(sched, "run_powershell", fake.query)
     monkeypatch.setattr(sched, "compiled_exe_dir", lambda: _EXE.parent)
     monkeypatch.setattr(sched, "default_diagnostic_log_path", lambda: tmp_path / "diag.log")
     config = _config(tmp_path, enabled=True).config
@@ -178,7 +239,7 @@ def _iss_run_entries() -> list[str]:
 
 
 def test_installer_run_entry_reconciles_task_as_original_user_and_ignores_failure() -> None:
-    entries = [e for e in _iss_run_entries() if "--reconcile-task" in e]
+    entries = [e for e in _iss_run_entries() if "auto-clean --reconcile-task" in e]
     assert len(entries) == 1
     entry = entries[0]
     assert entry.startswith('Filename: "{app}\\{#MyAppExeName}"')
@@ -221,6 +282,14 @@ def test_uninstaller_removes_weekly_task_with_matching_name_and_ownership_guard(
 # --- `--json`: stdout is exactly one document on every path (#137's contract/vocabulary) ----------
 
 
+@pytest.fixture(autouse=True)
+def _logs_off_stdout() -> Iterator[None]:
+    """`main()` sends log lines to a file; these tests call the functions under it, where a line
+    would land in the JSON on stdout unless some earlier test had set logging up."""
+    with capture_logs():
+        yield
+
+
 def _one_doc(capsys: pytest.CaptureFixture[str]) -> tuple[dict[str, object], str]:
     captured = capsys.readouterr()
     return json.loads(captured.out), captured.err  # raises if stdout is not exactly one document
@@ -235,6 +304,30 @@ def test_json_registered_is_one_ok_document(
     assert code == 0
     assert doc == {"status": "ok", "reason": "task_registered", "applied": False}
     assert "is up to date" in err  # the human line moved to stderr
+
+
+def test_json_disabled_in_windows_and_unreadable_have_their_own_reasons(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeTaskScheduler()
+    args = _config(tmp_path, enabled=True, as_json=True)
+    _run(args, fake, tmp_path)
+    fake.disable_in_windows()
+    capsys.readouterr()
+
+    assert _run(args, fake, tmp_path) == 0
+    assert _one_doc(capsys)[0]["reason"] == "task_disabled"
+
+    code = cli._run_reconcile_autoclean_task(
+        args,
+        exe_path=_EXE,
+        runner=fake,
+        query_runner=lambda _s, _n: SchtasksOutcome(1, "blocked"),
+        diag_log_path=tmp_path / "diag.log",
+    )
+    doc, _ = _one_doc(capsys)
+    assert (code, doc["status"], doc["reason"]) == (0, "skipped", "task_left_alone")
+    assert fake.calls[-1][0] == "/query"  # read, not overwritten
 
 
 def test_json_disabled_is_skipped_and_calls_nothing(
@@ -331,6 +424,7 @@ def test_json_unexpected_exception_is_run_failed_document(
         _config(tmp_path, enabled=True, as_json=True),
         exe_path=_EXE,
         runner=_boom,
+        query_runner=FakeTaskScheduler().query,
         diag_log_path=tmp_path / "diag.log",
     )
 
@@ -356,6 +450,7 @@ def test_without_json_unexpected_exception_still_propagates(tmp_path: Path) -> N
             _config(tmp_path, enabled=True),
             exe_path=_EXE,
             runner=_boom,
+            query_runner=FakeTaskScheduler().query,
             diag_log_path=tmp_path / "diag.log",
         )
 
@@ -363,7 +458,9 @@ def test_without_json_unexpected_exception_still_propagates(tmp_path: Path) -> N
 def test_json_flag_through_main_prints_one_document(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sched, "run_schtasks", FakeTaskScheduler())
+    fake = FakeTaskScheduler()
+    monkeypatch.setattr(sched, "run_schtasks", fake)
+    monkeypatch.setattr(sched, "run_powershell", fake.query)
     monkeypatch.setattr(sched, "compiled_exe_dir", lambda: _EXE.parent)
     monkeypatch.setattr(sched, "default_diagnostic_log_path", lambda: tmp_path / "diag.log")
     config = _config(tmp_path, enabled=True).config

@@ -79,7 +79,11 @@ def test_only_a_low_space_alert_windows_accepted_is_recorded(
     )
     monkeypatch.setattr(notifications, "send_disk_space_toast", lambda _result: accepted)
     args = argparse.Namespace(
-        config=config, state=tmp_path / "s" / "state.json", apply_snooze=False, growth_db=None
+        config=config,
+        state=tmp_path / "s" / "state.json",
+        apply_snooze=False,
+        growth_db=None,
+        reconcile_task=False,
     )
     assert cli._run_check_disk_space(args) == 0
     assert [a.kind for a in alert_log.load(tmp_path / "s")] == ["low_space"] * accepted
