@@ -24,6 +24,7 @@ from reclaim import (
     task_health,
 )
 from reclaim.app_paths import data_root
+from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.config import Config, exclusion_patterns, load_config, load_effective_config
 from reclaim.dedup import generate_duplicate_candidates, materiality_exclusion_stats
 from reclaim.detectors import generate_candidates
@@ -115,7 +116,8 @@ def _loopback_host(value: str) -> str:
     `reclaim dashboard` subcommand reusing this same parser machinery)."""
     if value not in _ALLOWED_BIND_HOSTS:
         raise argparse.ArgumentTypeError(
-            f"{value!r} is not an allowed bind address — reclaim serve must never be reachable "
+            f"{value!r} is not an allowed bind address — {COMMAND_NAME} serve must never be "
+            f"reachable "
             "from the network (this tool moves and permanently deletes files on command from "
             f"whatever hits its API). Allowed: {', '.join(sorted(_ALLOWED_BIND_HOSTS))}."
         )
@@ -129,7 +131,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # below, so `reclaim --version` alone works with no subcommand. This is also the only
     # currently-available way to isolate pure interpreter+import overhead from a real
     # subcommand's own work for cold-start measurement (see packaging/RELEASE_RUNBOOK.md).
-    parser.add_argument("--version", action="version", version=f"reclaim {_VERSION}")
+    parser.add_argument("--version", action="version", version=f"{COMMAND_NAME} {_VERSION}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     scan_parser = subparsers.add_parser(
@@ -370,7 +372,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     undo_parser = subparsers.add_parser("undo", help="Restore a previously quarantined batch.")
-    undo_parser.add_argument("batch_id", help="Batch id printed by a prior 'reclaim apply' run.")
+    undo_parser.add_argument(
+        "batch_id", help=f"Batch id printed by a prior '{COMMAND_NAME} apply' run."
+    )
     undo_parser.add_argument(
         "--db",
         type=Path,
@@ -389,7 +393,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Override the vault directory (default: data/quarantine) — must match the "
-        "directory 'reclaim apply' actually vaulted into, since restore_batch validates every "
+        f"directory '{COMMAND_NAME} apply' actually vaulted into, since restore_batch validates "
+        f"every "
         "manifest entry's vault_path resolves inside it before moving anything.",
     )
     undo_parser.add_argument(
@@ -454,7 +459,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override the vault directory (default: data/quarantine) — used to verify a "
         "recorded vault_path actually resolves inside it before trusting it (same "
-        "zip-slip-equivalent guard 'reclaim undo' already applies).",
+        f"zip-slip-equivalent guard '{COMMAND_NAME} undo' already applies).",
     )
     recover_parser.add_argument(
         "--compare",
@@ -513,7 +518,7 @@ def _build_parser() -> argparse.ArgumentParser:
     check_disk_space_parser.add_argument(
         "--reconcile-task",
         action="store_true",
-        help="Installer hook: make this account's 'Reclaim Disk Space Check' task follow "
+        help=f"Installer hook: make this account's '{PRODUCT_NAME} Disk Space Check' task follow "
         "config.toml's [notifications] enabled (run it after changing that by hand), then exit. A "
         "task you disabled in Task Scheduler stays disabled; another install's is left alone.",
     )
@@ -563,14 +568,15 @@ def _build_parser() -> argparse.ArgumentParser:
     growth_snapshot_parser.add_argument(
         "--scheduled",
         action="store_true",
-        help="What the 'Reclaim Growth Snapshot' scheduled task runs: the due-gated snapshot, then "
+        help=f"What the '{PRODUCT_NAME} Growth Snapshot' scheduled task runs: the due-gated "
+        f"snapshot, then "
         "the opt-in growth toast; a failed sample never raises. Exits 0 except for an unreadable "
         "or invalid config.toml (exit 1, so Task Scheduler records a real failure). Ignores the "
         "other snapshot flags.",
     )
     growth_subparsers.add_parser(
         "reconcile-task",
-        help="Installer hook: make this account's 'Reclaim Growth Snapshot' task follow "
+        help=f"Installer hook: make this account's '{PRODUCT_NAME} Growth Snapshot' task follow "
         "config.toml's [growth] enabled (run it after changing that by hand). A task you disabled "
         "in Task Scheduler stays disabled; one owned by another install is left alone.",
     )
@@ -612,7 +618,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Dry run only: also REPORT old pytest-<N> folders under pytest-of-<user> in %%TEMP%% "
         "(ADR-0034 addendum). It never enables deletion; that needs config.toml's "
         "[regenerable] pytest_temp = true, because those folders are shared by every project "
-        "you test and Reclaim cannot tell whose is whose.",
+        f"you test and {PRODUCT_NAME} cannot tell whose is whose.",
     )
     auto_clean_parser.add_argument(
         "--json", action="store_true", help="Print the run as JSON (the dashboard API's shape)."
@@ -648,7 +654,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dashboard_parser = subparsers.add_parser(
         "dashboard",
         help="Same as 'serve', but also opens your default browser to the dashboard once the "
-        "server is up — the one-command way to launch Reclaim as an installed tool.",
+        f"server is up — the one-command way to launch {PRODUCT_NAME} as an installed tool.",
     )
     _add_serve_like_arguments(dashboard_parser)
     dashboard_parser.add_argument(
@@ -807,7 +813,7 @@ def _load_config_or_none(
         return load_config(resolved_path)
     except (ValueError, OSError) as exc:  # OSError: unreadable file (e.g. PermissionError)
         print(  # noqa: T201
-            f"reclaim {command}: config.toml is invalid ({config_path}): {exc}",
+            f"{COMMAND_NAME} {command}: config.toml is invalid ({config_path}): {exc}",
             file=sys.stderr,
         )
         return None
@@ -844,14 +850,14 @@ def _exclusions_gate(args: argparse.Namespace) -> int | None:
         if own_config is not None:
             return None
         print(  # noqa: T201
-            f"reclaim {args.command}: config.toml is invalid ({config_path}): {exc}",
+            f"{COMMAND_NAME} {args.command}: config.toml is invalid ({config_path}): {exc}",
             file=sys.stderr,
         )
         return 1
     try:
         require_exclusions(exclusion_patterns(config), args.command)
     except ExclusionsNotLoadedError:
-        print(f"reclaim {args.command}: {refusal_text(config_path)}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} {args.command}: {refusal_text(config_path)}", file=sys.stderr)  # noqa: T201
     else:
         return None
     # The scheduled runs also leave a record, so the dashboard says the task is failing.
@@ -881,13 +887,18 @@ def _on_scan_progress_printer(processed: int, _estimated_total: int | None, elap
     produce a total/ETA, and doubling I/O on every CLI invocation isn't worth it just to show a
     growing count instead of a count-with-a-denominator; "clearly still working" is the actual
     gap being closed here, not an ETA."""
-    print(f"reclaim scan: scanning... {processed:,} entries visited ({elapsed:.0f}s elapsed)")  # noqa: T201
+    print(  # noqa: T201
+        f"{COMMAND_NAME} scan: scanning... {processed:,} entries visited ({elapsed:.0f}s elapsed)"
+    )
 
 
 def _run_scan(args: argparse.Namespace) -> int:
     root = absolute_root(args.path)
     if not root.is_dir():
-        print(f"reclaim: scan path does not exist or is not a directory: {root}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"{COMMAND_NAME}: scan path does not exist or is not a directory: {root}",
+            file=sys.stderr,
+        )
         return 1
 
     # Fail closed: without the config the exclusions are unknown, and the scan must not run git
@@ -909,11 +920,11 @@ def _run_scan(args: argparse.Namespace) -> int:
                 excluded_patterns=exclusion_patterns(config),
             )
     except (ScanDiskFullError, ExcludedScanRootError) as exc:
-        print(f"reclaim scan: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} scan: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     print(  # noqa: T201 -- CLI output, not application logging
-        f"reclaim scan: {stats.entries_total} entries under {stats.root} "
+        f"{COMMAND_NAME} scan: {stats.entries_total} entries under {stats.root} "
         f"({stats.dirs_visited} dirs visited, {stats.files_written} written, "
         f"{stats.files_unchanged} unchanged, {stats.files_pruned} pruned, "
         f"{stats.skipped_unreadable_count} skipped/unreadable, "
@@ -928,7 +939,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         sample_count = len(stats.skipped_unreadable_paths)
         suffix = ", ..." if stats.skipped_unreadable_count > sample_count else ""
         print(  # noqa: T201 -- CLI output, not application logging
-            f"reclaim scan: skipped/unreadable (first {sample_count} of "
+            f"{COMMAND_NAME} scan: skipped/unreadable (first {sample_count} of "
             f"{stats.skipped_unreadable_count}): {sample}{suffix}"
         )
     # P0-5: what fraction of the skipped bytes above is actually known vs. genuinely unknown --
@@ -936,10 +947,10 @@ def _run_scan(args: argparse.Namespace) -> int:
     # of unknown size" are never conflated by a reader skimming just the first line.
     if stats.skipped_unreadable_count:
         print(  # noqa: T201 -- CLI output, not application logging
-            f"reclaim scan: inaccessible-path size accounting: "
+            f"{COMMAND_NAME} scan: inaccessible-path size accounting: "
             f"{stats.inaccessible_known_bytes} bytes known (best-effort estimate), "
             f"{stats.inaccessible_unknown_count} path(s) with no size estimate at all "
-            "-- see `reclaim reconcile` for how this compares to real disk usage."
+            f"-- see `{COMMAND_NAME} reconcile` for how this compares to real disk usage."
         )
     return 0
 
@@ -947,12 +958,12 @@ def _run_scan(args: argparse.Namespace) -> int:
 def _run_index_prune(args: argparse.Namespace) -> int:
     if not args.db.exists():
         print(  # noqa: T201
-            f"reclaim index-prune: no index found at {args.db} -- nothing to prune.",
+            f"{COMMAND_NAME} index-prune: no index found at {args.db} -- nothing to prune.",
             file=sys.stderr,
         )
         return 1
     if args.vacuum and not args.apply:
-        print("reclaim index-prune: --vacuum requires --apply.", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} index-prune: --vacuum requires --apply.", file=sys.stderr)  # noqa: T201
         return 2
     config = _load_config_or_none("index-prune", default_config_path())
     if config is None:
@@ -977,22 +988,22 @@ def _run_index_prune(args: argparse.Namespace) -> int:
             if args.apply and args.vacuum:
                 index.vacuum()
     except sqlite3.OperationalError as exc:
-        print(f"reclaim index-prune: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} index-prune: {exc}", file=sys.stderr)  # noqa: T201
         return 1
     verb = "removed" if args.apply else "would remove (dry run, use --apply)"
     print(  # noqa: T201 -- CLI output, not application logging
-        f"reclaim index-prune: {verb} {report.dead_rows} of {report.rows_examined} rows "
+        f"{COMMAND_NAME} index-prune: {verb} {report.dead_rows} of {report.rows_examined} rows "
         f"({report.dead_bytes} bytes); {report.dirs_checked} directories checked, "
         f"{report.dirs_missing} missing; {report.unknown_rows_kept} rows kept because their "
         f"existence could not be verified; {report.excluded_rows_kept} rows in excluded "
         f"folders kept without looking; {report.seconds:.1f}s"
     )
     for prefix, count in report.dead_by_prefix.most_common(10):
-        print(f"reclaim index-prune:   {count:>9} dead rows under {prefix}")  # noqa: T201
+        print(f"{COMMAND_NAME} index-prune:   {count:>9} dead rows under {prefix}")  # noqa: T201
     if args.apply:
         print(  # noqa: T201
-            f"reclaim index-prune: index file {size_before} -> {args.db.stat().st_size} bytes"
-            + ("" if args.vacuum else " (pass --vacuum to return freed pages to the OS)")
+            f"{COMMAND_NAME} index-prune: index file {size_before} -> {args.db.stat().st_size} "
+            f"bytes" + ("" if args.vacuum else " (pass --vacuum to return freed pages to the OS)")
         )
     return 0
 
@@ -1010,11 +1021,11 @@ def _collapse_excluded(args: argparse.Namespace, patterns: Sequence[str]) -> int
                 found = rows_inside_excluded(index, patterns)
                 folders, rows = len(found), sum(found.values())
     except sqlite3.OperationalError as exc:
-        print(f"reclaim index-prune: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} index-prune: {exc}", file=sys.stderr)  # noqa: T201
         return 1
     verb = "removed" if args.apply else "would remove (dry run, use --apply)"
     print(  # noqa: T201 -- CLI output, not application logging
-        f"reclaim index-prune: {verb} {rows} rows inside {folders} excluded folders; "
+        f"{COMMAND_NAME} index-prune: {verb} {rows} rows inside {folders} excluded folders; "
         "each folder keeps one row with its last known size"
     )
     return 0
@@ -1026,7 +1037,8 @@ def _run_agent_artifacts(args: argparse.Namespace) -> int:
     gates whether anything is ever OFFERED in the dashboard. Writes nothing."""
     if not args.db.exists():
         print(  # noqa: T201
-            f"reclaim agent-artifacts: no index found at {args.db} -- run `reclaim scan` first.",
+            f"{COMMAND_NAME} agent-artifacts: no index found at {args.db} -- run `{COMMAND_NAME} "
+            f"scan` first.",
             file=sys.stderr,
         )
         return 1
@@ -1047,7 +1059,7 @@ def _run_agent_artifacts(args: argparse.Namespace) -> int:
     kept = [v for v in verdicts if not v.offered]
     scan = env.procs
     print(  # noqa: T201 -- CLI output, not application logging
-        f"reclaim agent-artifacts: DRY RUN (nothing is moved). examined {len(verdicts)}; "
+        f"{COMMAND_NAME} agent-artifacts: DRY RUN (nothing is moved). examined {len(verdicts)}; "
         f"would propose {len(offered)} ({sum(sizes[v.path] for v in offered) / 2**30:.2f} GiB); "
         f"keep {len(kept)}; {excluded} belong to excluded projects (not inspected, not listed). "
         f"Processes: {len(scan.processes)} readable, "
@@ -1077,7 +1089,8 @@ def _run_agent_artifacts(args: argparse.Namespace) -> int:
 def _run_reconcile(args: argparse.Namespace) -> int:
     if not args.db.exists():
         print(  # noqa: T201
-            f"reclaim reconcile: no index found at {args.db} -- run `reclaim scan` first.",
+            f"{COMMAND_NAME} reconcile: no index found at {args.db} -- run `{COMMAND_NAME} scan` "
+            f"first.",
             file=sys.stderr,
         )
         return 1
@@ -1085,10 +1098,10 @@ def _run_reconcile(args: argparse.Namespace) -> int:
         with ScanIndex(args.db) as index:
             report = compute_disk_reconciliation(index, args.volume)
     except NotAVolumeRootError as exc:
-        print(f"reclaim reconcile: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} reconcile: {exc}", file=sys.stderr)  # noqa: T201
         return 1
     print(  # noqa: T201 -- CLI output, not application logging
-        f"reclaim reconcile: volume={report.volume} "
+        f"{COMMAND_NAME} reconcile: volume={report.volume} "
         f"indexed_bytes={report.indexed_bytes} "
         f"inaccessible_known_bytes={report.inaccessible_known_bytes} "
         f"({report.inaccessible_path_count} inaccessible path(s), "
@@ -1099,7 +1112,8 @@ def _run_reconcile(args: argparse.Namespace) -> int:
     )
     if report.inaccessible_unknown_count:
         print(  # noqa: T201
-            f"reclaim reconcile: {report.inaccessible_unknown_count} inaccessible path(s) have "
+            f"{COMMAND_NAME} reconcile: {report.inaccessible_unknown_count} inaccessible path(s) "
+            f"have "
             "no size estimate at all -- they contribute an unknown share of any remaining delta "
             "above, on top of the known inaccessible bytes already folded into "
             "reported_total_bytes."
@@ -1220,7 +1234,7 @@ def _cli_progress_printer(label: str) -> ProgressCallback:
 
     def _print_progress(items_processed: int, items_total: int, current_category: str) -> None:
         print(  # noqa: T201 -- CLI output, not application logging
-            f"reclaim {label}: {items_processed:,}/{items_total:,} item(s) processed "
+            f"{COMMAND_NAME} {label}: {items_processed:,}/{items_total:,} item(s) processed "
             f"(current category: {current_category})"
         )
 
@@ -1247,10 +1261,11 @@ def _print_batch_duration_warning(label: str, item_count: int) -> None:
     minutes = seconds / 60.0
     time_phrase = "under a minute" if minutes < 1 else f"approximately {minutes:.1f} minute(s)"
     print(  # noqa: T201
-        f"reclaim {label}: about to process {item_count:,} item(s) — at a measured ~8ms/item "
+        f"{COMMAND_NAME} {label}: about to process {item_count:,} item(s) — at a measured "
+        f"~8ms/item "
         f"durability cost (ADR-0026), this may take {time_phrase}. It is SAFE to interrupt "
         "(Ctrl-C) or close this terminal at any point during this: nothing is lost, whether "
-        "quarantined-but-not-yet-recorded or genuinely mid-move. Run 'reclaim recover' "
+        f"quarantined-but-not-yet-recorded or genuinely mid-move. Run '{COMMAND_NAME} recover' "
         "afterward to reconcile anything interrupted mid-item."
     )
 
@@ -1259,15 +1274,21 @@ def _run_apply(args: argparse.Namespace) -> int:
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim apply: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} apply: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     root = absolute_root(args.path)
     if not root.is_dir():
-        print(f"reclaim: apply path does not exist or is not a directory: {root}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"{COMMAND_NAME}: apply path does not exist or is not a directory: {root}",
+            file=sys.stderr,
+        )
         return 1
     if not args.db.exists():
-        print(f"reclaim: index not found at {args.db} — run 'reclaim scan' first", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"{COMMAND_NAME}: index not found at {args.db} — run '{COMMAND_NAME} scan' first",
+            file=sys.stderr,
+        )
         return 1
 
     config_path: Path = args.config
@@ -1287,7 +1308,7 @@ def _run_apply(args: argparse.Namespace) -> int:
             materiality = materiality_exclusion_stats(index, min_reclaim_bytes=min_reclaim_bytes)
         else:
             print(  # noqa: T201
-                "reclaim apply: duplicate detection skipped (pass --include-duplicates to "
+                f"{COMMAND_NAME} apply: duplicate detection skipped (pass --include-duplicates to "
                 "also run the size/hash-based exact-duplicate pipeline)."
             )
 
@@ -1299,7 +1320,7 @@ def _run_apply(args: argparse.Namespace) -> int:
         before_count = len(selected)
         selected = [c for c in selected if c.category in wanted_categories]
         print(  # noqa: T201
-            f"reclaim apply: --include-categories restricted selection to "
+            f"{COMMAND_NAME} apply: --include-categories restricted selection to "
             f"{sorted(wanted_categories)} — {len(selected)}/{before_count} "
             "tier/root-eligible candidate(s) kept, the rest deferred to a later run."
         )
@@ -1342,12 +1363,12 @@ def _run_apply(args: argparse.Namespace) -> int:
                 allowed_roots=(Path.home(), root),
             )
     except (SafetyInvariantError, SafeModeViolationError) as exc:
-        print(f"reclaim apply: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} apply: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(  # noqa: T201
-        f"reclaim apply [{mode}] batch={report.batch_id} method={report.method} "
+        f"{COMMAND_NAME} apply [{mode}] batch={report.batch_id} method={report.method} "
         f"processed={report.files_processed} succeeded={report.files_succeeded} "
         f"failed={report.files_failed} bytes_freed={report.bytes_freed} "
         f"bytes_moved={report.bytes_moved}"
@@ -1362,7 +1383,7 @@ def _run_apply(args: argparse.Namespace) -> int:
         )
     if report.disk_free_delta_bytes is not None:
         print(  # noqa: T201
-            f"reclaim apply: disk free before={report.disk_free_before_bytes} "
+            f"{COMMAND_NAME} apply: disk free before={report.disk_free_before_bytes} "
             f"after={report.disk_free_after_bytes} delta={report.disk_free_delta_bytes}"
         )
     if report.synchronously_purged_count > 0:
@@ -1427,7 +1448,8 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
     if args.apply_snooze:
         apply_snooze(state_path, snooze_days=config.notifications.snooze_days)
         print(  # noqa: T201
-            f"reclaim check-disk-space: snoozed for {config.notifications.snooze_days} day(s)"
+            f"{COMMAND_NAME} check-disk-space: snoozed for {config.notifications.snooze_days} "
+            f"day(s)"
         )
         return 0
 
@@ -1473,7 +1495,7 @@ def _run_check_disk_space(args: argparse.Namespace) -> int:
         directory=state_path.parent,
     )
     print(  # noqa: T201
-        f"reclaim check-disk-space: status={result.status} reason={result.reason} "
+        f"{COMMAND_NAME} check-disk-space: status={result.status} reason={result.reason} "
         f"percent_used={result.percent_used} threshold={result.threshold_percent}"
         f"{toast_note}"
     )
@@ -1541,7 +1563,7 @@ def _run_growth(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(dataclasses.asdict(report), indent=2))  # noqa: T201
         return 0
-    print(f"reclaim growth report: window={args.window}")  # noqa: T201
+    print(f"{COMMAND_NAME} growth report: window={args.window}")  # noqa: T201
     for vol in report.volumes:
         as_of = (
             ""
@@ -1585,7 +1607,7 @@ def _run_growth_scheduled(args: argparse.Namespace, config: Config, db_path: Pat
     task_health.record_run(
         "growth_snapshot", status, ok=status != "failed", directory=db_path.parent
     )
-    print(f"reclaim growth snapshot: growth_snapshot={status} growth_toast={toast}")  # noqa: T201
+    print(f"{COMMAND_NAME} growth snapshot: growth_snapshot={status} growth_toast={toast}")  # noqa: T201
     return 0
 
 
@@ -1608,7 +1630,7 @@ def _run_reconcile_task(
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim {args.command}: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} {args.command}: {exc}", file=sys.stderr)  # noqa: T201
         record(f"refused: {exc}")
         return 1
     config = _load_config_or_none(args.command, args.config)
@@ -1625,14 +1647,14 @@ def _run_reconcile_task(
         )
     except (autoclean_schedule.AutoCleanScheduleError, OSError) as exc:
         print(  # noqa: T201
-            f"reclaim {args.command}: could not update the {task.LABEL} task: {exc}",
+            f"{COMMAND_NAME} {args.command}: could not update the {task.LABEL} task: {exc}",
             file=sys.stderr,
         )
         return 1
     if outcome.startswith("nothing to do"):
         # Not an installed build: no schtasks call was made, so nothing else logged it.
         record(outcome)
-    print(f"reclaim {args.command}: {outcome}")  # noqa: T201
+    print(f"{COMMAND_NAME} {args.command}: {outcome}")  # noqa: T201
     return 0
 
 
@@ -1673,7 +1695,7 @@ def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStor
     store.write(snap)
     partial = sum(1 for m in snap.sizes if m.partial)
     print(  # noqa: T201
-        f"reclaim growth snapshot: keys={len(snap.sizes)} partial={partial} "
+        f"{COMMAND_NAME} growth snapshot: keys={len(snap.sizes)} partial={partial} "
         f"complete={snap.complete}" + (f" missing={snap.stopped!r}" if snap.stopped else "")
     )
     return 0
@@ -1700,7 +1722,7 @@ def _record_autoclean_state(
     try:
         autoclean_state.write_state(new_state, autoclean_state.default_state_path())
     except OSError as exc:
-        print(f"reclaim auto-clean: could not save run state: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} auto-clean: could not save run state: {exc}", file=sys.stderr)  # noqa: T201
 
 
 def _auto_clean_status_json(
@@ -1748,7 +1770,9 @@ def _run_reconcile_autoclean_task(
     except Exception as exc:
         if not args.json or getattr(args, "json_emitted", False):
             raise
-        print(f"reclaim auto-clean: run failed: {type(exc).__name__}: {exc}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"{COMMAND_NAME} auto-clean: run failed: {type(exc).__name__}: {exc}", file=sys.stderr
+        )
         _auto_clean_status_json(args, "error", "run_failed", type(exc).__name__)
         return 1
 
@@ -1772,7 +1796,7 @@ def _reconcile_autoclean_task_inner(
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim auto-clean: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "error", "elevated", type(exc).__name__)
         return 1
     config = _load_config_or_none("auto-clean", args.config)
@@ -1797,29 +1821,32 @@ def _reconcile_autoclean_task_inner(
                 runner=runner, query_runner=query_runner, diag_log_path=diag_log_path
             )
     except autoclean_schedule.NotAnInstalledBuildError as exc:
-        print(f"reclaim auto-clean: nothing to do -- {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} auto-clean: nothing to do -- {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "skipped", "nothing_to_do")
         return 0
     except (autoclean_schedule.AutoCleanScheduleError, OSError) as exc:
-        print(f"reclaim auto-clean: could not update the weekly task: {exc}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"{COMMAND_NAME} auto-clean: could not update the weekly task: {exc}", file=sys.stderr
+        )
         _auto_clean_status_json(args, "error", "run_failed", type(exc).__name__)
         return 1
     if plan.action == "leave":
         growth_schedule.record_failure(
             plan.message, diag_log_path=diag_log_path, label="weekly auto-clean"
         )
-        print(f"reclaim auto-clean: {plan.message}", file=out)
+        print(f"{COMMAND_NAME} auto-clean: {plan.message}", file=out)
         _auto_clean_status_json(args, "skipped", "task_left_alone")
         return 0
     if plan.action != "register":
         print(
-            "reclaim auto-clean: weekly auto-clean is off in config.toml ([autoclean] enabled = "
+            f"{COMMAND_NAME} auto-clean: weekly auto-clean is off in config.toml ([autoclean] "
+            f"enabled = "
             f"false), so the task '{name}' is not registered.",
             file=out,
         )
         _auto_clean_status_json(args, "skipped", "autoclean_disabled")
         return 0
-    print(f"reclaim auto-clean: weekly task '{name}' is up to date{plan.note}.", file=out)
+    print(f"{COMMAND_NAME} auto-clean: weekly task '{name}' is up to date{plan.note}.", file=out)
     _auto_clean_status_json(args, "ok", "task_registered" if plan.enabled else "task_disabled")
     return 0
 
@@ -1832,7 +1859,9 @@ def _run_auto_clean(args: argparse.Namespace) -> int:
     except Exception as exc:
         if not args.json or getattr(args, "json_emitted", False):
             raise  # not --json, or the document is already out: keep the traceback behaviour
-        print(f"reclaim auto-clean: run failed: {type(exc).__name__}: {exc}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"{COMMAND_NAME} auto-clean: run failed: {type(exc).__name__}: {exc}", file=sys.stderr
+        )
         # Literal fallback: this path must not be able to raise (the class name is a plain str).
         name = type(exc).__name__
         safe = name if name.isidentifier() else "Exception"
@@ -1871,7 +1900,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim auto-clean: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "error", "elevated", type(exc).__name__)
         return 1
     config = _load_config_or_none("auto-clean", args.config)
@@ -1881,7 +1910,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     if args.scheduled and not config.autoclean.enabled:
         # Belt and braces: the toggle removes the task; a stale copy must still be inert.
         print(
-            "reclaim auto-clean: skipped -- weekly auto-clean is turned off in config.toml "
+            f"{COMMAND_NAME} auto-clean: skipped -- weekly auto-clean is turned off in config.toml "
             "([autoclean] enabled = false); nothing was cleaned.",
             file=sys.stderr if args.json else sys.stdout,
         )
@@ -1893,7 +1922,8 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     # ADD the category to a dry run, so it can never widen what an --apply run deletes.
     if args.include_pytest_temp and apply and not config.regenerable.pytest_temp:
         print(  # noqa: T201
-            "reclaim auto-clean: --include-pytest-temp is dry-run only; to delete pytest temp "
+            f"{COMMAND_NAME} auto-clean: --include-pytest-temp is dry-run only; to delete pytest "
+            f"temp "
             "folders set [regenerable] pytest_temp = true in config.toml.",
             file=sys.stderr,
         )
@@ -1915,13 +1945,13 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
         if plan.mode == "noop":
             # No toast: a sign-in with nothing to do must be invisible.
             print(  # noqa: T201
-                f"reclaim auto-clean: nothing to do -- {plan.reason}.", file=sys.stderr
+                f"{COMMAND_NAME} auto-clean: nothing to do -- {plan.reason}.", file=sys.stderr
             )
             _auto_clean_status_json(args, "skipped", "nothing_to_do")
             return 0
         # stderr: stdout stays the machine-readable `--json` document.
         print(  # noqa: T201
-            f"reclaim auto-clean: scheduled run mode={plan.mode} ({plan.reason}).",
+            f"{COMMAND_NAME} auto-clean: scheduled run mode={plan.mode} ({plan.reason}).",
             file=sys.stderr,
         )
     try:
@@ -1937,12 +1967,14 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             ),
         )
     except service.RegenerableCleanBusyError as exc:
-        print(f"reclaim auto-clean: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "error", "busy", type(exc).__name__)
         return 1
     except Exception as exc:
         # The run itself crashed (per-item failures never reach here -- they are reported below).
-        print(f"reclaim auto-clean: run failed: {type(exc).__name__}: {exc}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            f"{COMMAND_NAME} auto-clean: run failed: {type(exc).__name__}: {exc}", file=sys.stderr
+        )
         _auto_clean_status_json(args, "error", "run_failed", type(exc).__name__)
         return 1
 
@@ -1991,7 +2023,8 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
         # Mechanical form of "no excluded project appeared among applied paths": a
         # non-zero count means the skip logic itself failed -- never report success.
         print(  # noqa: T201
-            f"reclaim auto-clean: INVARIANT VIOLATION excluded_applied={response.excluded_applied}",
+            f"{COMMAND_NAME} auto-clean: INVARIANT VIOLATION "
+            f"excluded_applied={response.excluded_applied}",
             file=sys.stderr,
         )
         return 1
@@ -2027,7 +2060,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim serve: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} serve: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     # Imports deferred to inside the function: uvicorn/the FastAPI app are only needed for
@@ -2072,7 +2105,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
         port=args.port,
     )
     url = f"http://{args.host}:{args.port}"
-    print(f"reclaim serve: {url} (Ctrl+C to stop)")  # noqa: T201
+    print(f"{COMMAND_NAME} serve: {url} (Ctrl+C to stop)")  # noqa: T201
     if open_browser:
         # uvicorn.run() blocks for the life of the server, so the browser is opened from a
         # short-delayed background timer rather than after the call — by the time the delay
@@ -2091,14 +2124,14 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
         # of the API).
         if exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048:
             print(  # noqa: T201
-                f"reclaim serve: port {args.port} is already in use — stop whatever is "
+                f"{COMMAND_NAME} serve: port {args.port} is already in use — stop whatever is "
                 "using it, or pass --port to pick another.",
                 file=sys.stderr,
             )
             return 1
         if exc.errno == errno.EACCES or getattr(exc, "winerror", None) == 10013:
             print(  # noqa: T201
-                f"reclaim serve: permission denied binding to port {args.port} — "
+                f"{COMMAND_NAME} serve: permission denied binding to port {args.port} — "
                 "pick a port above 1024, or run with the privileges that port requires.",
                 file=sys.stderr,
             )
@@ -2116,7 +2149,7 @@ def _run_dashboard(args: argparse.Namespace) -> int:
         try:
             assert_not_elevated()  # or the browser would run elevated too
         except ElevatedProcessError as exc:
-            print(f"reclaim dashboard: {exc}", file=sys.stderr)  # noqa: T201
+            print(f"{COMMAND_NAME} dashboard: {exc}", file=sys.stderr)  # noqa: T201
             return 1
         tray._open_browser(f"http://{args.host}:{args.port}{_DIGEST_FRAGMENT}")
         return 0
@@ -2138,7 +2171,7 @@ def _run_mcp_serve(args: argparse.Namespace) -> int:
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim mcp-serve: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} mcp-serve: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     from reclaim.mcp.server import build_state, run_mcp_server
@@ -2165,7 +2198,7 @@ def _run_mcp_serve(args: argparse.Namespace) -> int:
         log_path=log_path,
     )
     print(  # noqa: T201
-        "reclaim mcp-serve: MCP control surface starting over stdio (Ctrl+C to stop)",
+        f"{COMMAND_NAME} mcp-serve: MCP control surface starting over stdio (Ctrl+C to stop)",
         file=sys.stderr,
     )
     run_mcp_server(state)
@@ -2178,17 +2211,17 @@ def _run_mode(args: argparse.Namespace) -> int:
 
     if action is None:
         live = current_mode(mode_log)
-        print(f"reclaim mode: {live.value}")  # noqa: T201
+        print(f"{COMMAND_NAME} mode: {live.value}")  # noqa: T201
         return 0
 
     if action == "power":
         try:
             entry = switch_to_power_mode(args.confirm, log_path=mode_log)
         except ModeSwitchDeniedError as exc:
-            print(f"reclaim mode: {exc}", file=sys.stderr)  # noqa: T201
+            print(f"{COMMAND_NAME} mode: {exc}", file=sys.stderr)  # noqa: T201
             return 1
         print(  # noqa: T201
-            f"reclaim mode: switched {entry.from_mode.value} -> {entry.to_mode.value} "
+            f"{COMMAND_NAME} mode: switched {entry.from_mode.value} -> {entry.to_mode.value} "
             f"at {entry.changed_at}"
         )
         return 0
@@ -2196,12 +2229,12 @@ def _run_mode(args: argparse.Namespace) -> int:
     if action == "safe":
         entry = switch_to_safe_mode(log_path=mode_log)
         print(  # noqa: T201
-            f"reclaim mode: switched {entry.from_mode.value} -> {entry.to_mode.value} "
+            f"{COMMAND_NAME} mode: switched {entry.from_mode.value} -> {entry.to_mode.value} "
             f"at {entry.changed_at}"
         )
         return 0
 
-    print(f"reclaim mode: unknown action {action!r}", file=sys.stderr)  # noqa: T201
+    print(f"{COMMAND_NAME} mode: unknown action {action!r}", file=sys.stderr)  # noqa: T201
     return 1
 
 
@@ -2209,7 +2242,7 @@ def _run_undo(args: argparse.Namespace) -> int:
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim undo: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} undo: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     config_path: Path = args.config
@@ -2243,11 +2276,11 @@ def _run_undo(args: argparse.Namespace) -> int:
         DirectDeleteRestoreImpossibleError,
         RestoreIntegrityError,
     ) as exc:
-        print(f"reclaim undo: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} undo: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     print(  # noqa: T201
-        f"reclaim undo: batch={report.batch_id} processed={report.files_processed} "
+        f"{COMMAND_NAME} undo: batch={report.batch_id} processed={report.files_processed} "
         f"succeeded={report.files_succeeded} failed={report.files_failed} "
         f"unsupported={report.files_unsupported} bytes_restored={report.bytes_restored}"
     )
@@ -2263,7 +2296,7 @@ def _run_purge(args: argparse.Namespace) -> int:
     try:
         assert_not_elevated()
     except ElevatedProcessError as exc:
-        print(f"reclaim purge: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} purge: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     config_path: Path = args.config
@@ -2292,12 +2325,12 @@ def _run_purge(args: argparse.Namespace) -> int:
             on_progress=_cli_progress_printer("purge"),
         )
     except (SafetyInvariantError, SafeModeViolationError) as exc:
-        print(f"reclaim purge: {exc}", file=sys.stderr)  # noqa: T201
+        print(f"{COMMAND_NAME} purge: {exc}", file=sys.stderr)  # noqa: T201
         return 1
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(  # noqa: T201
-        f"reclaim purge [{mode}] processed={report.files_processed} "
+        f"{COMMAND_NAME} purge [{mode}] processed={report.files_processed} "
         f"succeeded={report.files_succeeded} failed={report.files_failed} "
         f"bytes_freed={report.bytes_freed}"
     )
@@ -2308,7 +2341,7 @@ def _run_purge(args: argparse.Namespace) -> int:
         )
     if report.disk_free_delta_bytes is not None:
         print(  # noqa: T201
-            f"reclaim purge: disk free before={report.disk_free_before_bytes} "
+            f"{COMMAND_NAME} purge: disk free before={report.disk_free_before_bytes} "
             f"after={report.disk_free_after_bytes} delta={report.disk_free_delta_bytes}"
         )
     for category, breakdown in sorted(report.category_breakdown.items()):
@@ -2336,7 +2369,7 @@ def _run_recover(args: argparse.Namespace) -> int:
     do_compare = bool(args.compare_all or requested)
 
     def progress(line: str) -> None:
-        print(f"reclaim recover: {line}", file=sys.stderr, flush=True)  # noqa: T201
+        print(f"{COMMAND_NAME} recover: {line}", file=sys.stderr, flush=True)  # noqa: T201
 
     if requested:
         # Validate every --compare path BEFORE anything is written (--apply appends manifest
@@ -2350,7 +2383,8 @@ def _run_recover(args: argparse.Namespace) -> int:
         if unknown:
             for path in unknown:
                 print(  # noqa: T201
-                    f"reclaim recover: --compare {path}: not a kept vault copy in the manifest "
+                    f"{COMMAND_NAME} recover: --compare {path}: not a kept vault copy in the "
+                    f"manifest "
                     "(use the vault path shown on a KEPT_VAULT_COPY line)",
                     file=sys.stderr,
                 )
@@ -2368,7 +2402,7 @@ def _run_recover(args: argparse.Namespace) -> int:
 
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(  # noqa: T201
-        f"reclaim recover [{mode}] scanned_intents={report.scanned_intents} "
+        f"{COMMAND_NAME} recover [{mode}] scanned_intents={report.scanned_intents} "
         f"already_resolved={report.already_resolved} reconciled={len(report.reconciled)}"
     )
     for item in report.reconciled:
@@ -2401,24 +2435,27 @@ def _run_recover(args: argparse.Namespace) -> int:
     needs_review = [item for item in report.reconciled if item.outcome == "needs_review"]
     if needs_review:
         print(  # noqa: T201
-            f"reclaim recover: {len(needs_review)} item(s) need manual review — see NEEDS_REVIEW "
+            f"{COMMAND_NAME} recover: {len(needs_review)} item(s) need manual review — see "
+            f"NEEDS_REVIEW "
             "lines above",
             file=sys.stderr,
         )
     not_compared = [k for k in report.kept_copies if k.original_state == "not_compared"]
     if not_compared:
         print(  # noqa: T201
-            f"reclaim recover: {len(not_compared)} kept vault copy(ies) not compared (their "
+            f"{COMMAND_NAME} recover: {len(not_compared)} kept vault copy(ies) not compared (their "
             "contents were not read, so they are not shown as redundant). To compare one "
             "against its "
             "original (reads both in full; can take minutes for large trees): "
-            f'reclaim recover --compare "{not_compared[0].vault_path}"; to compare every one: '
-            "reclaim recover --compare-all",
+            f'{COMMAND_NAME} recover --compare "{not_compared[0].vault_path}"; to compare every '
+            f"one: "
+            f"{COMMAND_NAME} recover --compare-all",
             file=sys.stderr,
         )
     if report.kept_copies:
         print(  # noqa: T201
-            f"reclaim recover: {len(report.kept_copies)} vault copy(ies) kept after a failed "
+            f"{COMMAND_NAME} recover: {len(report.kept_copies)} vault copy(ies) kept after a "
+            f"failed "
             "move; they are never auto-purged and `recover` never deletes them — see "
             "KEPT_VAULT_COPY lines (exit 1 is deliberate: each one needs a person)",
             file=sys.stderr,
@@ -2452,7 +2489,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ):
             # A typo'd explicit --config would otherwise resolve to the legacy index in silence.
             print(  # noqa: T201
-                f"reclaim {args.command}: --config {own_config} does not exist or is not a file",
+                f"{COMMAND_NAME} {args.command}: --config {own_config} does not exist or is not "
+                f"a file",
                 file=sys.stderr,
             )
             return 2
@@ -2465,7 +2503,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 # may still break): refuse rather than quietly use (or create) the legacy index
                 # when [storage] cannot be read.
                 print(  # noqa: T201
-                    f"reclaim {args.command}: cannot resolve the index location: {exc}",
+                    f"{COMMAND_NAME} {args.command}: cannot resolve the index location: {exc}",
                     file=sys.stderr,
                 )
                 return 2

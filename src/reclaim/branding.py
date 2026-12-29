@@ -5,3 +5,6 @@ from __future__ import annotations
 # out. Existing identifiers (AppUserModelID, task names, paths, package name, config locations)
 # are NOT routed through this: they are the separate rename migration and must not change here.
 PRODUCT_NAME = "Reclaim"
+
+# What the user types in a terminal: the installed exe is named after the product, in lower case.
+COMMAND_NAME = PRODUCT_NAME.lower()
