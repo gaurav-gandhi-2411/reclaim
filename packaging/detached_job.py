@@ -1499,13 +1499,23 @@ def cancel(a: argparse.Namespace) -> int:
             err=True,
         )
         return 1
-    try:
-        state = json.loads((job_dir / "status.json").read_text(encoding="utf-8")).get("state")
-    except FileNotFoundError:
-        state = None  # launched, runner not started yet: the start gate will see the request
-    except (OSError, ValueError, AttributeError, RecursionError):
-        _say(f"refusing: status.json of {a.name} is unreadable; cannot tell if it ended", err=True)
-        return 1
+    for attempt in range(20):
+        try:
+            state = json.loads((job_dir / "status.json").read_text(encoding="utf-8")).get("state")
+            break
+        except FileNotFoundError:
+            state = None  # launched, runner not started yet: the start gate will see the request
+            break
+        except (OSError, ValueError, AttributeError, RecursionError):
+            # Windows can refuse the read while the runner is replacing the file (a cancel was lost
+            # that way in a full test run, 29 Dec 2026), so retry for about 2 s, then give up.
+            if attempt == 19:
+                _say(
+                    f"refusing: status.json of {a.name} is unreadable; cannot tell if it ended",
+                    err=True,
+                )
+                return 1
+            time.sleep(0.01 * (attempt + 1))
     if state in TERMINAL:
         _say(f"refusing: job {a.name} already ended (state={state})", err=True)
         return 1

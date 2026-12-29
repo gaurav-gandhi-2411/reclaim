@@ -2486,6 +2486,27 @@ def test_the_cancel_subcommand_refuses_an_unknown_job_and_a_finished_one(
     assert not (job / dj.CANCEL_FILE).exists()
 
 
+@pytest.mark.parametrize(("refused", "rc"), [(1, 0), (19, 0), (20, 1)])
+def test_a_cancel_waits_out_the_runner_replacing_its_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: int, rc: int
+) -> None:
+    job = _orphan_job(tmp_path, state="running")
+    real, reads, naps = Path.read_text, [], []
+
+    def read_text(self: Path, *a: object, **kw: object) -> str:
+        if self.name == "status.json":
+            reads.append(self)
+            if len(reads) <= refused:
+                raise PermissionError(13, "being replaced", str(self))
+        return real(self, *a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(dj.time, "sleep", naps.append)
+    assert dj.main(["cancel", "t", "--reason", "x"]) == rc
+    assert (job / dj.CANCEL_FILE).exists() is (rc == 0)
+    assert sum(naps) < 2.5
+
+
 def test_the_cancel_subcommand_writes_the_request_for_a_running_or_waiting_job(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
