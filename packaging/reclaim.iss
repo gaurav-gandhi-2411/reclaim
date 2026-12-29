@@ -18,7 +18,8 @@ AppId={{B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\{#MyAppName}
+; {autopf}\{#MyAppName}, or the folder an earlier uninstall left the user's settings in.
+DefaultDirName={code:DefaultInstallDir}
 ; Per-user default (no admin dialog, no UAC prompt) — matches the "never elevated" invariant.
 PrivilegesRequired=lowest
 ; Inno 7 turns on Windows' RedirectionGuard for Setup, and every program Setup starts INHERITS it: the tray
@@ -137,6 +138,8 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#MyAppName}.DiskCleanup"; 
 ; Startup, where the user can switch it off; an upgrade does not switch it back on (Windows keeps
 ; that choice in a value of its own).
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" tray"; Flags: uninsdeletevalue
+; Installed: the note about kept settings has done its job (see NoteKeptFolder below).
+Root: HKCU; Subkey: "Software\{#MyAppName}"; ValueType: none; ValueName: "KeptFolder"; Flags: deletevalue dontcreatekey uninsdeletekeyifempty
 
 [Code]
 // R5 (80%-threshold disk-space notification): a per-user, non-elevated Task Scheduler entry
@@ -364,6 +367,32 @@ begin
   Sleep(500);  // the process ends, and frees its files, a moment after its window
 end;
 
+// The settings hold the folders the user protected. True when an uninstall left them in Folder.
+function HoldsSettings(const Folder: String): Boolean;
+begin
+  Result := (Folder <> '') and (FileExists(Folder + '\config.toml') or DirExists(Folder + '\data'));
+end;
+
+// An upgrade finds its folder by the AppId. An uninstall removes that record, so somebody who had
+// chosen their own folder got a new, empty one on the next install, without the folders they had
+// protected. The uninstaller now notes such a folder and this offers it again.
+function DefaultInstallDir(Param: String): String;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder', Result) then
+    Result := '';
+  if not HoldsSettings(Result) then
+    Result := ExpandConstant('{autopf}\{#MyAppName}');
+end;
+
+// Only for a folder of the user's own choice: the usual one is found without a note.
+procedure NoteKeptFolder(const Folder: String);
+begin
+  if HoldsSettings(Folder) and
+     (CompareText(Folder, ExpandConstant('{autopf}\{#MyAppName}')) <> 0) then
+    if not RegWriteStringValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder', Folder) then
+      Log('The folder with the kept settings could not be noted.');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
@@ -466,6 +495,8 @@ begin
     // that, say so plainly instead of leaving silent orphans with no signal at all -- the
     // original bug this whole change fixes.
     AppDir := ExpandConstant('{app}');
+    // Before the question below: Setup may be ended while it is open. "Yes" removes the note again.
+    NoteKeptFolder(AppDir);
     if AppDirHasLeftoverFiles(AppDir) then
     begin
       Sleep(1000);
@@ -508,6 +539,11 @@ begin
         // so without this an empty {app} folder is left behind (seen after a real uninstall,
         // 2026-10-10). RemoveDir fails on a non-empty directory, so it cannot delete anything.
         RemoveDir(AppDir);
+        if not HoldsSettings(AppDir) then
+        begin
+          RegDeleteValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder');
+          RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\{#MyAppName}');
+        end;
       end;
     end;
   end;
