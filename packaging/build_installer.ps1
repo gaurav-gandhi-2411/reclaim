@@ -183,9 +183,9 @@ function Remove-DirectoryWithRetry {
     # lack of an elevated session) is the remaining, much likelier explanation for a full
     # site-packages tree of freshly uv-synced files stinging worse than 15s of patience covers.
     for ($i = 1; $i -le $MaxAttempts; $i++) {
-        if (-not (Test-Path $Path)) { return }
+        if (-not (Test-Path -LiteralPath $Path)) { return }
         try {
-            Remove-Item -Recurse -Force $Path -Confirm:$false -ErrorAction Stop
+            Remove-Item -Recurse -Force -LiteralPath $Path -Confirm:$false -ErrorAction Stop
             return
         } catch {
             if ($i -eq $MaxAttempts) { throw }
@@ -202,9 +202,8 @@ $env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath
 # Retries ONLY the transient PE-resource error (builds 15 and 16); output is captured so it can be
 # classified, and echoed unchanged. Native stderr is merged under 'Continue' so PS 5.1 does not
 # turn a stderr line into a terminating error before the exit code is read.
-$uvSyncResult = Invoke-UvSyncWithRetry -RemoveEnvironment {
+$uvSyncResult = Invoke-UvSyncWithRetry -EnvironmentPath $BuildVenvPath -RemoveEnvironment {
     Remove-DirectoryWithRetry -Path $BuildVenvPath
-    if (Test-Path $BuildVenvPath) { throw "$BuildVenvPath could not be removed before the retry" }
 } -Invoke {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"

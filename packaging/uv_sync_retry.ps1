@@ -10,7 +10,8 @@
 #
 # The error can hit while uv is still creating the environment. What is left then has a python.exe
 # but no pyvenv.cfg, and such a python.exe IS uv's shared Python: build 20's second attempt (29 Dec
-# 2026) installed all 77 packages there. So every retry starts from a removed environment.
+# 2026) installed all 77 packages there. So every retry starts from a removed environment, and no
+# attempt starts at all while such a leftover is there.
 
 function Test-TransientUvPeError {
     # True when uv's captured output shows the transient PE-resource failure.
@@ -26,12 +27,14 @@ function Invoke-UvSyncWithRetry {
     # attempts in total; sleeps $DelaySeconds[i] before attempt i+2 (default 5s then 15s).
     param(
         [Parameter(Mandatory)][scriptblock]$Invoke,
+        [Parameter(Mandatory)][string]$EnvironmentPath,
         [Parameter(Mandatory)][scriptblock]$RemoveEnvironment,
         [int]$MaxAttempts = 3,
         [int[]]$DelaySeconds = @(5, 15),
         [scriptblock]$Sleep = { param($s) Start-Sleep -Seconds $s }
     )
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if (Test-Path -LiteralPath $EnvironmentPath) { Assert-OwnEnvironment -Path $EnvironmentPath }
         $result = & $Invoke
         if ($result.ExitCode -eq 0) { return $result }
         if ($attempt -eq $MaxAttempts -or -not (Test-TransientUvPeError -OutputLines $result.Output)) {

@@ -44,12 +44,13 @@ def _ps_lines(lines: tuple[str, ...]) -> str:
     return "@(" + ",".join("'" + s.replace("'", "''") + "'" for s in lines) + ")"
 
 
-def _retry_body(outcomes: list[tuple[int, tuple[str, ...]]]) -> str:
+def _retry_body(outcomes: list[tuple[int, tuple[str, ...]]], env: str = "no such folder") -> str:
     """PowerShell that feeds `outcomes` (exit, output) to the retry loop with a recording sleep."""
     queue = ",".join(f"@{{ExitCode={code}; Output={_ps_lines(out)}}}" for code, out in outcomes)
     return (
         f"$script:q = @({queue}); $script:i = 0; $script:sleeps = @(); $script:log = @()\n"
-        "$r = Invoke-UvSyncWithRetry -Invoke { $x = $script:q[$script:i]; $script:i++; "
+        f"$r = Invoke-UvSyncWithRetry -EnvironmentPath '{env}' "
+        "-Invoke { $x = $script:q[$script:i]; $script:i++; "
         "$script:log += 'sync'; "
         "[pscustomobject]$x } -Sleep { param($s) $script:sleeps += $s } "
         "-RemoveEnvironment { $script:log += 'remove'; 'busy, retrying' }\n"
@@ -120,11 +121,49 @@ def test_a_half_made_environment_is_refused(tmp_path: Path, complete: bool) -> N
     assert complete or "shared Python" in message
 
 
+@pytest.mark.parametrize("folder", ["an env", "b[1]"])
+def test_no_sync_starts_on_a_half_made_environment(tmp_path: Path, folder: str) -> None:
+    """Also when a removal did nothing: checking after the sync is too late."""
+    env = tmp_path / folder
+    env.mkdir()
+    body = _retry_body([(0, ())], str(env)).replace("$r = ", "$m = ''; try { $r = ", 1)
+    body = body.replace("}\nif (@($r)", "} } catch { $m = \"$_\" }\nif ($m -eq '' -and @($r)", 1)
+    body = body.replace("$out = @{", "$out = @{m=$m; ", 1)
+    out = _run(tmp_path, body)
+    assert "shared Python" in str(out["m"])
+    assert out["calls"] == 0
+    (env / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    assert _run(tmp_path, body)["calls"] == 1
+
+
+@pytest.mark.parametrize("neighbour", [True, False])
+def test_removal_takes_the_folders_name_literally(tmp_path: Path, neighbour: bool) -> None:
+    text = _code(_REPO_ROOT / "packaging" / "build_installer.ps1")
+    start = text.index("function Remove-DirectoryWithRetry {")
+    function = text[start : text.index("\n}\n", start) + 3]
+    (tmp_path / "b[1]").mkdir()
+    if neighbour:
+        (tmp_path / "b1").mkdir()
+    target = str(tmp_path / "b[1]")
+    _run(tmp_path, f"{function}\nRemove-DirectoryWithRetry -Path '{target}'\n$out = @{{}}")
+    assert not (tmp_path / "b[1]").exists()
+    assert (tmp_path / "b1").exists() is neighbour
+
+
+def _code(script: Path) -> str:
+    """The script without its comment lines."""
+    lines = script.read_text(encoding="utf-8").splitlines()
+    return "\n".join(ln for ln in lines if not ln.lstrip().startswith("#")) + "\n"
+
+
 def test_build_script_wires_the_helper_and_keeps_flags() -> None:
-    text = (_REPO_ROOT / "packaging" / "build_installer.ps1").read_text(encoding="utf-8")
+    text = _code(_REPO_ROOT / "packaging" / "build_installer.ps1")
     assert 'uv_sync_retry.ps1"' in text
     assert "Invoke-UvSyncWithRetry" in text
     assert "uv sync --extra ai --no-dev 2>&1" in text
+    assert "Invoke-UvSyncWithRetry -EnvironmentPath $BuildVenvPath -RemoveEnvironment {" in text
+    first = text.index("Remove-DirectoryWithRetry -Path $BuildVenvPath")
+    assert first < text.index("$env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath")
     removal = text[text.index("-RemoveEnvironment {") :].split("} -Invoke {")[0]
     assert "Remove-DirectoryWithRetry -Path $BuildVenvPath" in removal
     install = text.index("uv pip install --python")
