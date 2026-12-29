@@ -292,6 +292,7 @@ def test_a_bucket_is_let_go_before_the_next_one_is_read(
             alive.append(sum(1 for o in gc.get_objects() if type(o) is FileRecord))
             return real(sizes)
 
+        gc.collect()  # garbage of earlier tests would be counted here and gone at the first fetch
         before = sum(1 for o in gc.get_objects() if type(o) is FileRecord)
         monkeypatch.setattr(index, "duplicate_candidates_for_sizes", fetch)
         assert dedup.find_duplicate_clusters(index, min_reclaim_bytes=0) == []
