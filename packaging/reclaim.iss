@@ -21,6 +21,12 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 ; Per-user default (no admin dialog, no UAC prompt) — matches the "never elevated" invariant.
 PrivilegesRequired=lowest
+; Inno 7 turns on Windows' RedirectionGuard for Setup, and every program Setup starts INHERITS it: the tray
+; after an upgrade, the dashboard from the last page, and what those start. They could then not follow a
+; junction made by a normal user, which is what `relocate` leaves behind and what uv and many others
+; use. The guard protects elevated installers from other users; this one runs as the user and
+; never asks for more (elevated only when somebody starts it as administrator themselves).
+RedirectionGuard=no
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputBaseFilename=reclaim-setup
