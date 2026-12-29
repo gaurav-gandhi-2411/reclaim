@@ -162,6 +162,35 @@ def test_removal_takes_the_folders_name_literally(tmp_path: Path, neighbour: boo
     assert (tmp_path / "b1").exists() is neighbour
 
 
+@pytest.mark.parametrize(
+    ("python", "uv", "blamed"),
+    [
+        ("{env}", "Using Python 3.12.12 environment at: {env}", ""),
+        ("{env}", "Using Python 3.12.12 environment at: an env", ""),
+        ("C:\\shared", "Using Python 3.12.12 environment at: {env}", "its python.exe says"),
+        ("{env}", "Using Python 3.12.12 environment at: C:\\shared", "uv says"),
+        ("{env}", "error: something else", "uv says ''"),
+        ("", "Using Python 3.12.12 environment at: {env}", "its python.exe says ''"),
+    ],
+)
+def test_the_build_fails_unless_the_target_is_its_environment(
+    tmp_path: Path, python: str, uv: str, blamed: str
+) -> None:
+    env = tmp_path / "an env"
+    env.mkdir()
+    (env / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    python, uv = python.format(env=env), uv.format(env=env)
+    body = (
+        f"Set-Location -LiteralPath '{tmp_path}'; $m = ''\n"
+        f"try {{ Assert-InstallTarget -Path '{env}' -AskPython {{ '{python}' }} "
+        f"-AskUv {{ '{uv}'; 'Would install 1 package' }} }} catch {{ $m = \"$_\" }}\n"
+        "$out = @{m = $m}"
+    )
+    message = str(_run(tmp_path, body)["m"])
+    assert blamed in message
+    assert ("would not go into the build environment" in message) is bool(blamed)
+
+
 def test_only_a_full_build_path_is_accepted(tmp_path: Path) -> None:
     """PowerShell and uv can take any other spelling for two different folders."""
     text = _code(_REPO_ROOT / "packaging" / "build_installer.ps1")
@@ -185,7 +214,6 @@ def test_build_script_wires_the_helper_and_keeps_flags() -> None:
     text = _code(_REPO_ROOT / "packaging" / "build_installer.ps1")
     assert 'uv_sync_retry.ps1"' in text
     assert "Invoke-UvSyncWithRetry" in text
-    assert "uv sync --extra ai --no-dev 2>&1" in text
     assert "Invoke-UvSyncWithRetry -EnvironmentPath $BuildVenvPath -RemoveEnvironment {" in text
     first = text.index("Remove-DirectoryWithRetry -Path $BuildVenvPath")
     assert first < text.index("$env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath")
@@ -196,4 +224,7 @@ def test_build_script_wires_the_helper_and_keeps_flags() -> None:
     assert text.count("uv pip install") == 1
     rooted = text.index("if ($BuildVenvPath -notmatch ")
     assert rooted < first
-    assert text.index("Assert-OwnEnvironment -Path $BuildVenvPath") < install
+    check = "Assert-InstallTarget -Path $BuildVenvPath\n"
+    created = text.index("uv venv $BuildVenvPath }")
+    sync = text.index("{ uv sync --extra ai --no-dev }")
+    assert created < text.index(check) < sync < text.rindex(check) < install

@@ -201,23 +201,18 @@ if ($BuildVenvPath -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw "-BuildVenvPath m
 Remove-DirectoryWithRetry -Path $BuildVenvPath
 $env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath
 . "$PSScriptRoot\uv_sync_retry.ps1"
-# Retries ONLY the transient PE-resource error (builds 15 and 16); output is captured so it can be
-# classified, and echoed unchanged. Native stderr is merged under 'Continue' so PS 5.1 does not
-# turn a stderr line into a terminating error before the exit code is read.
+# Retries ONLY the transient PE-resource error (builds 15 and 16). The environment is made empty
+# first and checked, so no package is installed before its target is known to be this environment.
 $uvSyncResult = Invoke-UvSyncWithRetry -EnvironmentPath $BuildVenvPath -RemoveEnvironment {
     Remove-DirectoryWithRetry -Path $BuildVenvPath
 } -Invoke {
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $lines = @(uv sync --extra ai --no-dev 2>&1 | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $prevEap }
-    $lines | ForEach-Object { Write-Host $_ }
-    [pscustomobject]@{ ExitCode = $code; Output = $lines }
+    $created = Invoke-NativeCommand { uv venv $BuildVenvPath }
+    if ($created.ExitCode -ne 0) { return $created }
+    Assert-InstallTarget -Path $BuildVenvPath
+    Invoke-NativeCommand { uv sync --extra ai --no-dev }
 }
 if ($uvSyncResult.ExitCode -ne 0) { throw "uv sync --extra ai --no-dev failed (exit $($uvSyncResult.ExitCode))" }
-Assert-OwnEnvironment -Path $BuildVenvPath
+Assert-InstallTarget -Path $BuildVenvPath
 # --refresh: uv remembers per path which Python an environment is. After build 20's accident it
 # still answered "the shared Python" for this path, though the environment itself was sound.
 uv pip install --refresh --python "$BuildVenvPath\Scripts\python.exe" "nuitka==$NuitkaVersion"
