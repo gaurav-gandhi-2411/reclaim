@@ -136,6 +136,18 @@ def test_no_sync_starts_on_a_half_made_environment(tmp_path: Path, folder: str) 
     assert _run(tmp_path, body)["calls"] == 1
 
 
+def test_a_retry_whose_removal_did_nothing_is_refused(tmp_path: Path) -> None:
+    env = tmp_path / "env"
+    body = _retry_body([(2, _PE_ERROR), (0, ())], str(env))
+    body = body.replace("$script:log += 'sync'; ", f"$null = mkdir '{env}' -Force; ", 1)
+    body = body.replace("$r = ", "$m = ''; try { $r = ", 1)
+    body = body.replace("}\nif (@($r)", "} } catch { $m = \"$_\" }\nif ($m -eq '' -and @($r)", 1)
+    body = body.replace("$out = @{", "$out = @{m=$m; ", 1)
+    out = _run(tmp_path, body)
+    assert "shared Python" in str(out["m"])
+    assert out["calls"] == 1
+
+
 @pytest.mark.parametrize("neighbour", [True, False])
 def test_removal_takes_the_folders_name_literally(tmp_path: Path, neighbour: bool) -> None:
     text = _code(_REPO_ROOT / "packaging" / "build_installer.ps1")
@@ -166,5 +178,9 @@ def test_build_script_wires_the_helper_and_keeps_flags() -> None:
     assert first < text.index("$env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath")
     removal = text[text.index("-RemoveEnvironment {") :].split("} -Invoke {")[0]
     assert "Remove-DirectoryWithRetry -Path $BuildVenvPath" in removal
-    install = text.index("uv pip install --python")
+    # Without --refresh, uv can still take this path for the shared Python after an accident.
+    install = text.index('uv pip install --refresh --python "$BuildVenvPath')
+    assert text.count("uv pip install") == 1
+    rooted = text.index("if (-not [IO.Path]::IsPathRooted($BuildVenvPath)) { throw ")
+    assert rooted < first
     assert text.index("Assert-OwnEnvironment -Path $BuildVenvPath") < install

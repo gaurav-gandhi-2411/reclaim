@@ -196,6 +196,8 @@ function Remove-DirectoryWithRetry {
 }
 
 Write-Output "==> [2/6] Provisioning a clean build venv (uv sync --extra ai --no-dev)..."
+# PowerShell and uv read a path like '~\x' differently, so the checks below could look elsewhere.
+if (-not [IO.Path]::IsPathRooted($BuildVenvPath)) { throw "-BuildVenvPath must be a full path" }
 Remove-DirectoryWithRetry -Path $BuildVenvPath
 $env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath
 . "$PSScriptRoot\uv_sync_retry.ps1"
@@ -216,7 +218,9 @@ $uvSyncResult = Invoke-UvSyncWithRetry -EnvironmentPath $BuildVenvPath -RemoveEn
 }
 if ($uvSyncResult.ExitCode -ne 0) { throw "uv sync --extra ai --no-dev failed (exit $($uvSyncResult.ExitCode))" }
 Assert-OwnEnvironment -Path $BuildVenvPath
-uv pip install --python "$BuildVenvPath\Scripts\python.exe" "nuitka==$NuitkaVersion"
+# --refresh: uv remembers per path which Python an environment is. After build 20's accident it
+# still answered "the shared Python" for this path, though the environment itself was sound.
+uv pip install --refresh --python "$BuildVenvPath\Scripts\python.exe" "nuitka==$NuitkaVersion"
 if ($LASTEXITCODE -ne 0) { throw "nuitka==$NuitkaVersion install into the build venv failed (exit $LASTEXITCODE)" }
 $installedNuitka = (& "$BuildVenvPath\Scripts\python.exe" -c "import importlib.metadata as m; print(m.version('nuitka'))").Trim()
 if ($installedNuitka -ne $NuitkaVersion) {
