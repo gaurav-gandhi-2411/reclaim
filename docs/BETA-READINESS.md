@@ -6,8 +6,8 @@ What must be true before the first public beta under the new name. Written 27 De
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 14 done, 18 open.** Four of the open ones need a decision or an action by the owner:
-6, 15, 25 and 30.
+**Today: 14 done, 19 open.** Nine of the open ones need a decision or an action by the owner:
+6, 7, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
 
 ## 1. Name and identity
 
@@ -19,7 +19,7 @@ registered or posted from this list without the owner.
 | 4 | The interface takes its name from one place | OPEN | Commands, installer and identifiers do (#315, #318). So do the messages since #325 (`b16920f`). Only the dashboard page still spells it out | No |
 | 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Written and switched off, on a private branch. Three data-safety reviews are done and their findings fixed. Proven on 29 Dec 2026 with real test installs under made-up names: upgrade, repeat, way back, upgrade again, uninstall (65 checks), and uninstall followed by a new install (10 checks). Cleans made by builds 17, 18, 19 and main restore and purge as before. Missing: the same with two real packaged builds, which are being built since 30 Dec | No |
 | 6 | The GitHub repository has the new name | OPEN | Waits for 1 and 5. GitHub forwards old links | Yes: rename |
-| 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Decided 27 Dec 2026: it stays, with an "outdated" note in its text. The note is not up yet | No |
+| 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Decided 27 Dec 2026: it stays, with an "outdated" note in its text. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
 
 ## 2. Safety
 
@@ -54,10 +54,11 @@ registered or posted from this list without the owner.
 | 23 | Every feature is unlocked, with no license needed | DONE | `BETA_ALL_UNLOCKED`, ADR-0051. No module reads a license | |
 | 24 | The forecast is shown only if it passes its own test | DONE | It does not pass on every kind of PC, so it is hidden (ADR-0056). The beta does not need it | |
 | 25 | Whether the growth alert is on by default is decided | OPEN | Its four weeks end on 15 Jan 2027. It is off until then | Yes: decide on the numbers |
-| 26 | Testers know which mode to use | OPEN | Decided 27 Dec 2026: testers start in safe mode, as every install does. The guide still has to say what is off there and how to switch | No |
+| 26 | Testers know which mode to use | OPEN | Decided 27 Dec 2026: testers start in safe mode, as every install does. A draft of the guide says so; it waits for the owner's approval | Yes: approve the text |
+| 33 | A tester can exclude a folder without editing a file | OPEN | Found 31 Dec 2026 while writing the guide: the list is only in `config.toml`. The app has no page for it. It works, but it is the most important safety setting, and a typing mistake there stops the app from cleaning at all | Say whether it must be in before the beta |
 | 27 | The license is clear | DONE | Apache-2.0, ADR-0049, #283 | |
-| 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link. Decided 27 Dec 2026: the text says plainly that Windows will warn, and why | No |
-| 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | The script is #332, not merged yet. The guide and the form do not exist. The repository has bug and feature forms only | No |
+| 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link. Decided 27 Dec 2026: the text says plainly that Windows will warn, and why. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
+| 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | The script is #332, not merged yet. The guide and the form are drafts for the owner's approval. The repository has bug and feature forms only | Yes: approve the text |
 | 30 | Recruitment texts | OPEN | Not drafted, on purpose | Yes: approve each text, and post it |
 
 ## 5. Around the code
