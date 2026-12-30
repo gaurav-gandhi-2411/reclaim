@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -525,3 +526,50 @@ def test_aggregate_tree_refuses_a_reparse_point_root(tmp_path: Path) -> None:
     _make_junction(link, outside)
     assert aggregate_tree(link) is None
     assert aggregate_tree(link, use_listing=False) is None
+
+
+@pytest.mark.parametrize("use_listing", [True, False])
+def test_the_measuring_walk_spells_every_folder_as_a_path_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_listing: bool
+) -> None:
+    """It puts the names together as text. Windows and the exclusion check have to get exactly what
+    `long_path(Path)` and `Path.as_posix()` give, also for names a careless join would change."""
+    root = tmp_path / "node_modules"
+    names = (
+        "plain",
+        "trailing dot.",
+        "trailing space ",
+        "caf\u00e9",
+        "cafe\u0301",
+        "a b" + "x" * 200,
+    )
+    folders = [root]
+    for name in names:
+        folders += [root / name, root / name / "deep", root / name / "deep" / ("y" * 120)]
+    for folder in folders:
+        Path(scanner_module.long_path(folder)).mkdir(parents=True)
+        Path(scanner_module.long_path(folder) + "\\f.txt").write_bytes(b"12345")
+    listed: list[str] = []
+    asked: list[str] = []
+    real_stat, real_excluded = os.stat, scanner_module._is_excluded_dir
+
+    def stat(path: object, **kwargs: object) -> os.stat_result:
+        listed.append(str(path))
+        return real_stat(path, **kwargs)  # type: ignore[arg-type, call-overload, no-any-return]
+
+    def excluded(posix_path: str, patterns: Sequence[str]) -> bool:
+        asked.append(posix_path)
+        return real_excluded(posix_path, patterns)
+
+    monkeypatch.setattr(scanner_module.os, "stat", stat)
+    monkeypatch.setattr(scanner_module, "_is_excluded_dir", excluded)
+    result = scanner_module.aggregate_tree(
+        root, use_listing=use_listing, excluded_patterns=["*/not-in-here/*"]
+    )
+    monkeypatch.undo()
+
+    assert result is not None
+    assert (result.files, result.bytes) == (len(folders), 5 * len(folders))
+    seen = [path for path in listed if not path.endswith("f.txt")]
+    assert sorted(seen) == sorted(scanner_module.long_path(folder) for folder in folders)
+    assert sorted(asked) == sorted(folder.as_posix() for folder in folders)
