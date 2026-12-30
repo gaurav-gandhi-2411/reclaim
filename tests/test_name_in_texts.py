@@ -112,7 +112,7 @@ def test_the_dashboard_page_carries_another_name_everywhere(
     assert "<title>Testname — Disk Cleanup</title>" in page
     assert '<meta name="app-command" content="testname" />' in page
     page = re.sub(r"<!--.*?-->", "", page, flags=re.DOTALL)
-    assert [m.group(0) for m in re.finditer(r".{0,40}(?<![\w./-])Reclaim\b.{0,20}", page)] == []
+    assert [page[m.start() - 40 : m.end() + 20] for m in SPELLED_OUT.finditer(page)] == []
 
 
 def test_the_dashboards_script_does_not_spell_the_name_out() -> None:
