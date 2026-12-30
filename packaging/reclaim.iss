@@ -74,6 +74,8 @@ Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 ; config" entry -- so the repo-tracked source file needs a different name). onlyifdoesntexist:
 ; an upgrade over an existing install must never clobber a user's already-customized config.toml.
 Source: "config.default.toml"; DestDir: "{app}"; DestName: "config.toml"; Flags: onlyifdoesntexist uninsneveruninstall
+; How Setup knows this folder again (HoldsSettings below). It stays and goes with the data.
+Source: "made-by-setup.txt"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 ; "Start in" is deliberately {app} (not {userdocs} or anything else) — reclaim's CLI defaults
@@ -337,20 +339,27 @@ begin
 end;
 
 // True when Folder holds this app's own settings or data; they include the folders the user protected.
-// Only files no other program writes count. Another program's folder may well have a `data` folder and
-// a `config.toml` with a section of the same name, and "also delete the data" would then erase its files.
+// Setup leaves a file of its own there (see [Files]); copies from before that are known by the files
+// the app writes. Another program's folder may well have a `data` folder and a `config.toml` with a
+// section of the same name, and "also delete the data" would then erase that program's files.
 function HoldsSettings(const Folder: String): Boolean;
 var
   Text: AnsiString;
+  Data: String;
 begin
   Result := False;
   if Folder = '' then
     exit;
-  Result := FileExists(Folder + '\data\logs\reclaim.log') or FileExists(Folder + '\data\reclaim_index.sqlite3') or
-    FileExists(Folder + '\data\mode_log.jsonl') or FileExists(Folder + '\data\quarantine\manifest.jsonl');
-  // The first line of config.default.toml: a copy that was installed and never started has no log yet.
+  Data := Folder + '\data\';
+  Result := FileExists(Data + 'made-by-setup.txt') or FileExists(Data + 'logs\reclaim.log') or
+    FileExists(Data + 'reclaim_index.sqlite3') or FileExists(Data + 'growth.sqlite3') or
+    FileExists(Data + 'mode_log.jsonl') or FileExists(Data + 'regenerable_audit.jsonl') or
+    FileExists(Data + 'task_registration_diagnostic.log') or FileExists(Data + 'notification_state.json') or
+    DirExists(Data + 'quarantine') or DirExists(Data + 'deletion_manifests');
   if not Result and LoadStringFromFile(Folder + '\config.toml', Text) then
-    Result := Pos('default config.toml, installed into {app}\config.toml', Text) > 0;
+    // The first line of config.default.toml, or our own key in a file the user has rewritten.
+    Result := (Pos('default config.toml, installed into {app}\config.toml', Text) > 0) or
+      ((Pos('[exclusions]', Text) > 0) and (Pos('project_names', Text) > 0));
 end;
 
 function HoldsProgram(const Folder: String): Boolean;
@@ -366,6 +375,20 @@ begin
   Result := FindFirst(AddBackslash(Folder) + '*', Found);
   if Result then
     FindClose(Found);
+end;
+
+function IsEmpty(const Folder: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := True;
+  if not FindFirst(AddBackslash(Folder) + '*', Found) then
+    exit;
+  repeat
+    if (Found.Name <> '.') and (Found.Name <> '..') then
+      Result := False;
+  until not FindNext(Found);
+  FindClose(Found);
 end;
 
 function DriveIsThere(const Folder: String): Boolean;
@@ -420,22 +443,28 @@ begin
       'Nothing was changed.';
 end;
 
-// The app keeps its data in {app}\data and its settings in {app}\config.toml. In a folder where another
-// program has files with those names, both programs would use them, and deleting ours would delete theirs.
+// Setup overwrites files with the names of its own, and an uninstall deletes them; the app keeps its data
+// in {app}\data and its settings in {app}\config.toml. In another program's folder all of that would hit
+// that program's files. So: only a new or empty folder, or one of ours.
 function StopForOtherProgram(const Here: String): String;
+var
+  Usual: Boolean;
 begin
   Result := '';
   if SameFolder(InstalledFolder(), Here) or HoldsProgram(Here) or HoldsSettings(Here) then
     exit;
-  if DirExists(Here + '\data') or FileExists(Here + '\config.toml') then
-    Result := 'This folder already has a "data" folder or a "config.toml" file that {#MyAppName} did not make:' + #13#10 +
+  // In the folder that has our name, program files may be left over from an uninstall that could not
+  // delete them all. There only the data and the settings count.
+  Usual := SameFolder(Here, ExpandConstant('{autopf}\{#MyAppName}'));
+  if FileExists(Here + '\config.toml') or not IsEmpty(Here + '\data') or not (Usual or IsEmpty(Here)) then
+    Result := 'This folder already has files that {#MyAppName} did not make:' + #13#10 +
       Here + #13#10#13#10 +
-      'It may belong to another program. Please choose another folder.' + #13#10#13#10 +
+      'They may belong to another program. Please choose a new or empty folder.' + #13#10#13#10 +
       'Nothing was changed.';
 end;
 
 var
-  StartFresh: Boolean;
+  GoneOnWithout: String;  // the folders the user said to go on without, each between bars
 
 // The user's settings were in Folder and it is not there: a drive that is not connected, or a folder that
 // was moved or deleted. Going on means new settings without the protected folders, so the user decides.
@@ -460,7 +489,15 @@ begin
     'Go on without them? {#MyAppName} then starts with new settings, and the folders you protected are not protected.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
   if Result then
-    StartFresh := True;
+    GoneOnWithout := GoneOnWithout + '|' + Folder + '|';
+end;
+
+// Settings in the usual folder, or ''. An older version can have been used there after the note was made.
+function UsualFolderWithSettings(): String;
+begin
+  Result := ExpandConstant('{autopf}\{#MyAppName}');
+  if not HoldsSettings(Result) then
+    Result := '';
 end;
 
 function EarlierSettingsAreSettled(): Boolean;
@@ -471,7 +508,10 @@ begin
   if ExpandConstant('{param:DIR|}') <> '' then
     exit;
   Recorded := InstalledFolder();
-  if Recorded = '' then
+  if (Recorded = '') and (UsualFolderWithSettings() <> '') then
+    // These are offered, and the folder page names the other place.
+    Log('Settings found in ' + UsualFolderWithSettings())
+  else if Recorded = '' then
     Result := GoOnWithout(KeptFolder('{#MyAppName}'))
   else if DriveIsThere(Recorded) then
     Result := GoOnWithout(Recorded)
@@ -479,15 +519,16 @@ begin
   begin
     Text := StopForOtherCopy('');
     Log('Stopped: ' + Text);
-    SuppressibleMsgBox(Text, mbError, MB_OK, IDOK);
+    if not WizardSilent() then
+      MsgBox(Text, mbError, MB_OK);
     Result := False;
   end;
 end;
 
-// After an install that the user started without the earlier settings: the note about them is settled.
+// After an install that the user started without the settings in a noted folder: that note is settled.
 procedure ForgetMissingFolder(const Name: String);
 begin
-  if (KeptFolder(Name) <> '') and not IsThere(KeptFolder(Name)) then
+  if (KeptFolder(Name) <> '') and (Pos('|' + KeptFolder(Name) + '|', GoneOnWithout) > 0) then
   begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\' + Name, 'KeptFolder');
     RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\' + Name);
@@ -621,13 +662,25 @@ begin
   Hint.Caption := Text;
 end;
 
+// Another place with settings of an earlier install than the folder on the page, as a sentence, or ''.
+function OtherPlace(): String;
+var
+  Other: String;
+begin
+  Result := '';
+  Other := KeptFolder('{#MyAppName}');
+  if (Other <> '') and not SameFolder(Other, WizardDirValue()) and
+     (HoldsSettings(Other) or not IsThere(Other)) and (Pos('|' + Other + '|', GoneOnWithout) = 0) then
+    Result := #13#10#13#10 + 'Older settings with their own protected folders are in ' + Other + '.';
+end;
+
 procedure InitializeWizard();
 begin
   if InstalledFolder() <> '' then
     exit;
   if HoldsSettings(WizardDirValue()) then
     ShowFolderHint('Your settings, protected folders and vault from an earlier install are in this folder. ' +
-      'Setup will say that the folder already exists: choose Yes to go on with them.');
+      'Setup will say that the folder already exists: choose Yes to go on with them.' + OtherPlace());
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -639,7 +692,7 @@ begin
   if CurStep = ssPostInstall then
     Exec('schtasks.exe', '/delete /tn "' + LegacyDiskSpaceTaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if (CurStep = ssPostInstall) and StartFresh then
+  if (CurStep = ssPostInstall) and (GoneOnWithout <> '') then
     ForgetMissingFolder('{#MyAppName}');
 end;
 

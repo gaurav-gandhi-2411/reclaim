@@ -12,14 +12,14 @@ import pytest
 from installer_script import installer_script
 
 _PROVED = {
-    "HoldsSettings": "89e16fdd91849e06",
+    "HoldsSettings": "124a2b4b15cb9f08",
     "TakeLaterTime": "02f41e98c4337834",
     "Consider": "92f45d4588fdc43c",
     "KeptFolder": "695870d6e8bfe5ad",
     "DefaultInstallDir": "bcd903334f3ca982",
     "IsNotedFolder": "c70ec960767c5453",
     "NoteKeptFolder": "198de1af72fd6259",
-    "InitializeWizard": "3a9e2d2afaf17302",
+    "InitializeWizard": "1fbe41e8dfe84b5f",
     "CurUninstallStepChanged": "6ab95c0dab6994de",
     "HoldsProgram": "2ef7ef885f4b55f1",
     "IsThere": "9cd44b9f2673c6c8",
@@ -27,13 +27,20 @@ _PROVED = {
     "InstalledFolder": "e359e65016126752",
     "SameFolder": "991ce08c883b6248",
     "StopForOtherCopy": "35dbd2f3c540769b",
-    "StopForOtherProgram": "82ca13b362f8bf27",
-    "GoOnWithout": "9ad64d54c6fc129a",
-    "EarlierSettingsAreSettled": "e7129481722a868f",
-    "ForgetMissingFolder": "7644e438846d7ee5",
+    "StopForOtherProgram": "cafc55e110af8d99",
+    "GoOnWithout": "387482790e3004c8",
+    "EarlierSettingsAreSettled": "b017f2aa0fdf0953",
+    "ForgetMissingFolder": "b018d917b32f16a2",
+    "IsEmpty": "642db0f540e23631",
+    "UsualFolderWithSettings": "afcce11ed613df77",
+    "OtherPlace": "d7175077b4e37c58",
+    "ShowFolderHint": "b1e86aa16b757ff1",
     "InitializeSetup": "381d9f50dbab0d37",
     "PrepareToInstall": "1306b4170bfe4662",
-    "CurStepChanged": "bcb0d91751cf9923",
+    "CurStepChanged": "95d6003a41d047bb",
+    "XmlEscape": "441cbc80ea801383",
+    "XmlUnescape": "cb2f839b5a7dc07e",
+    "IsFaithfulAsciiPath": "93dcbe4397f4e417",
 }
 
 
@@ -71,12 +78,28 @@ def test_somebody_elses_folder_is_not_taken_for_ours() -> None:
     """A bare `data` folder or a config.toml with a section of the same name is not proof: "also
     delete the data" would then erase another program's files (reviews of 30 Dec 2026)."""
     holds = _part("HoldsSettings")
-    assert "DirExists" not in holds and "[" not in holds
-    # What it looks for in config.toml has to be in the first line of the file Setup installs.
-    looked_for = re.search(r"Pos\('([^']+)', Text\)", holds)
+    assert not re.search(r"\\(?:data|config\.toml)'\) (?:or|;)", holds)
+    # What it looks for has to be what Setup installs: its mark and its settings.
+    packaging = Path(__file__).resolve().parents[1] / "packaging"
+    assert "FileExists(Data + 'made-by-setup.txt')" in holds
+    assert (packaging / "made-by-setup.txt").is_file()
+    looked_for = re.search(r"Pos\('(default [^']+)', Text\)", holds)
     assert looked_for is not None
-    default = Path(__file__).resolve().parents[1] / "packaging" / "config.default.toml"
-    assert looked_for[1] in default.read_text("utf-8").splitlines()[0]
+    default = (packaging / "config.default.toml").read_text("utf-8")
+    assert looked_for[1] in default.splitlines()[0]
+    assert "\n[exclusions]" in default and "project_names" in default
+
+
+def test_what_setup_installs_runs_and_removes_is_what_was_proved() -> None:
+    """Everything before [Code] but the comments and defines: one line there can erase the user's
+    settings (a [Run] or [InstallDelete] entry), send an upgrade elsewhere, or skip a page."""
+    head = installer_script().split("\n[Code]\n")[0]
+    lines = [ln for ln in head.splitlines() if ln and not ln.startswith((";", "#define"))]
+    now = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
+    assert now == "3bb1471f1533b6fd", (
+        "The declarative part of packaging/reclaim.iss changed. Check that no entry touches "
+        f"config.toml or data, repeat the install cases, then set this value to {now!r}."
+    )
 
 
 def test_an_upgrade_finds_its_folder_and_leaves_the_settings() -> None:
