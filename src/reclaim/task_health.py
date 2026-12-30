@@ -23,13 +23,14 @@ from typing import Literal
 import structlog
 
 from reclaim.app_paths import data_root
+from reclaim.identity import CURRENT
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
 logger = structlog.get_logger(__name__)
 
 TaskKey = Literal["disk_check", "growth_snapshot"]
 
-DISK_CHECK_TASK_PREFIX = "Reclaim Disk Space Check"  # packaging/reclaim.iss DiskSpaceTaskName
+DISK_CHECK_TASK_PREFIX = CURRENT.disk_check_task
 
 # Both tasks repeat every 4 h (iss trigger / growth_schedule._REPEAT_INTERVAL). The disk check's
 # limit is the owner's: warn when no successful run for more than 12 h = three missed intervals,

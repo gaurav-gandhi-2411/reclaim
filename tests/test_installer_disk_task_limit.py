@@ -7,12 +7,12 @@ from __future__ import annotations
 # alert was dead for six weeks. The snapshot now has its own task (growth_schedule.py, PT15M); this
 # gate pins the alert task's limit to a short value so the two can never be merged back unnoticed.
 import re
-from pathlib import Path
+
+from installer_script import installer_script
 
 from reclaim import disk_schedule, growth_schedule
 from reclaim.config import GrowthConfig
 
-_ISS = Path(__file__).parent.parent / "packaging" / "reclaim.iss"
 _EXPECTED_LIMIT = "PT2M"
 
 
@@ -38,7 +38,7 @@ def test_disk_space_task_command_never_includes_the_snapshot() -> None:
 
 def test_the_installer_leaves_registration_to_the_app() -> None:
     # Its own registration switched a task the user had disabled back on (28 Dec 2026).
-    text = _ISS.read_text(encoding="utf-8")
+    text = installer_script()
     assert "schtasks.exe /create" not in text and "<Task " not in text
     runs = re.findall(r'Parameters: "([^"]*reconcile-task)"; (.*)', text)
     assert [command for command, _ in runs] == [
@@ -63,7 +63,7 @@ def test_iso_duration_parser() -> None:
 
 
 def _procedure(name: str) -> str:
-    text = _ISS.read_text(encoding="utf-8")
+    text = installer_script()
     found = re.search(rf"^procedure {name}\(.*?^end;", text, re.MULTILINE | re.DOTALL)
     assert found is not None, name
     return found.group(0)

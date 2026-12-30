@@ -183,9 +183,9 @@ function Remove-DirectoryWithRetry {
     # lack of an elevated session) is the remaining, much likelier explanation for a full
     # site-packages tree of freshly uv-synced files stinging worse than 15s of patience covers.
     for ($i = 1; $i -le $MaxAttempts; $i++) {
-        if (-not (Test-Path $Path)) { return }
+        if (-not (Test-Path -LiteralPath $Path)) { return }
         try {
-            Remove-Item -Recurse -Force $Path -Confirm:$false -ErrorAction Stop
+            Remove-Item -Recurse -Force -LiteralPath $Path -Confirm:$false -ErrorAction Stop
             return
         } catch {
             if ($i -eq $MaxAttempts) { throw }
@@ -196,24 +196,26 @@ function Remove-DirectoryWithRetry {
 }
 
 Write-Output "==> [2/6] Provisioning a clean build venv (uv sync --extra ai --no-dev)..."
+# PowerShell and uv can read '~\x' or 'C:x' differently, so the checks below could look elsewhere.
+if ($BuildVenvPath -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw "-BuildVenvPath must be a full path" }
 Remove-DirectoryWithRetry -Path $BuildVenvPath
 $env:UV_PROJECT_ENVIRONMENT = $BuildVenvPath
 . "$PSScriptRoot\uv_sync_retry.ps1"
-# Retries ONLY the transient PE-resource error (builds 15 and 16); output is captured so it can be
-# classified, and echoed unchanged. Native stderr is merged under 'Continue' so PS 5.1 does not
-# turn a stderr line into a terminating error before the exit code is read.
-$uvSyncResult = Invoke-UvSyncWithRetry -Invoke {
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $lines = @(uv sync --extra ai --no-dev 2>&1 | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $prevEap }
-    $lines | ForEach-Object { Write-Host $_ }
-    [pscustomobject]@{ ExitCode = $code; Output = $lines }
+# Retries ONLY the transient PE-resource error (builds 15 and 16). The environment is made empty
+# first and checked, so no package is installed before its target is known to be this environment.
+$uvSyncResult = Invoke-UvSyncWithRetry -EnvironmentPath $BuildVenvPath -RemoveEnvironment {
+    Remove-DirectoryWithRetry -Path $BuildVenvPath
+} -Invoke {
+    $created = Invoke-NativeCommand { uv venv $BuildVenvPath }
+    if ($created.ExitCode -ne 0) { return $created }
+    Assert-InstallTarget -Path $BuildVenvPath
+    Invoke-NativeCommand { uv sync --extra ai --no-dev }
 }
 if ($uvSyncResult.ExitCode -ne 0) { throw "uv sync --extra ai --no-dev failed (exit $($uvSyncResult.ExitCode))" }
-uv pip install --python "$BuildVenvPath\Scripts\python.exe" "nuitka==$NuitkaVersion"
+Assert-InstallTarget -Path $BuildVenvPath
+# --refresh: uv remembers per path which Python an environment is. After build 20's accident it
+# still answered "the shared Python" for this path, though the environment itself was sound.
+uv pip install --refresh --python "$BuildVenvPath\Scripts\python.exe" "nuitka==$NuitkaVersion"
 if ($LASTEXITCODE -ne 0) { throw "nuitka==$NuitkaVersion install into the build venv failed (exit $LASTEXITCODE)" }
 $installedNuitka = (& "$BuildVenvPath\Scripts\python.exe" -c "import importlib.metadata as m; print(m.version('nuitka'))").Trim()
 if ($installedNuitka -ne $NuitkaVersion) {
@@ -426,6 +428,16 @@ if (Test-Path $LogPath) { Remove-Item $LogPath -Force }
 # and refused to start: "specify only one positional argument"). `ProcessStartInfo.ArgumentList`
 # (a real, ordered collection, not a string to re-parse) is the correct, quoting-bug-free way to
 # pass argv on .NET -- used here instead.
+# The exe's name: generated from src/reclaim/identity.py, shared with the installer script.
+if ((Get-Content "$PSScriptRoot\identity.iss" -Raw) -notmatch '#define MyAppExeName "([^"]+)"') {
+    throw "packaging\identity.iss does not name the exe -- run: python -m reclaim.identity packaging/identity.iss"
+}
+$exeName = $Matches[1]
+# A file left over from another name would give an exe the app itself does not look for.
+$branding = Get-Content "$PSScriptRoot\..\src\reclaim\branding.py" -Raw
+if ($branding -notmatch '(?m)^PRODUCT_NAME = "([^"]+)"' -or $exeName -cne "$($Matches[1].ToLowerInvariant()).exe") {
+    throw "packaging\identity.iss does not match src\reclaim\branding.py -- run: python -m reclaim.identity packaging/identity.iss"
+}
 $nuitkaArgs = @(
     "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
     "--low-memory", # Real, targeted fix (not a contention workaround -- see $NuitkaJobs comment
@@ -496,7 +508,7 @@ $nuitkaArgs = @(
     # Compilation report (module list, per-module Python-level timing, included DLLs/data). Does
     # NOT carry per-file gcc time -- nuitka_compile_breakdown.py after the build covers that.
     "--report=packaging/build/nuitka-report.xml",
-    "--output-dir=packaging/build", "--output-filename=reclaim.exe",
+    "--output-dir=packaging/build", "--output-filename=$exeName",
     "packaging/entry_point.py"
 )
 # Inserted before the positional entry-point script, which must stay last.

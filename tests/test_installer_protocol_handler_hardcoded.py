@@ -13,9 +13,8 @@ from __future__ import annotations
 # %1/%L/%* (e.g. "to support more toast actions"), the injection surface reopens silently with
 # no test catching it until this gate existed.
 import re
-from pathlib import Path
 
-_REPO_ROOT = Path(__file__).parent.parent
+from installer_script import installer_script
 
 # Inno Setup / shell placeholder tokens that would let an external argument reach the launched
 # command line. %1 and %L are the two Windows shell classically substitutes with the URI/path
@@ -26,7 +25,7 @@ _PLACEHOLDER_TOKENS: tuple[str, ...] = ("%1", "%2", "%L", "%l", "%*")
 
 def _notify_command_value() -> str:
     """Extract the ValueData of the reclaim-notify\\shell\\open\\command registry entry."""
-    iss_text = (_REPO_ROOT / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
+    iss_text = installer_script()
     match = re.search(
         r'Subkey:\s*"Software\\Classes\\reclaim-notify\\shell\\open\\command";[^\n]*'
         r'ValueData:\s*"((?:[^"]|"")*)"',
@@ -75,7 +74,7 @@ def test_notify_protocol_handler_command_still_present_and_nonempty() -> None:
 def test_every_registered_link_runs_a_fixed_command() -> None:
     """Any web page may try to open these links, so none may pass anything on (all schemes, not
     only the first one: the digest button added a second)."""
-    iss_text = (_REPO_ROOT / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
+    iss_text = installer_script()
     commands = dict(
         re.findall(
             r'^Root:[^\n]*Classes\\([\w-]+)\\shell\\open\\command";[^\n]*ValueData:\s*"((?:[^"]|"")*)"',
@@ -94,7 +93,7 @@ def test_every_registered_link_runs_a_fixed_command() -> None:
 def test_the_link_the_toast_opens_is_the_one_the_installer_registers() -> None:
     from reclaim import notifications
 
-    iss_text = (_REPO_ROOT / "packaging" / "reclaim.iss").read_text(encoding="utf-8")
+    iss_text = installer_script()
     for uri in (notifications.DIGEST_LAUNCH_URI, notifications.SNOOZE_LAUNCH_URI):
         scheme = uri.partition(":")[0]
         for name in ("", "URL Protocol"):
