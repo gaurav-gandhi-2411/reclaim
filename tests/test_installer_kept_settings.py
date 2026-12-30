@@ -6,20 +6,34 @@ from __future__ import annotations
 # here until the installs were repeated and the new value was put in.
 import hashlib
 import re
+from pathlib import Path
 
 import pytest
 from installer_script import installer_script
 
 _PROVED = {
-    "HoldsSettings": "65d11f539fdae185",
+    "HoldsSettings": "89e16fdd91849e06",
     "TakeLaterTime": "02f41e98c4337834",
     "Consider": "92f45d4588fdc43c",
     "KeptFolder": "695870d6e8bfe5ad",
     "DefaultInstallDir": "bcd903334f3ca982",
     "IsNotedFolder": "c70ec960767c5453",
     "NoteKeptFolder": "198de1af72fd6259",
-    "InitializeWizard": "b8d8d576b19bacca",
-    "CurUninstallStepChanged": "74892278037cf41a",
+    "InitializeWizard": "3a9e2d2afaf17302",
+    "CurUninstallStepChanged": "6ab95c0dab6994de",
+    "HoldsProgram": "2ef7ef885f4b55f1",
+    "IsThere": "9cd44b9f2673c6c8",
+    "DriveIsThere": "f3935d43e5b5009f",
+    "InstalledFolder": "e359e65016126752",
+    "SameFolder": "991ce08c883b6248",
+    "StopForOtherCopy": "35dbd2f3c540769b",
+    "StopForOtherProgram": "82ca13b362f8bf27",
+    "GoOnWithout": "9ad64d54c6fc129a",
+    "EarlierSettingsAreSettled": "e7129481722a868f",
+    "ForgetMissingFolder": "7644e438846d7ee5",
+    "InitializeSetup": "381d9f50dbab0d37",
+    "PrepareToInstall": "1306b4170bfe4662",
+    "CurStepChanged": "bcb0d91751cf9923",
 }
 
 
@@ -50,11 +64,28 @@ def test_the_folder_and_the_note_are_wired_in() -> None:
     assert entries
     # Only the note about the folder that is installed into goes; another drive may be back later.
     assert all("deletevalue" in ln and "Check: IsNotedFolder(" in ln for ln in entries)
+    assert all("uninsdeletekeyifempty" in ln for ln in entries)
 
 
 def test_somebody_elses_folder_is_not_taken_for_ours() -> None:
-    """A bare `data` folder or any config.toml is not proof: "also delete the data" after an install
-    there would erase another program's files (found by a review, 30 Dec 2026)."""
+    """A bare `data` folder or a config.toml with a section of the same name is not proof: "also
+    delete the data" would then erase another program's files (reviews of 30 Dec 2026)."""
     holds = _part("HoldsSettings")
-    assert "DirExists" not in holds
-    assert "'\\data\\logs\\reclaim.log'" in holds and "[exclusions]" in holds
+    assert "DirExists" not in holds and "[" not in holds
+    # What it looks for in config.toml has to be in the first line of the file Setup installs.
+    looked_for = re.search(r"Pos\('([^']+)', Text\)", holds)
+    assert looked_for is not None
+    default = Path(__file__).resolve().parents[1] / "packaging" / "config.default.toml"
+    assert looked_for[1] in default.read_text("utf-8").splitlines()[0]
+
+
+def test_an_upgrade_finds_its_folder_and_leaves_the_settings() -> None:
+    script = installer_script()
+    assert "\nAppId={{B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21}\n" in script
+    assert "UsePreviousAppDir" not in script  # the default, yes, reads the folder from the AppId
+    lines = [ln.strip() for ln in script.splitlines() if not ln.lstrip().startswith((";", "//"))]
+    removed = [ln for ln in lines if ln.startswith("Type: ")]
+    # A file by its full name or an empty folder; never a pattern, a whole folder or the settings.
+    assert not [ln for ln in removed if re.search(r"filesandordirs|\*|config|data", ln)]
+    (settings,) = [ln for ln in lines if ln.startswith('Source: "config.default.toml"')]
+    assert "onlyifdoesntexist" in settings and "uninsneveruninstall" in settings
