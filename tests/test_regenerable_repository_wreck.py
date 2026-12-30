@@ -373,7 +373,8 @@ def test_a_file_that_came_after_the_look_stays_whatever_its_date(
     monkeypatch.setattr(rg, "_scan_tree", look_then_come)
     result = _clean(machine)
     assert (top / late).exists()
-    assert (result.files_removed, result.files_skipped_in_use) == (3, 1)
+    kept = 1 if late.endswith("HEAD") else 0  # the objects of a repository that is back
+    assert (result.files_removed, result.files_skipped_in_use) == (3 - kept, 1)
 
 
 @pytest.mark.parametrize("folder", ["w/.git/refs", "w/plain", "pytest-of-me/pytest-3/x/.git"])
@@ -553,3 +554,175 @@ def test_a_shared_object_somebody_opened_is_reported_as_failed(
     assert result.entries_failed >= 1
     assert shared.exists()
     assert not shared.stat().st_mode & stat.S_IWRITE
+
+
+def _after_the_look(monkeypatch: pytest.MonkeyPatch, change: object) -> None:
+    """Runs `change` when the look at the tree is over and before the first delete."""
+    remove = rg._delete_tree_contents
+
+    def change_then_remove(*args: object, **kwargs: object) -> None:
+        change()  # type: ignore[operator]
+        remove(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rg, "_delete_tree_contents", change_then_remove)
+
+
+@pytest.mark.parametrize("back", ["HEAD", "config", "refs/heads/main"])
+def test_a_repository_that_is_back_before_the_first_delete_keeps_its_objects(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch, back: str
+) -> None:
+    git = _wreck(machine.temp / "w") / "work" / ".git"
+    files = [git / "HEAD", git / back]
+    _after_the_look(monkeypatch, lambda: [_write(f, 7, age_days=400) for f in files])
+    _clean(machine)
+    assert (git / "objects" / OBJECT).exists() and (git / "refs" / "heads").exists()
+    assert all(f.exists() for f in files)
+
+
+def test_a_head_that_comes_back_between_two_objects_keeps_the_second(machine: FakeMachine) -> None:
+    git = _wreck(machine.temp / "w") / "work" / ".git"
+    (git / "objects" / OBJECT).chmod(stat.S_IWRITE)
+    for i in range(3):
+        _write(git / "objects" / "ab" / f"{i}{'e' * 37}", 5, age_days=40)
+    _age_dirs(machine.temp / "w", 40)
+    probed: list[str] = []
+
+    def probe(path: str) -> bool:
+        if ".git\\objects" in str(path) and "remote.git" not in str(path):
+            probed.append(str(path))
+            _write(git / "HEAD", 7, age_days=400)
+        return False
+
+    _clean(machine, has_open_handle=probe)
+    assert len(probed) == 1
+    assert len(list((git / "objects" / "ab").iterdir())) == 3
+    assert (git / "HEAD").exists()
+
+
+@pytest.mark.parametrize("deep", [False, True])
+@pytest.mark.parametrize("kind", ["wreck", "plain"])
+def test_a_waiting_folder_swapped_for_a_link_is_not_followed(
+    machine: FakeMachine, tmp_path: Path, kind: str, deep: bool
+) -> None:
+    import _winapi
+
+    top = machine.temp / "w"
+    live = tmp_path / "live"
+    if kind == "wreck":
+        _wreck(top)
+        names, inside = ("work", "remote.git"), f"objects/{OBJECT}"
+        kept = [_write(live / (".git/" + inside), 5, age_days=400), live / ".git" / "refs"]
+        kept += [_write(live / inside, 5, age_days=400)]
+        (live / ".git" / "refs").mkdir()
+    else:
+        names, inside = ("a", "b"), "x/y/1.txt" if deep else "1.txt"
+        for name in names:
+            _write(top / name / inside, 5, age_days=40)
+        _age_dirs(top, 40)
+        kept = [_write(live / inside, 5, age_days=40), live / "x" / "empty"]
+        (live / "x" / "empty").mkdir(parents=True)
+    swapped: list[Path] = []
+
+    def probe(path: str) -> bool:
+        if not swapped:
+            waiting = top / next(n for n in names if f"\\w\\{n}\\" not in str(path))
+            waiting.rename(tmp_path / "moved")
+            _winapi.CreateJunction(str(live), str(waiting))
+            swapped.append(waiting)
+        return False
+
+    _clean(machine, has_open_handle=probe)
+    assert swapped and all(p.exists() for p in kept)
+
+
+@pytest.mark.parametrize("where", ["w/.git", "w/plain"])
+def test_an_empty_folder_behind_a_new_link_stays(
+    machine: FakeMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """The link takes the place of a folder that is listed already, before it is removed."""
+    import _winapi
+
+    folder = machine.temp / where
+    (folder / "a" / "b").mkdir(parents=True)
+    _age_dirs(machine.temp / "w", 40)
+    mine = tmp_path / "mine"
+    (mine / "b").mkdir(parents=True)
+    real, deleting = os.scandir, []
+
+    class Listed(list[os.DirEntry[str]]):
+        def __enter__(self) -> Listed:
+            return self
+
+        def __exit__(self, *_a: object) -> None: ...
+
+    def scandir(path: str) -> Listed:
+        with real(path) as it:
+            found = Listed(it)
+        if deleting and str(path).endswith("\\a\\b") and not (tmp_path / "moved").exists():
+            (folder / "a").rename(tmp_path / "moved")
+            _winapi.CreateJunction(str(mine), str(folder / "a"))
+        return found
+
+    _after_the_look(monkeypatch, lambda: deleting.append(1))
+    monkeypatch.setattr(rg.os, "scandir", scandir)
+    _clean(machine)
+    assert (tmp_path / "moved").exists() and (mine / "b").exists()
+
+
+def _pytest_clean(machine: FakeMachine, monkeypatch: pytest.MonkeyPatch, change: object) -> None:
+    """`change` happens between the two looks at a folder of pytest's."""
+    real = rg._any_open_handle
+
+    def probe(*args: object, **kwargs: object) -> object:
+        change()  # type: ignore[operator]
+        _age_dirs(machine.temp / "pytest-of-u", 8)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rg, "_any_open_handle", probe)
+    env = machine.env(pytest_temp_roots=(machine.temp / "pytest-of-u",), pytest_temp_mode="delete")
+    rg.run_regenerable_clean(env, apply=True, audit_log_path=None)
+
+
+def test_an_old_file_that_comes_into_an_empty_pytest_folder_stays(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    late = machine.temp / "pytest-of-u" / "pytest-3" / "a" / "thesis.docx"
+    late.parent.mkdir(parents=True)
+    _age_dirs(machine.temp / "pytest-of-u", 8)
+    _pytest_clean(machine, monkeypatch, lambda: _write(late, 7, age_days=400))
+    assert late.exists()
+
+
+def test_a_pytest_folder_is_judged_by_what_it_is_now(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plain at the first look, a wreck of 8 days at the second, with as many files."""
+    top = machine.temp / "pytest-of-u" / "pytest-3"
+    plain = _write(top / "a.txt", 5, age_days=8)
+    _age_dirs(machine.temp / "pytest-of-u", 8)
+    kept = top / "x.git" / "objects" / OBJECT
+
+    def change() -> None:
+        plain.unlink()
+        _write(kept, 5, age_days=8)
+        (top / "x.git" / "refs").mkdir()
+
+    _pytest_clean(machine, monkeypatch, change)
+    assert kept.exists()
+
+
+def test_the_first_look_does_not_open_a_guarded_name_that_is_a_link(
+    machine: FakeMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import _winapi
+
+    _write(tmp_path / "elsewhere" / "a.txt", 3, age_days=400)
+    (machine.temp / "w").mkdir()
+    link = machine.temp / "w" / "node_modules"
+    _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(link))
+    opened: list[str] = []
+    real = os.scandir
+    monkeypatch.setattr(rg.os, "scandir", lambda p: (opened.append(str(p)), real(p))[1])
+    _clean(machine)
+    assert opened and not [p for p in opened if "node_modules" in p or "elsewhere" in p]
+    assert link.exists()

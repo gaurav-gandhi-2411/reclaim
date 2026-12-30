@@ -584,6 +584,16 @@ def _is_reparse_root(path: str | os.PathLike[str]) -> bool:
     return _is_reparse(st) or stat.S_ISLNK(st.st_mode)
 
 
+def _is_below_a_link(top: str, folder: str) -> bool:
+    """True if `folder`, or a folder between it and `top`, is a link by now. It was not when it was
+    listed; following it would delete what the link points to."""
+    while len(folder) > len(top):
+        if _is_reparse_root(folder):
+            return True
+        folder = folder.rpartition("\\")[0]
+    return False
+
+
 def dir_size_bytes(root: Path, tick: Callable[[], None] | None = None) -> int:
     """Logical size of every regular file under `root`, never following reparse points. Uses the
     scandir DirEntry stat (served from the directory listing on Windows -- no per-file syscall)."""
@@ -658,6 +668,14 @@ def _is_object_of(shells: Collection[str], path: str) -> bool:
             return _GIT_OBJECT_RE.fullmatch(path, below) is not None
         at = path.find("\\objects\\", at + 1)
     return False
+
+
+def _has_head_again(object_path: str) -> bool:
+    """True if the git folder that `object_path` belongs to has a `HEAD` by now."""
+    lowered = object_path.lower()
+    # Counted from the end, which is ASCII: lower() can change the length of what is before it.
+    behind = len(lowered) - lowered.rindex("\\objects\\")
+    return os.path.lexists(object_path[:-behind] + "\\HEAD")
 
 
 def _scan_tree(
@@ -813,6 +831,9 @@ def _delete_tree_contents(
     while stack:
         env.check_time()
         current = stack.pop()
+        if _is_below_a_link(ext_top, current):
+            _record_skip(result, current)
+            continue
         dirs_to_try.append(current)
         try:
             with os.scandir(current) as it:
@@ -823,6 +844,10 @@ def _delete_tree_contents(
             # Unlistable: its contents are unknown, so they cannot be reported as cleaned.
             unlistable.add(current)
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
+            continue
+        only = env.only_objects_of
+        if only is not None and _is_git_dir(entries) and not _is_git_dir_shell(entries):
+            _record_skip(result, current)  # somebody is putting the repository back
             continue
         for entry in entries:
             env.check_time()  # between two files, never inside a delete
@@ -839,13 +864,17 @@ def _delete_tree_contents(
             if entry.is_dir(follow_symlinks=False):
                 stack.append(entry.path)
                 continue
-            only = env.only_objects_of
-            if only is not None and not _is_object_of(only, entry.path.lower()):
+            if only is not None and (
+                not _is_object_of(only, entry.path.lower()) or _has_head_again(entry.path)
+            ):
                 _record_skip(result, entry.path)
                 continue
             _delete_one_file(entry.path, est, env=env, result=result, enforce_age=enforce_age)
     for directory in reversed(dirs_to_try):
         if directory == ext_top and not remove_top:
+            continue
+        if _is_below_a_link(ext_top, directory):
+            _record_skip(result, directory)
             continue
         dir_stat = _lstat_or_none(directory) if env.manifest is not None else None
         try:
@@ -1719,6 +1748,7 @@ def _run_pytest_temp(
             continue
         if (
             live.newest_mtime != info.newest_mtime
+            or live.files != info.files  # a file can arrive with an old date
             or live.guarded
             or live.unexamined is not None
             or env.now() - live.newest_mtime < env.pytest_temp_min_age_seconds
