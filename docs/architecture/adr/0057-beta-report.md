@@ -25,8 +25,9 @@ telemetry. The numbers have to come from testers who choose to send them.
    Overview lists the last 30 days with "Useful" and "Not useful"; a second click takes the answer back.
    The report holds kind, minute and answer. A mark is read back before the page says it was saved.
 6. **Features used are counted per week** (30 Dec 2026), in `data/logs/features.json`: a name from a list in
-   `feature_use.py` and a number. Counted is an accepted request that only a click starts, so a refused
-   one, and lists the page loads by itself, do not count. What was scanned or cleaned is not kept.
+   `feature_use.py` and a number. Counted is an accepted request the user started: not a refused one, not a
+   preview, not a list the page loads by itself, and an assistant's request only once the user said yes. What
+   was scanned or cleaned is not kept.
 7. **Forecast against actual needs no field.** The report has every drive's snapshots, so
    `scripts/add_up_beta_reports.py` asks the forecaster at each past day and compares its answer
    with what came. A pair stored by the app would only fit the version that made it.
@@ -41,7 +42,10 @@ telemetry. The numbers have to come from testers who choose to send them.
   never have been seen: the share of useful alerts must be taken over the marked ones, with the number of
   unmarked ones beside it.
 - A feature count says a request was accepted, not that the work succeeded. Time spent looking at a page
-  is not counted at all.
+  is not counted at all, and loading the page again counts as opening it again. The Overview's quick clean
+  counts as a clean from a list. Moving a folder back, and deleting the original after a move, are not counted.
+- A count that cannot be written is lost; it never delays or fails what the user asked for by more than the
+  half second the retries take.
 - Errors are counted in the current log file only, which is replaced at 5 MB. They are recent errors, not
   a total.
 - Numbers are not checked for sense. Someone who edits the local files first can put odd numbers in

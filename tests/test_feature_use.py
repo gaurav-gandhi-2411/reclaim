@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -46,13 +47,16 @@ def test_the_newest_weeks_are_kept(tmp_path: Path) -> None:
         '{"2026-W52": {"C:/secret": 4, "scan": "secret", "restore": true, "assistant": -1}}',
         '{"2026-W99": {"scan": 1}, "2026-W5": {"scan": 1}, "2026-W52x": {"scan": 1}}',
         pytest.param("[" * 100_000, id="too deep"),
+        pytest.param('{"2026-W52": {"scan": ' + "9" * 4300 + "}}", id="too big"),
+        '{"2026-W52": {"scan": 1e999}, "2027-W10": {"scan": -5}}',
     ],
 )
 def test_a_damaged_or_foreign_file_gives_nothing_and_is_replaced(tmp_path: Path, text: str) -> None:
     (tmp_path / feature_use.FILE_NAME).write_text(text, "utf-8")
     assert all(not counts for counts in feature_use.load(tmp_path).values())
     feature_use.record(tmp_path, "scan", now=NOW)
-    assert feature_use.load(tmp_path) == {"2026-W52": {"scan": 1}}
+    weeks = {w: c for w, c in feature_use.load(tmp_path).items() if c}
+    assert weeks == {"2026-W52": {"scan": 1}}
 
 
 def test_a_count_that_cannot_be_written_is_only_logged(tmp_path: Path) -> None:
@@ -95,6 +99,13 @@ def test_only_what_the_user_started_and_the_app_accepted_counts() -> None:
     assert of("GET", "/api/summary", 200) is None
     assert of("POST", "/api/clean/regenerable", 202) == "one_click_clean"
     assert of("POST", "/api/clean/regenerable", 200) is None, "the preview"
+    assert of("POST", "/api/apply", 202) == "clean_from_list"
+    assert of("POST", "/api/apply", 202, preview=True) is None
+    assert of("GET", "/api/scan/status", 200) is None, "asked for every second"
+    assert of("POST", "/api/mcp-channel/approvals", 201) is None, "an assistant asks by itself"
+    assert of("GET", "/api/mcp/approvals", 200) is None
+    assert of("POST", "/api/mcp/approvals/{approval_id}/approve", 200) == "assistant"
+    assert of("POST", "/api/mcp/approvals/{approval_id}/decline", 200) is None
 
 
 def test_the_dashboard_counts_and_the_report_shows_it(
@@ -119,4 +130,76 @@ def test_a_request_from_another_page_is_not_counted(tmp_path: Path) -> None:
         "/api/scan", json={"path": "C:/"}, headers={"Origin": "https://example.com"}
     )
     assert answer.status_code == 403
+    assert json.loads(client.get("/api/beta-report").json()["text"])["features"] == []
+
+
+@pytest.mark.parametrize(
+    ("day", "week"),
+    [("2026-12-31", "2026-W53"), ("2027-01-03", "2026-W53"), ("2027-01-04", "2027-W01")],
+)
+def test_the_first_days_of_a_year_can_belong_to_the_last_week(day: str, week: str) -> None:
+    assert feature_use.week_of(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp()) == week
+
+
+def test_weeks_from_a_wrong_clock_do_not_push_the_present_out(tmp_path: Path) -> None:
+    ahead = {f"2030-W{n:02d}": {"scan": 1} for n in range(1, 31)}
+    (tmp_path / feature_use.FILE_NAME).write_text(json.dumps(ahead), "utf-8")
+    feature_use.record(tmp_path, "scan", now=NOW)
+    weeks = feature_use.load(tmp_path)
+    assert weeks["2026-W52"] == {"scan": 1} and len(weeks) == feature_use.MAX_WEEKS
+
+
+def test_a_file_that_cannot_be_read_for_a_moment_keeps_its_weeks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feature_use.record(tmp_path, "scan", now=NOW - WEEK)
+    before = (tmp_path / feature_use.FILE_NAME).read_text("utf-8")
+
+    def held(_path: Path) -> object:
+        raise PermissionError("somebody has it open")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(feature_use, "_read_json", held)
+        feature_use.record(tmp_path, "scan", now=NOW)
+        assert feature_use.load(tmp_path) == {}
+    assert (tmp_path / feature_use.FILE_NAME).read_text("utf-8") == before
+
+
+def test_a_write_that_is_cut_off_leaves_the_old_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feature_use.record(tmp_path, "scan", now=NOW)
+
+    def cut(self: Path, _target: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", cut)
+    feature_use.record(tmp_path, "scan", now=NOW)
+    assert feature_use.load(tmp_path) == {"2026-W52": {"scan": 1}}
+    assert [p.name for p in tmp_path.iterdir()] == [feature_use.FILE_NAME]
+
+
+def test_a_preview_in_the_review_queue_is_not_a_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    monkeypatch.setattr(
+        service, "resolve_apply_selection", lambda _s, p: ([], "recycle_bin", not p.dry_run)
+    )
+    monkeypatch.setattr(
+        service, "run_apply", lambda state, *_a, **_k: setattr(state, "apply_status", idle)
+    )
+    idle = client.app.state.reclaim.apply_status  # type: ignore[attr-defined]
+    for dry_run, counted in ((True, []), (False, [{"clean_from_list": 1}])):
+        answer = client.post("/api/apply", json={"tier": "both", "paths": [], "dry_run": dry_run})
+        assert answer.status_code == 202, answer.text
+        report = json.loads(client.get("/api/beta-report").json()["text"])
+        assert [w["uses"] for w in report["features"]] == counted
+
+
+def test_a_week_that_is_still_to_come_is_not_in_the_report(tmp_path: Path) -> None:
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    log_dir = client.app.state.reclaim.log_path.parent  # type: ignore[attr-defined]
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / feature_use.FILE_NAME).write_text('{"2126-W10": {"scan": 1}}', "utf-8")
     assert json.loads(client.get("/api/beta-report").json()["text"])["features"] == []

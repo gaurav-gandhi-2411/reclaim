@@ -172,7 +172,10 @@ def create_app(
         # not counted.
         response = await call_next(request)
         route = getattr(request.scope.get("route"), "path", "")
-        feature = feature_use.of_request(request.method, route, response.status_code)
+        preview = getattr(request.state, "preview", False)  # set by the route that knows
+        feature = feature_use.of_request(
+            request.method, route, response.status_code, preview=preview
+        )
         if feature is not None:
             # Beside the log: `data/logs` in an installed app, a test's own folder in a test.
             await run_in_threadpool(feature_use.record, resolved_log_path.parent, feature)
