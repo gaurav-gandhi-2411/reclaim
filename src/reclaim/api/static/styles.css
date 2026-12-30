@@ -127,6 +127,25 @@ a:active {
   flex: 1;
 }
 
+/* One row of the header needs 657 px. Below that it wraps instead of widening the whole page, and
+   scrolls away, because several sticky rows would cover much of a small window. */
+@media (max-width: 700px) {
+  .rc-header {
+    flex-wrap: wrap;
+    position: static;
+    padding: var(--rc-space-3);
+  }
+
+  .rc-tagline {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  .rc-header-spacer {
+    display: none;
+  }
+}
+
 .rc-theme-toggle {
   background: var(--rc-surface-alt);
   border: 1px solid var(--rc-border);

@@ -2073,7 +2073,8 @@ function initDialogKeyboardBehavior() {
         lastFocusedBeforeDialog?.focus();
       } else {
         lastFocusedBeforeDialog = document.activeElement;
-        focusableElements(dialog)[0]?.focus();
+        // In a small window the first one can lie far down; the dialog must open at its title.
+        focusableElements(dialog)[0]?.focus({ preventScroll: true });
       }
     }).observe(dialog, { attributes: true, attributeFilter: ["hidden"] });
   }
@@ -2503,6 +2504,7 @@ export {
   loadAlertsPanel,
   showDigestFromLink,
   initBetaReport,
+  initDialogKeyboardBehavior,
   simpleGrowthLineText,
   reviewFilterFromLink,
   loadQuickClean,
