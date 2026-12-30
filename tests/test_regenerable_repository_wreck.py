@@ -80,6 +80,16 @@ def test_one_folder_that_changed_lately_keeps_the_wreck(machine: FakeMachine) ->
         "work/.git/objects/ab/notes.txt",
         "work/.venv/pyvenv.cfg",
         "other/.git",
+        # look like git's own files, but are not
+        f"work/.git/objects/{OBJECT}.notes.txt",
+        f"work/.git/objects/pack/pack-{'d' * 40}.idx.bak",
+        "work/.git/objects/pack/pack-2024.docx",
+        "work/.git/objects/pack/letter.txt",
+        f"work/thesis/objects/pack/pack-{'d' * 40}.pack",
+        "work/objects/info/commit-graph",
+        f"work/data/objects/{OBJECT}",
+        f"work/data/{OBJECT}",
+        f"work/.git/refs/heads/objects/pack/pack-{'d' * 40}.pack",
     ],
 )
 def test_any_other_file_keeps_everything(machine: FakeMachine, extra: str) -> None:
@@ -118,7 +128,6 @@ def test_a_git_folder_that_is_a_link_is_not_a_wreck(machine: FakeMachine, tmp_pa
     top = machine.temp / "w"
     _write(top / "objects" / OBJECT, 5)
     _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(top / ".git"))
-    assert not rg._is_wrecked_git_dir(str(top / ".git"))
     assert "for review: w" in _clean(machine, now=lambda: NOW + 5000 * DAY).detail
     assert (top / ".git").exists()
 
@@ -191,3 +200,140 @@ def test_a_real_repository_is_kept_until_windows_wrecks_it(
     assert any(p.is_file() for p in top.rglob("*")), "git's own objects are read-only"
     _clean(machine, **later)
     assert not top.exists()
+
+
+def _git(cwd: Path, *args: str) -> str:
+    git = ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    return subprocess.run([*git, *args], check=True, capture_output=True, text=True).stdout  # noqa: S603
+
+
+def _repo(where: Path, *init: str) -> Path:
+    where.mkdir(parents=True)
+    _git(where, "init", "-q", *init)
+    (where / "a.txt").write_text("a", encoding="utf-8")
+    _git(where, "add", "a.txt")
+    _git(where, "commit", "-q", "-m", "a")
+    return where
+
+
+def _storage_sense(top: Path) -> None:
+    for path in sorted(top.rglob("*")):
+        if path.is_file() and path.stat().st_mode & stat.S_IWRITE:
+            path.unlink()
+
+
+LATER: dict[str, object] = {"now": lambda: NOW + 5000 * DAY}
+
+
+@pytest.mark.parametrize(
+    "where", [".git", "x.git", "holder/x.git", "node_modules", "site-packages"]
+)
+def test_the_entry_itself_can_be_what_must_stay(
+    machine: FakeMachine, tmp_path: Path, where: str
+) -> None:
+    # Before 30 Dec 2026 only the names INSIDE a Temp entry counted: `git init` in %TEMP% itself, or
+    # a bare clone there, was deleted after 7 days.
+    target = machine.temp / where
+    if "git" in where:
+        source = _repo(tmp_path / "source")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _git(tmp_path, "clone", "-q", "--bare", str(source), str(target))
+    else:
+        _write(target / "pkg" / "index.js", 5)
+    before = sorted(machine.temp.rglob("*"))
+    assert "for review" in _clean(machine, **LATER).detail
+    assert sorted(machine.temp.rglob("*")) == before
+
+
+def test_a_git_folder_with_only_its_settings_left_stays(machine: FakeMachine) -> None:
+    kept = _write(machine.temp / ".git" / "config", 5)
+    _age_dirs(machine.temp / ".git", 400)
+    assert "for review: .git" in _clean(machine).detail
+    assert kept.exists()
+
+
+@pytest.mark.parametrize("name", [".git", "x.git"])
+@pytest.mark.parametrize(("age_days", "gone"), [(29.99, False), (30.01, True)])
+def test_a_wreck_that_is_the_entry_itself_waits_as_long(
+    machine: FakeMachine, name: str, age_days: float, gone: bool
+) -> None:
+    top = machine.temp / name
+    (top / "refs" / "heads").mkdir(parents=True)
+    _write(top / "objects" / OBJECT, 5, age_days=age_days)
+    _age_dirs(top, age_days)
+    _clean(machine)
+    assert top.exists() is not gone
+
+
+@pytest.mark.parametrize("init", [("--object-format=sha256",), ("--ref-format=reftable",)])
+def test_other_kinds_of_repositories(machine: FakeMachine, init: tuple[str, ...]) -> None:
+    try:
+        _repo(machine.temp / "r" / "repo", *init)
+    except subprocess.CalledProcessError:
+        pytest.skip("this git does not know the format")
+    before = sorted((machine.temp / "r").rglob("*"))
+    assert "for review: r" in _clean(machine, **LATER).detail
+    assert sorted((machine.temp / "r").rglob("*")) == before
+
+
+def test_objects_shared_with_a_repository_elsewhere_stay_read_only(
+    machine: FakeMachine, tmp_path: Path
+) -> None:
+    # A local clone hard-links its objects. The read-only mark is what keeps Storage Sense, and
+    # everybody else, from deleting them in the user's own repository.
+    mine = _repo(tmp_path / "projects" / "mine")
+    (machine.temp / "c").mkdir()
+    _git(tmp_path, "clone", "-q", str(mine), str(machine.temp / "c" / "repo"))
+    objects = [p for p in (mine / ".git" / "objects").rglob("*") if p.is_file()]
+    assert all(p.stat().st_nlink == 2 for p in objects), "the clone shares its objects"
+    _storage_sense(machine.temp / "c")
+    result = _clean(machine, **LATER)
+    assert not (machine.temp / "c").exists()
+    assert result.entries_failed == 0
+    assert all(not p.stat().st_mode & stat.S_IWRITE for p in objects)
+    _git(mine, "fsck", "--strict")
+
+
+def test_a_wreck_in_a_pytest_folder_waits_as_long(machine: FakeMachine) -> None:
+    root = machine.temp / "pytest-of-u"
+    young, old = (
+        _wreck(root / "pytest-1", age_days=29.99),
+        _wreck(root / "pytest-2", age_days=30.01),
+    )
+    before = sorted(young.rglob("*"))
+    env = machine.env(pytest_temp_roots=(root,), pytest_temp_mode="delete")
+    rg.run_regenerable_clean(env, apply=True, audit_log_path=None)
+    assert sorted(young.rglob("*")) == before and not old.exists()
+
+
+def test_each_file_is_asked_for_the_same_age(machine: FakeMachine) -> None:
+    # While the first object is looked at, the ones in the other folders turn 10 days old.
+    top = _wreck(machine.temp / "w")
+    asked: list[str] = []
+
+    def probe(path: str) -> bool:
+        if not asked:
+            for other in top.rglob("*"):
+                if other.is_file() and str(other) != path:
+                    other.chmod(stat.S_IWRITE)
+                    os.utime(other, (NOW - 10 * DAY, NOW - 10 * DAY))
+        asked.append(path)
+        return False
+
+    assert _clean(machine, has_open_handle=probe).files_removed == 1
+    assert len([p for p in top.rglob("*") if p.is_file()]) == 2
+
+
+@pytest.mark.parametrize("guard", ["node_modules", "venv"])
+def test_a_kept_tree_is_not_read_to_its_end(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch, guard: str
+) -> None:
+    for n in range(60):
+        _write(machine.temp / "w" / guard / f"pkg{n}" / "sub" / "index.js", 1)
+    listed: list[str] = []
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda p: (listed.append(str(p)), real(p))[1])
+    result = rg._aged_children(machine.temp, machine.env(), "aged_temp", "temp0", "x", apply=False)
+    assert "for review: w" in result.detail
+    # TEMP, the entry, and the bounded first look
+    assert len(listed) <= 2 + rg._FIRST_LOOK_FOLDERS

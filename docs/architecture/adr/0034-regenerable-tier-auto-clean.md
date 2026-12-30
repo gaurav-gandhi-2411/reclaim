@@ -310,15 +310,35 @@ read-only object files. Whoever runs git in tests and has Storage Sense on colle
 repository, a virtualenv or a `node_modules`, with two exceptions:
 
 1. A tree without one single file or link. Nothing can be lost. The usual 7 days apply.
-2. The wreck of a repository: every `.git` in the tree is a real folder with no file or link of its own (so
-   no `HEAD`, without which git does not accept it), no other guarded folder is there, and every file left in
-   the whole tree is a git object, pack or commit graph. It goes after **30 days** without any change, not 7:
-   the objects can be the last trace of a commit, and `git fsck --lost-found` could still bring one back.
+2. The wreck of a repository: every file left in the whole tree has the exact name of one of git's
+   read-only files (object, pack with its indexes, commit graph) and lies in the `objects` of a git folder
+   that has `refs` but no file or link of its own, so no `HEAD`, without which git does not accept it. It
+   goes after **30 days** without any change, not 7: the objects can be the last trace of a commit, and
+   `git fsck --lost-found` could still bring one back. Each file is asked for the same 30 days right before
+   it goes.
 
-One other file, one link, one folder that cannot be read, a `.git` that is a file (a worktree) or a link:
-all of it stays, as before. Exclusions, the open-handle probe and the check of each file right before it is
-deleted are unchanged, and the manifest lists what went.
+One other file, one link, one folder that cannot be read, a `.git` that is a file (a worktree) or a link,
+any other guarded folder: all of it stays, as before. Exclusions and the open-handle probe are unchanged,
+and the manifest lists what went.
 
-**Limits.** An intact old repository in %TEMP% still stays for review, with Storage Sense off too: nothing
-tells a test's repository from one somebody parked there. A wreck counts from the day Windows emptied it,
-because that changed its folders' dates.
+**Found by the independent check of the first version, and fixed here.**
+
+- Only names *inside* a Temp entry were compared. `git init` in %TEMP% itself, a bare clone there (`x.git`),
+  or `%TEMP%\node_modules` was removed after 7 days, in every earlier version too. The entry's own name now
+  counts, and a bare repository is recognised by its `HEAD`, `objects` and `refs`.
+- A local `git clone` shares its objects with the repository it came from (hard links), and the read-only
+  mark belongs to the file, not to the name. Clearing it to delete the clone's name made the objects of the
+  user's own repository writable. A file with more than one name is now removed without touching the mark.
+- Files that only look like git's (`objects\pack\pack-2024.docx`) counted as objects.
+
+**Limits.**
+
+- `git clone --shared` or `--reference` makes a repository that keeps using the objects of its source. If the
+  source is in %TEMP%, Windows has wrecked it, and nothing in it changed for 30 days, the clean removes it and
+  that other repository breaks. Nothing in the source shows that something depends on it.
+- An intact old repository in %TEMP% still stays for review, with Storage Sense off too: nothing tells a
+  test's repository from one somebody parked there.
+- A wreck counts from the day Windows emptied it, because that changed its folders' dates. Until it goes, it
+  is read in full on every run.
+- Between the look at a wreck and the removal of its last file, a `HEAD` that somebody puts back survives, but
+  the objects can be gone.
