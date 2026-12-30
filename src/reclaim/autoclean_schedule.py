@@ -27,6 +27,7 @@ from xml.sax.saxutils import escape
 import structlog
 
 from reclaim.app_paths import compiled_exe_dir, data_root
+from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.identity import CURRENT
 from reclaim.safety_env import (
     assert_not_real_profile_under_pytest,
@@ -38,7 +39,8 @@ logger = structlog.get_logger(__name__)
 TASK_NAME_PREFIX = CURRENT.weekly_clean_task
 TASK_ARGUMENTS = "auto-clean --apply --notify --scheduled"
 TASK_DESCRIPTION = (
-    "Reclaim: weekly clean of provably-regenerable caches only (package-manager caches, old "
+    f"{PRODUCT_NAME}: weekly clean of provably-regenerable caches only (package-manager caches, "
+    f"old "
     "temp files, crash dumps, closed-browser caches). Never touches documents, the Recycle Bin "
     "or the quarantine vault; see PRIVACY.md."
 )
@@ -181,9 +183,10 @@ def resolve_exe_path(exe_path: Path | None = None) -> Path:
     exe_dir = compiled_exe_dir()
     if exe_dir is None:
         raise NotAnInstalledBuildError(
-            "Weekly auto-clean can only be scheduled from the installed Reclaim app "
-            "(reclaim.exe). This is a source/development run with no executable to schedule -- "
-            "install Reclaim, or run `reclaim auto-clean --apply` yourself."
+            f"Weekly auto-clean can only be scheduled from the installed {PRODUCT_NAME} app "
+            f"({COMMAND_NAME}.exe). This is a source/development run with no executable to "
+            f"schedule -- "
+            f"install {PRODUCT_NAME}, or run `{COMMAND_NAME} auto-clean --apply` yourself."
         )
     return exe_dir / EXE_NAME
 
@@ -250,7 +253,7 @@ def _append_diag(action: str, command: str, outcome: SchtasksOutcome, diag_log_p
         diag_log_path.parent.mkdir(parents=True, exist_ok=True)
         with diag_log_path.open("a", encoding="utf-8") as fh:
             fh.write(
-                f"Reclaim weekly auto-clean task -- {stamp}Z\n"
+                f"{PRODUCT_NAME} weekly auto-clean task -- {stamp}Z\n"
                 f"ACTION: {action} ({command})\n"
                 f"EXIT CODE: {outcome.returncode}\n"
                 f"Captured output:\n{outcome.output}\n\n"

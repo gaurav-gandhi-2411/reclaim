@@ -39,6 +39,7 @@ from typing import Any, BinaryIO
 
 import structlog
 
+from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.config import Config
 from reclaim.exclusion_guard import require_loaded
 from reclaim.executor import rmtree_reparse_point_safe
@@ -1114,7 +1115,7 @@ def classify(source: Path | str, policy: Policy) -> Classification:
         reasons.append("it is a drive root")
     for root in policy.app_dirs:
         if _relation(path, root):
-            reasons.append(f"it is, is inside, or contains Reclaim's own data ({root})")
+            reasons.append(f"it is, is inside, or contains {PRODUCT_NAME}'s own data ({root})")
     for root in policy.hardlink_caches:
         if _relation(path, root):
             reasons.append(
@@ -1266,7 +1267,7 @@ def _os_errors_as_relocate_errors[**P, R](func: Callable[P, R]) -> Callable[P, R
                 f"move {move_id}: {command} stopped at {exc.filename or 'an unknown path'} "
                 f"({exc.strerror or exc}). The journal records how far it got and a rerun "
                 "continues from there. Close whatever holds it open (a program, a virus scan, "
-                f"an Explorer window) and run `reclaim relocate {command} {move_id}` again"
+                f"an Explorer window) and run `{COMMAND_NAME} relocate {command} {move_id}` again"
             ) from exc
 
     return wrapper
@@ -1327,7 +1328,9 @@ def _overlap_reasons(src: str, tgt: str, journal_dir: Path | None) -> list[str]:
     reasons = []
     for label, path in (("source", src), ("target", tgt)):
         if any(part.casefold().endswith(s) for part in Path(path).parts for s in _WORKING_SUFFIXES):
-            reasons.append(f"the {label} is inside a folder Reclaim uses while moving another")
+            reasons.append(
+                f"the {label} is inside a folder {PRODUCT_NAME} uses while moving another"
+            )
         for ancestor in Path(path).parents:
             if _is_reparse(str(ancestor)):
                 reasons.append(f"the {label} is reached through a link ({ancestor})")
@@ -1419,7 +1422,7 @@ def plan_move(
         else:
             reasons.append(
                 f"{moved} is the old copy kept by move {kept_by}: delete it with "
-                f"`reclaim relocate delete-old {kept_by}` (or remove it yourself) first"
+                f"`{COMMAND_NAME} relocate delete-old {kept_by}` (or remove it yourself) first"
             )
     for leftover in (probe_path, src + RESTORE_SUFFIX, tgt + PROBE_SUFFIX):
         if _exists(leftover):
@@ -1525,7 +1528,7 @@ def execute_move(
         # rollback, which the next plan names (B11 L6).
         raise RelocateError(
             f"not moved: the move's journal could not be written in {journal_dir} ({exc}); "
-            f"nothing changed. If {journal.path} exists, run `reclaim relocate rollback "
+            f"nothing changed. If {journal.path} exists, run `{COMMAND_NAME} relocate rollback "
             f"{journal.id}` to clear it, then try again"
         ) from exc
     try:
@@ -1604,7 +1607,7 @@ def _rollback_or_explain(
         raise RelocateError(
             f"move {journal.id} failed ({cause}) and could not be rolled back ({exc}). Nothing "
             f"was deleted; the folder may be parked at {journal.moved}. Run "
-            f"`reclaim relocate recover {journal.id}` once the cause is gone"
+            f"`{COMMAND_NAME} relocate recover {journal.id}` once the cause is gone"
         ) from exc
 
 
@@ -2196,7 +2199,8 @@ def _put_junction_back(journal: Journal) -> None:
         again = f"rollback {journal.id}" + (" --use-old-copy" if journal.use_old_copy else "")
         raise RelocateError(
             f"move {journal.id}: putting the junction back at {src} failed too ({exc}), so {src} "
-            f"is empty right now. Nothing is lost: the data is in {tgt}. Run `reclaim relocate "
+            f"is empty right now. Nothing is lost: the data is in {tgt}. Run `{COMMAND_NAME} "
+            f"relocate "
             f"{again}` again; it finishes the rollback"
         ) from exc
     with contextlib.suppress(OSError):  # an unreachable target: the junction is what counts
@@ -2337,7 +2341,7 @@ def _where_original(journal: Journal) -> str:
             return path
     if _exists(journal.target):
         return journal.target
-    return "no place Reclaim can find (the old copy and the moved folder are both gone)"
+    return f"no place {PRODUCT_NAME} can find (the old copy and the moved folder are both gone)"
 
 
 def _settle_source(journal: Journal) -> None:
@@ -2636,7 +2640,7 @@ def _require_live_folder(journal: Journal) -> None:
             f"{live} is not reachable (or is not the folder this move made), so what is left of "
             f"{journal.moved} is the only copy of those files that can be reached; nothing more "
             f"is deleted. Reconnect the drive of {live} so that it is at the same path, then "
-            f"run `reclaim relocate delete-old {journal.id}` again"
+            f"run `{COMMAND_NAME} relocate delete-old {journal.id}` again"
         )
 
 
@@ -2737,13 +2741,15 @@ def _changed_message(journal: Journal, changed: Sequence[str]) -> str:
     if journal.old_copy_partial:
         return (
             f"{len(changed)} files or folders in {journal.moved} differ from the record taken at "
-            f"the move ({_sample(changed)}), beyond what Reclaim's own interrupted delete "
-            "removed, so Reclaim will not delete it. Check it yourself and remove it if you no "
+            f"the move ({_sample(changed)}), beyond what {PRODUCT_NAME}'s own interrupted delete "
+            f"removed, so {PRODUCT_NAME} will not delete it. Check it yourself and remove it if "
+            f"you no "
             "longer need it"
         )
     return (
         f"{len(changed)} files or folders in {journal.moved} changed since the move "
-        f"({_sample(changed)}): something wrote into the old copy, so Reclaim will not delete "
+        f"({_sample(changed)}): something wrote into the old copy, so {PRODUCT_NAME} will not "
+        f"delete "
         "it. Check it yourself and remove it if you no longer need it"
     )
 
@@ -2757,7 +2763,8 @@ def _finish_delete(
         except OSError as exc:
             raise RelocateError(
                 f"{journal.moved} could not be fully deleted ({exc}); what is left is still the "
-                f"old copy minus what went. Close what holds it open and run `reclaim relocate "
+                f"old copy minus what went. Close what holds it open and run `{COMMAND_NAME} "
+                f"relocate "
                 f"delete-old {journal.id}` again"
             ) from exc
     if not _gone(journal.moved):

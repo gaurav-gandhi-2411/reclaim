@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from reclaim.api.state import AppState
 from reclaim.approvals import Approval, BrokerFullError
+from reclaim.branding import PRODUCT_NAME
 
 # Two route groups, two credentials (docs/specs/assistant-mcp.md section 5):
 #
@@ -97,7 +98,8 @@ def _get_or_404(state: AppState, approval_id: str) -> Approval:
     if approval is None:
         raise HTTPException(
             status_code=404,
-            detail="unknown approval id (Reclaim may have been restarted since it was created)",
+            detail=f"unknown approval id ({PRODUCT_NAME} may have been restarted since it was "
+            f"created)",
         )
     return approval
 
@@ -171,7 +173,7 @@ def _require_browser_navigation_context(request: Request) -> dict[str, str]:
         logger.warning("mcp.approval_decision_refused_non_browser", **channel)
         raise HTTPException(
             status_code=403,
-            detail="Approvals can only be decided from Reclaim's own window.",
+            detail=f"Approvals can only be decided from {PRODUCT_NAME}'s own window.",
         )
     return channel
 

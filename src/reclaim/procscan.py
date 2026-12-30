@@ -28,6 +28,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reclaim.branding import COMMAND_NAME
+
 _IS_WINDOWS = sys.platform == "win32"
 
 # Access rights / constants (winnt.h, tlhelp32.h)
@@ -141,7 +143,7 @@ _WORK_HOST_GLOBS = (
     "datagrip*", "studio*", "sublime*", "notepad++*", "atom*", "brackets*", "eclipse*", "netbeans*",
     "vim*", "nvim*", "gvim*", "emacs*",
     "wt.exe", "windowsterminal*", "conhost*", "openconsole*", "alacritty*", "wezterm*", "kitty*",
-    "hyper*", "terminus*", "reclaim*",
+    "hyper*", "terminus*", "reclaim*", f"{COMMAND_NAME}*",
 )  # fmt: skip
 
 

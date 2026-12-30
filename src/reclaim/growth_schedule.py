@@ -48,6 +48,7 @@ from reclaim.autoclean_schedule import (
     run_schtasks,
 )
 from reclaim.autoclean_schedule import QUERY_SCRIPT as _QUERY_SCRIPT
+from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.identity import CURRENT
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
@@ -60,7 +61,8 @@ TASK_NAME_PREFIX = CURRENT.growth_task
 LABEL = "growth snapshot"  # how messages and the diagnostic log name this task
 TASK_ARGUMENTS = "growth snapshot --scheduled"
 TASK_DESCRIPTION = (
-    "Reclaim: periodic read-only disk growth snapshot (folder sizes into data/growth.sqlite3, "
+    f"{PRODUCT_NAME}: periodic read-only disk growth snapshot (folder sizes into "
+    f"data/growth.sqlite3, "
     "plus the opt-in growth toast). Deletes nothing; see PRIVACY.md."
 )
 
@@ -164,8 +166,9 @@ def resolve_exe(exe_path: Path | None) -> Path:
     exe_dir = compiled_exe_dir()
     if exe_dir is None:
         raise NotAnInstalledBuildError(
-            "Background tasks can only be scheduled from the installed Reclaim app "
-            "(reclaim.exe). This is a source/development run with no executable to schedule."
+            f"Background tasks can only be scheduled from the installed {PRODUCT_NAME} app "
+            f"({COMMAND_NAME}.exe). This is a source/development run with no executable to "
+            f"schedule."
         )
     return exe_dir / EXE_NAME
 
@@ -181,7 +184,7 @@ def _append_diag(
         diag_log_path.parent.mkdir(parents=True, exist_ok=True)
         with diag_log_path.open("a", encoding="utf-8") as fh:
             fh.write(
-                f"Reclaim {label} task -- {stamp}Z\n"
+                f"{PRODUCT_NAME} {label} task -- {stamp}Z\n"
                 f"ACTION: {action} ({command})\n"
                 f"EXIT CODE: {outcome.returncode}\n"
                 f"Captured output:\n{outcome.output}\n\n"

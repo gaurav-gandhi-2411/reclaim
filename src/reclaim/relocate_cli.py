@@ -22,6 +22,7 @@ from pathlib import Path
 
 from reclaim import relocate
 from reclaim.app_paths import data_root
+from reclaim.branding import COMMAND_NAME
 from reclaim.config import Config, load_config
 from reclaim.drives import NoFixedDrivesFoundError, list_fixed_drives
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
@@ -73,7 +74,7 @@ def add_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) 
 
 
 def _err(text: str) -> int:
-    print(f"reclaim relocate: {text}", file=sys.stderr)  # noqa: T201
+    print(f"{COMMAND_NAME} relocate: {text}", file=sys.stderr)  # noqa: T201
     return 1
 
 

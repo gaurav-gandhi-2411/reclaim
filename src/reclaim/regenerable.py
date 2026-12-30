@@ -36,6 +36,7 @@ from typing import IO, Literal
 import structlog
 
 from reclaim.app_paths import data_root
+from reclaim.branding import PRODUCT_NAME
 from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest, ManifestSummary
 from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.exclusion_locations import place_below
@@ -1568,7 +1569,7 @@ def _run_pytest_temp(
     notes = [
         f"{found} pytest-<N> folder(s), {qualifying} at least "
         f"{env.pytest_temp_min_age_seconds / 86400:g} d old; ownership of each is unknown to "
-        "Reclaim (shared by every project run by this user)"
+        f"{PRODUCT_NAME} (shared by every project run by this user)"
     ]
     if listing:
         notes.append("; ".join(listing))

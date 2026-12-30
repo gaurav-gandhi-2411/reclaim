@@ -98,6 +98,7 @@ from reclaim.api.state import (
     RestoreStatus,
     ScanStatus,
 )
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import (
     CategoriesConfig,
     set_autoclean_enabled,
@@ -2246,8 +2247,9 @@ def has_scan_data(state: AppState) -> bool:
 # checkout audience it's scoped to below.
 _AI_UNAVAILABLE_REASON = (
     "AI features need extra ML components that aren't included in this installer. There's no "
-    "way to add them to an installed copy of Reclaim yet -- this is a known gap (see the "
-    "project's ADRs), not a setting you're missing. If you're running Reclaim from a source "
+    f"way to add them to an installed copy of {PRODUCT_NAME} yet -- this is a known gap (see the "
+    f"project's ADRs), not a setting you're missing. If you're running {PRODUCT_NAME} from a "
+    f"source "
     "checkout instead of the installer, add them with `uv sync --extra ai`."
 )
 
