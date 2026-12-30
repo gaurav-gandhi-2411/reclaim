@@ -24,6 +24,7 @@ from reclaim.api.schemas import (
     TaskRunRecordOut,
     TaskWindowsViewOut,
 )
+from reclaim.branding import PRODUCT_NAME
 from reclaim.task_health import TaskKey, WindowsView
 
 logger = structlog.get_logger(__name__)
@@ -164,7 +165,9 @@ def _warning(
         if verdict.last_success_utc
         else "has not completed successfully"
     )
-    fix = f' Open Task Scheduler and check "{task_name}", or run the Reclaim installer again.'
+    fix = (
+        f' Open Task Scheduler and check "{task_name}", or run the {PRODUCT_NAME} installer again.'
+    )
     reason = verdict.reason
     if reason == "not_registered":
         return f"The {label} is not scheduled in Windows, so it never runs.{fix}"
@@ -232,7 +235,7 @@ def _task_out(
             else None
         ),
         note=(
-            "Off in Reclaim's settings, so it is not scheduled."
+            f"Off in {PRODUCT_NAME}'s settings, so it is not scheduled."
             if not_needed
             else "Running now: it is catching up."
             if verdict.running
@@ -267,7 +270,8 @@ def _unreadable(key: TaskKey, task_name: str) -> TaskHealthOut:
         stale_reason="health_unreadable",
         warning=(
             f"The status of the {_LABELS[key]} could not be read, so it cannot be confirmed to "
-            "be running. Restart Reclaim; if this stays, run the Reclaim installer again."
+            f"be running. Restart {PRODUCT_NAME}; if this stays, run the {PRODUCT_NAME} "
+            f"installer again."
         ),
         windows=TaskWindowsViewOut(status="unknown"),
     )

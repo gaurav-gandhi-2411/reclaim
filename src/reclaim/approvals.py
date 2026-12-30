@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from reclaim.branding import PRODUCT_NAME
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
 # Approval broker for assistant-initiated (MCP) deletes -- docs/specs/assistant-mcp.md section 5.
@@ -196,7 +197,8 @@ class ApprovalBroker:
             pending = [a for a in self._items.values() if a.status == "pending"]
             if len(pending) >= MAX_PENDING:
                 raise BrokerFullError(
-                    f"{len(pending)} approvals are already waiting for a decision in Reclaim's "
+                    f"{len(pending)} approvals are already waiting for a decision in "
+                    f"{PRODUCT_NAME}'s "
                     "window; wait for the user to answer them."
                 )
             approval = Approval(

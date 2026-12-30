@@ -126,7 +126,7 @@ def _loopback_host(value: str) -> str:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="reclaim")
+    parser = argparse.ArgumentParser(prog=COMMAND_NAME)
     # `action="version"` short-circuits during parsing (prints and calls `parser.exit()`
     # immediately when the flag is seen) -- it runs before the `required=True` subparsers check
     # below, so `reclaim --version` alone works with no subcommand. This is also the only
