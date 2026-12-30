@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import NotificationsConfig
 from reclaim.notifications import (
     SNOOZE_LAUNCH_URI,
@@ -489,7 +490,7 @@ def test_send_disk_space_toast_calls_library_with_snooze_button(
     sent = send_disk_space_toast(_crossed_result(percent_used=85.0))
 
     assert sent is True
-    assert recorder.toaster_app_names == ["Reclaim"]
+    assert recorder.toaster_app_names == [PRODUCT_NAME]
     assert len(recorder.shown_toasts) == 1
     assert len(recorder.added_actions) == 1
     assert recorder.added_actions[0].launch == SNOOZE_LAUNCH_URI
@@ -607,7 +608,7 @@ def test_ensure_toast_aumid_writes_display_name_under_hkcu(
 
     assert ensure_toast_aumid() is True
     assert writes[0][:2] == ("HKCU", rf"Software\Classes\AppUserModelId\{TOAST_AUMID}")
-    assert ("set", "DisplayName", "Reclaim") in writes
+    assert ("set", "DisplayName", PRODUCT_NAME) in writes
 
 
 def test_ensure_toast_aumid_returns_false_when_registry_write_fails(

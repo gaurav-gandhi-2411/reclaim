@@ -9,6 +9,7 @@ from pathlib import Path
 
 from reclaim import disk_schedule, growth_schedule, task_health
 from reclaim.api import task_health_api
+from reclaim.branding import PRODUCT_NAME
 
 _ROOT = Path(__file__).parent.parent
 _PS1 = (_ROOT / "packaging" / "smoke" / "run_frozen_smoke_suite.ps1").read_text(encoding="utf-8")
@@ -116,8 +117,8 @@ def test_both_checks_exist_and_run_before_check_5_starts_the_disk_task() -> None
     second = _PS1.index("Test-BackgroundTaskRan -Id '5b-growth-snapshot-ran'")
     check5_run = _PS1.index("schtasks.exe /run")
     assert first < second < check5_run
-    assert 'TaskName "Reclaim Disk Space Check ($env:USERNAME)"' in _PS1
-    assert 'TaskName "Reclaim Growth Snapshot ($env:USERNAME)"' in _PS1
+    assert 'TaskName "$ProductName Disk Space Check ($env:USERNAME)"' in _PS1
+    assert 'TaskName "$ProductName Growth Snapshot ($env:USERNAME)"' in _PS1
 
 
 def test_the_hardcoded_interval_matches_what_the_tasks_are_registered_with() -> None:
@@ -130,7 +131,7 @@ def test_the_hardcoded_interval_matches_what_the_tasks_are_registered_with() -> 
 
 def test_the_ps1_task_names_match_the_apps_own() -> None:
     names = task_health_api.task_names("USER")
-    assert names["disk_check"] == "Reclaim Disk Space Check (USER)"
-    assert names["growth_snapshot"] == "Reclaim Growth Snapshot (USER)"
-    assert "Reclaim Disk Space Check ($env:USERNAME)" in _PS1
-    assert "Reclaim Growth Snapshot ($env:USERNAME)" in _PS1
+    assert names["disk_check"] == f"{PRODUCT_NAME} Disk Space Check (USER)"
+    assert names["growth_snapshot"] == f"{PRODUCT_NAME} Growth Snapshot (USER)"
+    assert "$ProductName Disk Space Check ($env:USERNAME)" in _PS1
+    assert "$ProductName Growth Snapshot ($env:USERNAME)" in _PS1

@@ -11,6 +11,7 @@ import pytest
 
 from reclaim import cli, notifications, regenerable
 from reclaim.api import service
+from reclaim.branding import PRODUCT_NAME
 from reclaim.regenerable import CommandResult, RegenerableEnv
 
 # Teeth-proof tests for ADR-0034's scheduled path: they drive the real `reclaim auto-clean
@@ -402,7 +403,7 @@ def test_send_autoclean_toast_has_exact_title_and_body(monkeypatch: pytest.Monke
 
     assert notifications.send_autoclean_toast(8_589_934_592, 61.4, 0) is True
 
-    assert shown == [["Reclaim cleaned your disk", "Freed 8.0 GB, C: now 61% used."]]
+    assert shown == [[f"{PRODUCT_NAME} cleaned your disk", "Freed 8.0 GB, C: now 61% used."]]
 
 
 def test_send_autoclean_toast_omits_usage_when_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -410,7 +411,7 @@ def test_send_autoclean_toast_omits_usage_when_unknown(monkeypatch: pytest.Monke
 
     notifications.send_autoclean_toast(2048, None, 3)
 
-    assert shown == [["Reclaim cleaned your disk", "Freed 2.0 KB."]]
+    assert shown == [[f"{PRODUCT_NAME} cleaned your disk", "Freed 2.0 KB."]]
 
 
 def test_send_autoclean_toast_says_how_many_files_could_not_be_removed(
@@ -424,22 +425,22 @@ def test_send_autoclean_toast_says_how_many_files_could_not_be_removed(
 
     assert shown == [
         [
-            "Reclaim cleaned your disk",
+            f"{PRODUCT_NAME} cleaned your disk",
             "Freed 8.0 GB, C: now 61% used. 1 item could not be removed.",
         ],
-        ["Reclaim cleaned your disk", "Freed 2.0 KB. 7 items could not be removed."],
+        [f"{PRODUCT_NAME} cleaned your disk", "Freed 2.0 KB. 7 items could not be removed."],
         # nothing freed: the title must not claim a clean; counts get thousands separators
         [
-            "Reclaim could not clean some items",
+            f"{PRODUCT_NAME} could not clean some items",
             "Freed 0 B, C: now 61% used. 1,234 items could not be removed.",
         ],
     ]
 
 
 def test_autoclean_toast_title_only_changes_when_nothing_was_freed_and_items_failed() -> None:
-    assert notifications.autoclean_toast_title(1, 5) == "Reclaim cleaned your disk"
-    assert notifications.autoclean_toast_title(0, 0) == "Reclaim cleaned your disk"
-    assert notifications.autoclean_toast_title(0, 1) == "Reclaim could not clean some items"
+    assert notifications.autoclean_toast_title(1, 5) == f"{PRODUCT_NAME} cleaned your disk"
+    assert notifications.autoclean_toast_title(0, 0) == f"{PRODUCT_NAME} cleaned your disk"
+    assert notifications.autoclean_toast_title(0, 1) == f"{PRODUCT_NAME} could not clean some items"
 
 
 def test_autoclean_toast_body_has_no_count_when_nothing_failed() -> None:

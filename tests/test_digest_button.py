@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-# The weekly toast's "See your week" button: toast -> reclaim-digest: -> `dashboard --open-digest`
-# -> the page at #digest. Nothing here starts a server, a browser or a real toast.
 import pytest
 
 from reclaim import cli, notifications, tray
 from reclaim.elevation import ElevatedProcessError
+
+# The weekly toast's "See your week" button: toast -> reclaim-digest: -> `dashboard --open-digest`
+# -> the page at #digest. Nothing here starts a server, a browser or a real toast.
+from reclaim.identity import CURRENT
 from tests.test_notifications import _install_fake_windows_toasts
 
 
@@ -68,4 +70,4 @@ def test_the_button_is_there_only_when_the_installer_registered_the_link(
     monkeypatch.setattr(notifications, "digest_link_registered", lambda: registered)
     assert notifications.send_autoclean_toast(1024, 50.0, 0) is True
     buttons = [(b.content, b.launch) for b in recorder.shown_toasts[0].actions]
-    assert buttons == ([("See your week", "reclaim-digest:open")] if registered else [])
+    assert buttons == ([("See your week", f"{CURRENT.digest_scheme}:open")] if registered else [])

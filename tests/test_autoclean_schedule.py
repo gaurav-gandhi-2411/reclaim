@@ -24,6 +24,7 @@ from reclaim.autoclean_schedule import (
     task_name,
     unregister_task,
 )
+from reclaim.branding import PRODUCT_NAME
 
 _NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
 
@@ -72,7 +73,7 @@ class FakeSchtasks:
 
 
 def test_task_name_embeds_username() -> None:
-    assert task_name("bob") == "Reclaim Weekly Auto-Clean (bob)"
+    assert task_name("bob") == f"{PRODUCT_NAME} Weekly Auto-Clean (bob)"
 
 
 def test_task_xml_is_utf16le_with_bom_and_least_privilege() -> None:
@@ -155,7 +156,7 @@ def test_task_xml_escapes_paths() -> None:
 def test_register_without_exe_in_dev_run_raises_actionable_error(tmp_path: Path) -> None:
     fake = FakeSchtasks()
 
-    with pytest.raises(NotAnInstalledBuildError, match="installed Reclaim app"):
+    with pytest.raises(NotAnInstalledBuildError, match=f"installed {PRODUCT_NAME} app"):
         register_task(username="bob", runner=fake, diag_log_path=tmp_path / "d.log")
 
     assert fake.calls == []
@@ -169,7 +170,7 @@ def test_register_runs_schtasks_create_and_logs_diagnostics(tmp_path: Path) -> N
         exe_path=Path(r"C:\Apps\reclaim.exe"), username="bob", runner=fake, diag_log_path=diag
     )
 
-    assert name == "Reclaim Weekly Auto-Clean (bob)"
+    assert name == f"{PRODUCT_NAME} Weekly Auto-Clean (bob)"
     argv = fake.calls[0]
     assert argv[:3] == ["/create", "/tn", name] and argv[-1] == "/f"
     assert fake.xml_seen is not None and fake.xml_seen[:2] == b"\xff\xfe"
@@ -240,7 +241,7 @@ def test_query_registered_ready_with_real_dates(tmp_path: Path) -> None:
     assert status.last_run_time == "2026-09-27T10:00:01.5+05:30"
     assert status.last_result == 0
     assert status.next_run_time == _NEXT
-    assert ps.calls[0][1] == "Reclaim Weekly Auto-Clean (bob)"
+    assert ps.calls[0][1] == f"{PRODUCT_NAME} Weekly Auto-Clean (bob)"
 
 
 @pytest.mark.parametrize(
@@ -321,7 +322,7 @@ def test_hostile_task_name_never_enters_the_script(tmp_path: Path) -> None:
     query_task(username=hostile, runner=ps, diag_log_path=tmp_path / "d.log")
 
     script, name = ps.calls[0]
-    assert name == f"Reclaim Weekly Auto-Clean ({hostile})"
+    assert name == f"{PRODUCT_NAME} Weekly Auto-Clean ({hostile})"
     assert hostile not in script and "O'Brien" not in script
     assert "$env:RECLAIM_TASK_NAME" in script
 
@@ -360,7 +361,7 @@ def test_real_task_scheduler_round_trip(tmp_path: Path) -> None:
     diag = tmp_path / "diag.log"
     try:
         name = register_task(exe_path=exe, username=user, diag_log_path=diag)
-        assert name == f"Reclaim Weekly Auto-Clean ({user})"
+        assert name == f"{PRODUCT_NAME} Weekly Auto-Clean ({user})"
         status = query_task(username=user, diag_log_path=diag)
         assert status.registered is True
         assert status.state == "Ready"

@@ -16,6 +16,8 @@ import re
 
 from installer_script import installer_script
 
+from reclaim.identity import CURRENT
+
 # Inno Setup / shell placeholder tokens that would let an external argument reach the launched
 # command line. %1 and %L are the two Windows shell classically substitutes with the URI/path
 # passed to the handler; %* and %2.. are included defensively in case a future edit tries a
@@ -24,10 +26,10 @@ _PLACEHOLDER_TOKENS: tuple[str, ...] = ("%1", "%2", "%L", "%l", "%*")
 
 
 def _notify_command_value() -> str:
-    """Extract the ValueData of the reclaim-notify\\shell\\open\\command registry entry."""
+    """Extract the ValueData of the notify scheme's \\shell\\open\\command registry entry."""
     iss_text = installer_script()
     match = re.search(
-        r'Subkey:\s*"Software\\Classes\\reclaim-notify\\shell\\open\\command";[^\n]*'
+        rf'Subkey:\s*"Software\\Classes\\{CURRENT.notify_scheme}\\shell\\open\\command";[^\n]*'
         r'ValueData:\s*"((?:[^"]|"")*)"',
         iss_text,
     )
@@ -82,10 +84,10 @@ def test_every_registered_link_runs_a_fixed_command() -> None:
             re.MULTILINE,
         )
     )
-    assert set(commands) == {"reclaim-notify", "reclaim-digest"}
+    assert set(commands) == {CURRENT.notify_scheme, CURRENT.digest_scheme}
     for command in commands.values():
         assert not [token for token in _PLACEHOLDER_TOKENS if token in command]
-    assert commands["reclaim-digest"] == (
+    assert commands[CURRENT.digest_scheme] == (
         '""{app}\\{#MyAppExeName}"" dashboard --open-digest --config ""{app}\\config.toml""'
     )
 
