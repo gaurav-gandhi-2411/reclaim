@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import ctypes
 
+from reclaim.branding import COMMAND_NAME
+
 
 class ElevatedProcessError(RuntimeError):
     """Raised by `assert_not_elevated` when this process holds an elevated (Administrator)
@@ -46,7 +48,7 @@ def assert_not_elevated() -> None:
     `scan`, which touches nothing."""
     if is_elevated():
         raise ElevatedProcessError(
-            "reclaim refuses to run elevated (as Administrator) — this tool moves and "
+            f"{COMMAND_NAME} refuses to run elevated (as Administrator) — this tool moves and "
             "permanently deletes files, and an ordinary user's filesystem permissions are part "
             "of what keeps it from touching protected system paths even if SafetyValidator's "
             "own pattern rules somehow missed one. Restart this command from a normal "

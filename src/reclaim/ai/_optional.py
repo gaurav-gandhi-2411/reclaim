@@ -5,6 +5,8 @@ import importlib
 from pathlib import Path
 from types import ModuleType
 
+from reclaim.branding import PRODUCT_NAME
+
 
 class AIExtraNotInstalledError(ImportError):
     """Raised in place of a raw ImportError/ModuleNotFoundError when an AI-layer function
@@ -45,7 +47,7 @@ def require_bundled_model(path: Path, *, expected_sha256: str, feature: str) -> 
         raise AIModelMissingError(
             f"{feature} needs the bundled AI model file at {path}, which is missing. "
             "From a source checkout: `uv sync --extra ai-export` then `uv run python "
-            "scripts/export_ai_models.py`. On an installed copy of Reclaim, this means the "
+            f"scripts/export_ai_models.py`. On an installed copy of {PRODUCT_NAME}, this means the "
             "installation is incomplete or corrupted — reinstall."
         )
     digest = hashlib.sha256()
@@ -57,7 +59,7 @@ def require_bundled_model(path: Path, *, expected_sha256: str, feature: str) -> 
         raise AIModelMissingError(
             f"{feature}'s bundled model file at {path} failed integrity verification "
             f"(expected sha256 {expected_sha256}, got {actual_sha256}) — possibly corrupted "
-            "or tampered. Reinstall Reclaim, or from a source checkout, re-run "
+            f"or tampered. Reinstall {PRODUCT_NAME}, or from a source checkout, re-run "
             "`uv run python scripts/export_ai_models.py`."
         )
     return path
@@ -104,13 +106,13 @@ def require(module_name: str, *, feature: str) -> ModuleType:
             raise AIPackageLoadError(
                 f"{feature} could not load the '{module_name}' package: it is present but "
                 f"failed to import ({type(exc).__name__}: {exc}). In an installed copy of "
-                "Reclaim this is a packaging defect (a missing or mismatched DLL/module), "
+                f"{PRODUCT_NAME} this is a packaging defect (a missing or mismatched DLL/module), "
                 "not a missing extra -- please report it."
             ) from exc
         raise AIExtraNotInstalledError(
             f"{feature} needs the optional '{module_name}' package, which isn't installed. "
             "From a source checkout: `uv sync --extra ai`. There is no way to add this to an "
-            "installed (setup.exe) copy of Reclaim yet -- see ADR-0029."
+            f"installed (setup.exe) copy of {PRODUCT_NAME} yet -- see ADR-0029."
         ) from exc
 
     if module_name == "PIL.Image":

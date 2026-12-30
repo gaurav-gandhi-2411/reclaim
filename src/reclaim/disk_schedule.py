@@ -20,6 +20,7 @@ from reclaim.autoclean_schedule import (
     run_powershell,
     run_schtasks,
 )
+from reclaim.branding import PRODUCT_NAME
 
 if TYPE_CHECKING:
     from reclaim.config import Config
@@ -27,7 +28,8 @@ if TYPE_CHECKING:
 LABEL = "disk-space check"
 TASK_ARGUMENTS = "check-disk-space"
 _DESCRIPTION = (
-    "Reclaim: periodic disk-space threshold check (fires a toast if crossed; see PRIVACY.md)."
+    f"{PRODUCT_NAME}: periodic disk-space threshold check "
+    "(fires a toast if crossed; see PRIVACY.md)."
 )
 # 30 min after the growth snapshot's 08:30, see `growth_schedule._START_BOUNDARY`. Task Scheduler
 # computes the next run from this past date plus N intervals; it never replays missed runs.
