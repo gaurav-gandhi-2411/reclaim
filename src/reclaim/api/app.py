@@ -23,7 +23,7 @@ from reclaim.api.security import LocalOriginPolicy, generate_csrf_token, local_o
 from reclaim.api.state import AppState
 from reclaim.app_paths import data_root
 from reclaim.approvals import channel_file_path, remove_channel_file, write_channel_file
-from reclaim.branding import PRODUCT_NAME
+from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.config import Config
 from reclaim.first_run import DEFAULT_FIRST_RUN_STATE_PATH
 from reclaim.logging_config import DEFAULT_LOG_PATH, configure_logging
@@ -186,6 +186,8 @@ def create_app(
             {
                 "csrf_token": app.state.reclaim.csrf_token,
                 "reclaim_version": service.installed_version(),
+                "product_name": PRODUCT_NAME,
+                "command_name": COMMAND_NAME,
             },
         )
 

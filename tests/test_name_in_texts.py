@@ -4,6 +4,12 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+from fastapi.testclient import TestClient
+
+from reclaim.api import app as api_app
+from reclaim.config import Config
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "reclaim"
 
 # The product's name, or the command the user types, spelled out in a text. Names of files,
@@ -87,3 +93,34 @@ def test_the_scan_sees_what_it_should() -> None:
         "a/reclaim",
     ):
         assert not SPELLED_OUT.search(text), text
+
+
+def test_the_dashboard_page_carries_another_name_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api_app, "PRODUCT_NAME", "Testname")
+    monkeypatch.setattr(api_app, "COMMAND_NAME", "testname")
+    app = api_app.create_app(
+        db_path=tmp_path / "index.sqlite3",
+        config=Config(),
+        config_path=tmp_path / "config.toml",
+        vault_dir=tmp_path / "vault",
+        manifest_path=tmp_path / "vault" / "manifest.jsonl",
+        log_path=tmp_path / "app.log",
+    )
+    page = TestClient(app).get("/").text
+    assert "<title>Testname — Disk Cleanup</title>" in page
+    assert '<meta name="app-command" content="testname" />' in page
+    page = re.sub(r"<!--.*?-->", "", page, flags=re.DOTALL)
+    assert [m.group(0) for m in re.finditer(r".{0,40}(?<![\w./-])Reclaim\b.{0,20}", page)] == []
+
+
+def test_the_dashboards_script_does_not_spell_the_name_out() -> None:
+    script = (SRC / "api" / "static" / "app.js").read_text("utf-8")
+    found = [
+        f"{number}: {line.strip()[:90]}"
+        for number, line in enumerate(script.splitlines(), 1)
+        if not line.lstrip().startswith(("//", "*", "/*"))
+        and SPELLED_OUT.search(re.sub(r"\s//\s.*", "", line))
+    ]
+    assert found == []
