@@ -467,7 +467,7 @@ def test_a_folder_that_holds_a_repository_is_left_without_reading_it(
     monkeypatch.setattr(os, "scandir", lambda p: (listed.append(str(p)), real(p))[1])
     result = rg._aged_children(root, env, "aged_temp", "temp0", "x", apply=True)
     monkeypatch.setattr(os, "scandir", real)
-    assert len(listed) == 3  # TEMP, the entry, the repository
+    assert len(listed) == 4  # TEMP, the entry, the repository, the guarded folder itself
     assert _files(root) == before
     assert "git repo / virtualenv / node_modules for review: test-1a2b" in result.detail
 

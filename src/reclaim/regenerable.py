@@ -78,6 +78,18 @@ _PYTEST_ROOT_PREFIX = "pytest-of-"
 # reported as skipped, never deleted (the hardlink-into-an-active-install incident class).
 _GUARD_NAMES = frozenset({".git", ".venv", "venv", "pyvenv.cfg", "site-packages", "node_modules"})
 
+# What Windows' own Temp cleaning (Storage Sense) leaves of a repository: it deletes the ordinary
+# files, `HEAD` and the checked-out files included, but not git's read-only object files. 6,861 such
+# wrecks sat in one TEMP on 30 Dec 2026, kept for ever because a folder was still named `.git`. The
+# objects may be the last trace of a commit, so they stay a good deal longer than other old files.
+REPOSITORY_WRECK_MIN_AGE_SECONDS = 30 * 24 * 3600.0
+_GIT_OBJECT_RE = re.compile(
+    r"\\objects\\(?:[0-9a-f]{2}\\(?:[0-9a-f]{38}|[0-9a-f]{62})"
+    r"|pack\\(?:pack-[0-9a-f]+\.[a-z]+|multi-pack-index)"
+    r"|info\\commit-graph(?:s\\graph-[0-9a-f]+\.graph)?)$",
+    re.ASCII,
+)
+
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 # How long `uv cache prune` may WAIT for uv's own cache lock before the item is skipped. uv holds
@@ -606,6 +618,26 @@ class _TreeInfo:
     guarded: bool = False
     files: int = 0
     unexamined: tuple[str, str] | None = None  # (path, why)
+    # Something is left that only a repository without a `HEAD` explains: older than usual to go.
+    repository_wreck: bool = False
+
+
+def _is_wrecked_git_dir(path: str) -> bool:
+    """True for a real folder (never a link, never the `.git` FILE of a worktree) that holds no
+    file or link of its own. A repository always has at least `HEAD` there, and git does not accept
+    the folder without it. Anything that cannot be read is not a wreck."""
+    require_loaded("inspect a repository")
+    try:
+        st = os.lstat(to_extended(path))
+        if not stat.S_ISDIR(st.st_mode) or _is_reparse(st):
+            return False
+        with os.scandir(to_extended(path)) as it:
+            return all(
+                e.is_dir(follow_symlinks=False) and not _is_reparse(e.stat(follow_symlinks=False))
+                for e in it
+            )
+    except OSError:
+        return False
 
 
 def _scan_tree(
@@ -620,6 +652,11 @@ def _scan_tree(
     `too_young(mtime)`: the walk ends at the first entry it accepts. One young entry already
     decides that the whole tree stays, so the rest cannot change the answer; `size`, `files` and
     `guarded` are then incomplete, and `newest_mtime` is that entry's.
+
+    `guarded`: a repository, virtualenv or node_modules is inside. Two leftovers do not count
+    (30 Dec 2026): a tree without a single file or link, where there is nothing to lose, and a tree
+    whose only guarded folders are wrecked `.git` folders and whose only files are git objects.
+    The second is `repository_wreck`, for which the caller asks for a higher age.
 
     `unexamined` names the first folder or entry that could not be read: nobody knows how old
     it is or whether a repository sits in it, so the caller must leave the whole tree alone.
@@ -641,6 +678,7 @@ def _scan_tree(
         info.files = 0 if stat.S_ISDIR(st.st_mode) else 1
         return info
     stack = [to_extended(root)]
+    guard_seen = wreck_seen = links = other_files = False
     while stack:
         current = stack.pop()
         if tick is not None:
@@ -648,8 +686,13 @@ def _scan_tree(
         try:
             with os.scandir(current) as it:
                 for entry in it:
-                    if entry.name.lower() in _GUARD_NAMES:
-                        info.guarded = True
+                    name = entry.name.lower()
+                    if name == ".git" and _is_wrecked_git_dir(entry.path):
+                        wreck_seen = True
+                    elif name in _GUARD_NAMES:
+                        guard_seen = True
+                    # Set as soon as it is known: a walk that ends early must not say "free to go".
+                    info.guarded = guard_seen or wreck_seen
                     try:
                         est = entry.stat(follow_symlinks=False)
                     except FileNotFoundError:  # gone since it was listed
@@ -661,16 +704,24 @@ def _scan_tree(
                     if too_young is not None and too_young(est.st_mtime):
                         return info
                     if _is_reparse(est):
+                        links = True
                         continue
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
                     else:
                         info.size += est.st_size
                         info.files += 1
+                        if _GIT_OBJECT_RE.search(entry.path.lower()) is None:
+                            other_files = True
         except FileNotFoundError:
             continue
         except OSError as exc:
             info.unexamined = info.unexamined or (current, f"cannot_list_directory: {exc}")
+    if info.guarded and not links and info.unexamined is None:
+        if info.files == 0:
+            info.guarded = False
+        elif wreck_seen and not guard_seen and not other_files:
+            info.guarded, info.repository_wreck = False, True
     return info
 
 
@@ -1217,6 +1268,20 @@ def _file_in_use_error(lowered_output: str) -> bool:
 _FIRST_LOOK_FOLDERS = 16
 
 
+def _surely_guards(entry: os.DirEntry[str]) -> bool:
+    """True if this entry alone keeps the tree it is in: a guarded name that is a file or a link,
+    or a folder with a file or link of its own. Emptier folders are left to the full reading."""
+    if entry.name.lower() not in _GUARD_NAMES:
+        return False
+    if not entry.is_dir(follow_symlinks=False) or _is_reparse(entry.stat(follow_symlinks=False)):
+        return True
+    with os.scandir(to_extended(entry.path)) as it:
+        return any(
+            not e.is_dir(follow_symlinks=False) or _is_reparse(e.stat(follow_symlinks=False))
+            for e in it
+        )
+
+
 def _guarded_near_top(child: str, patterns: Sequence[str]) -> bool:
     """True when a repository, virtualenv or node_modules is found in the first few folders of
     `child`, nearest first. It then stays whatever else is in it, so the rest needs no reading.
@@ -1241,7 +1306,7 @@ def _guarded_near_top(child: str, patterns: Sequence[str]) -> bool:
                 for e in entries
             ):
                 return False
-            if any(e.name.lower() in _GUARD_NAMES for e in entries):
+            if any(_surely_guards(e) for e in entries):
                 return True
             queue += [
                 f"{folder}\\{e.name}"
@@ -1296,14 +1361,14 @@ def _aged_children(
         result.detail = f"cannot list {root}: {type(exc).__name__}"
         return result
     guarded: list[str] = []
-    pytest_roots_left = 0
+    pytest_roots_left = wrecks_waiting = 0
     stopped = False
 
     def too_young(mtime: float) -> bool:
         return now - mtime < env.min_age_seconds
 
     def clean(child: str) -> None:
-        nonlocal pytest_roots_left
+        nonlocal pytest_roots_left, wrecks_waiting
         env.check_time()
         child_path = Path(child)
         if kind == "aged_temp" and child_path.name.lower().startswith(_PYTEST_ROOT_PREFIX):
@@ -1345,6 +1410,9 @@ def _aged_children(
             if apply:
                 _record_failed(env, result, *info.unexamined, "dir")
             return
+        if info.repository_wreck and age < REPOSITORY_WRECK_MIN_AGE_SECONDS:
+            wrecks_waiting += 1
+            return
         if not apply:
             result.bytes_removed += info.size
             result.files_removed += info.files
@@ -1372,6 +1440,12 @@ def _aged_children(
             f"left {len(guarded)} entr{'y' if len(guarded) == 1 else 'ies'} that contain a "
             f"git repo / virtualenv / node_modules for review: {', '.join(guarded[:5])}"
         )
+    if wrecks_waiting:
+        note = (
+            f"left {wrecks_waiting} with the remains of a git repo, removed once nothing in them "
+            f"changed for {REPOSITORY_WRECK_MIN_AGE_SECONDS / 86400:g} days"
+        )
+        result.detail = f"{result.detail}; {note}" if result.detail else note
     if result.excluded:
         count = len(result.excluded)
         note = f"left {count} excluded entr{'y' if count == 1 else 'ies'} alone"
@@ -1515,6 +1589,9 @@ def _run_pytest_temp(
         if info.unexamined is not None:
             if apply:
                 _record_failed(env, result, *info.unexamined, "dir")
+            continue
+        if info.repository_wreck and age < REPOSITORY_WRECK_MIN_AGE_SECONDS:
+            guarded.append(entry.name)
             continue
         qualifying += 1
         if not apply:

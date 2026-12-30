@@ -295,3 +295,30 @@ weekly, and on PRs touching the scheduler code, its tests or `packaging/reclaim.
 GitHub runner with the opt-in set on that one step only. It is not a required check.
 
 **Changed 29 Dec 2026 (owner decision): the Settings switches check who owns the task, and say what is left.** The weekly-clean switch used to create or delete the task by name alone, so a second install (or a source run) could take over or remove the task of the first. It now uses the same rule as an upgrade (`growth_schedule.switch_task`, shared with the low-disk alert). Another install's task, or one that cannot be read, is left alone: turning on is then refused with the reason, turning off is saved and the page says a task was left. If Windows refuses to delete the task when a switch is turned off, the setting stays off (every scheduled command reads it first and does nothing) and the page names the task and where to delete it. Before, the low-disk switch only logged this, and the weekly one reported an error and put the switch back to on although the setting was off.
+
+## Addendum: what is left of a repository
+
+*Added 2026-12-30.*
+
+**Found.** One %TEMP% held 6,929 folders of a project's test, the oldest from 9 October, about a third of
+all folders on the disk's index. Every weekly clean had left them "for review", because each held a folder
+named `.git`. All but 68 were not repositories any more: Windows' own Temp cleaning (Storage Sense) had
+deleted the ordinary files, `HEAD` and the checked-out files included, and had left the folders and git's
+read-only object files. Whoever runs git in tests and has Storage Sense on collects these for ever.
+
+**Decision.** Aged %TEMP%, crash dumps and pytest folders still leave alone everything that holds a
+repository, a virtualenv or a `node_modules`, with two exceptions:
+
+1. A tree without one single file or link. Nothing can be lost. The usual 7 days apply.
+2. The wreck of a repository: every `.git` in the tree is a real folder with no file or link of its own (so
+   no `HEAD`, without which git does not accept it), no other guarded folder is there, and every file left in
+   the whole tree is a git object, pack or commit graph. It goes after **30 days** without any change, not 7:
+   the objects can be the last trace of a commit, and `git fsck --lost-found` could still bring one back.
+
+One other file, one link, one folder that cannot be read, a `.git` that is a file (a worktree) or a link:
+all of it stays, as before. Exclusions, the open-handle probe and the check of each file right before it is
+deleted are unchanged, and the manifest lists what went.
+
+**Limits.** An intact old repository in %TEMP% still stays for review, with Storage Sense off too: nothing
+tells a test's repository from one somebody parked there. A wreck counts from the day Windows emptied it,
+because that changed its folders' dates.
