@@ -623,17 +623,16 @@ class _TreeInfo:
 
 
 def _is_git_dir(entries: Sequence[os.DirEntry[str]]) -> bool:
-    """True if a folder with these entries is a repository of its own, whatever its name is: the
-    `x.git` of a bare clone has no folder called `.git`."""
+    """True if a folder with these entries is a git folder, whatever its name is: the `x.git` of a
+    bare clone has no folder called `.git`. Also one that lost a part of its files."""
     names = {e.name.lower() for e in entries}
-    return {"head", "objects"} <= names and bool(names & {"refs", "reftable"})
+    return "objects" in names and bool(names & {"refs", "reftable"})
 
 
 def _is_git_dir_shell(entries: Sequence[os.DirEntry[str]]) -> bool:
-    """True if a folder with these entries is what is left of a git folder: `objects` and `refs`
-    are there, and no file or link beside them. Git needs `HEAD` there to accept the folder."""
-    names = {e.name.lower() for e in entries}
-    return {"objects", "refs"} <= names and all(_is_plain_dir(e) for e in entries)
+    """True if a git folder has no file or link of its own left. Git needs `HEAD` there to accept
+    the folder."""
+    return _is_git_dir(entries) and all(_is_plain_dir(e) for e in entries)
 
 
 def _is_plain_dir(entry: os.DirEntry[str]) -> bool:
@@ -685,6 +684,8 @@ def _scan_tree(
     except OSError:
         return info
     info.newest_mtime = st.st_mtime
+    own_name = Path(root).name.lower()
+    info.guarded = own_name in _GUARD_NAMES
     if too_young is not None and too_young(st.st_mtime):
         return info
     if not stat.S_ISDIR(st.st_mode) or _is_reparse(st):
@@ -693,12 +694,10 @@ def _scan_tree(
         return info
     stack = [to_extended(root)]
     # `.git` is judged by what is in it, below; every other guarded name counts by itself.
-    own_name = Path(root).name.lower()
     guard_seen = own_name in _GUARD_NAMES - {".git"}
     git_named = own_name == ".git"
     links = other_files = False
     shells: set[str] = set()  # lower-cased `<git folder without HEAD>\\objects\\`
-    info.guarded = guard_seen or git_named
     while stack:
         current = stack.pop()
         if tick is not None:
@@ -706,10 +705,10 @@ def _scan_tree(
         try:
             with os.scandir(current) as it:
                 entries = list(it)
-                if _is_git_dir(entries):
-                    guard_seen = True
-                elif _is_git_dir_shell(entries):
+                if _is_git_dir_shell(entries):
                     shells.add(f"{current}\\objects\\".lower())
+                elif _is_git_dir(entries):
+                    guard_seen = True
                 for entry in entries:
                     name = entry.name.lower()
                     if name == ".git":
@@ -717,7 +716,7 @@ def _scan_tree(
                     elif name in _GUARD_NAMES:
                         guard_seen = True
                     # Set as soon as it is known: a walk that ends early must not say "free to go".
-                    info.guarded = guard_seen or git_named
+                    info.guarded = guard_seen or git_named or bool(shells)
                     try:
                         est = entry.stat(follow_symlinks=False)
                     except FileNotFoundError:  # gone since it was listed
@@ -1000,7 +999,7 @@ def _delete_one_file(
         try:
             os.unlink(path)  # noqa: PTH108 -- \\?\ str, not Path
         except PermissionError:
-            if live_links(path) > 1:
+            if live_links(path) != 1:
                 # The read-only mark belongs to the file, not to this name. A local `git clone`
                 # shares its objects with the repository it came from: clearing it changes that one.
                 unlink_read_only(path)
@@ -1334,10 +1333,11 @@ def _file_in_use_error(lowered_output: str) -> bool:
 _FIRST_LOOK_FOLDERS = 16
 
 
-def _surely_guards(entry: os.DirEntry[str]) -> bool:
+def _surely_guards(entry: os.DirEntry[str], patterns: Sequence[str]) -> bool:
     """True if this entry alone keeps the tree it is in: a guarded name that is a file or a link, a
     `.git` with a file or link of its own, or another guarded folder with a file or link in its
-    first few folders. An emptier one is left to the full reading."""
+    first few folders. An emptier one is left to the full reading, and so is one that holds an
+    excluded name: an excluded folder is never opened."""
     name = entry.name.lower()
     if name not in _GUARD_NAMES:
         return False
@@ -1348,10 +1348,12 @@ def _surely_guards(entry: os.DirEntry[str]) -> bool:
     while stack and looked < (1 if name == ".git" else _FIRST_LOOK_FOLDERS):
         looked += 1
         with os.scandir(to_extended(stack.pop())) as it:
-            for inner in it:
-                if not _is_plain_dir(inner):
-                    return True
-                stack.append(inner.path)
+            below = list(it)
+        if any(first_matching_pattern(e.path, patterns, is_dir=True) is not None for e in below):
+            return False
+        if not all(_is_plain_dir(e) for e in below):
+            return True
+        stack += [e.path for e in below]
     return False
 
 
@@ -1379,7 +1381,7 @@ def _guarded_near_top(child: str, patterns: Sequence[str]) -> bool:
                 for e in entries
             ):
                 return False
-            if any(_surely_guards(e) for e in entries):
+            if any(_surely_guards(e, patterns) for e in entries):
                 return True
             queue += [
                 f"{folder}\\{e.name}"

@@ -337,3 +337,78 @@ def test_a_kept_tree_is_not_read_to_its_end(
     assert "for review: w" in result.detail
     # TEMP, the entry, and the bounded first look
     assert len(listed) <= 2 + rg._FIRST_LOOK_FOLDERS
+
+
+@pytest.mark.parametrize("name", [".git", "pyvenv.cfg"])
+def test_a_guarded_file_that_is_the_entry_itself_stays(machine: FakeMachine, name: str) -> None:
+    kept = _write(machine.temp / name, 5)
+    assert f"for review: {name}" in _clean(machine).detail
+    assert kept.exists()
+
+
+def test_a_guarded_link_that_is_the_entry_itself_stays(
+    machine: FakeMachine, tmp_path: Path
+) -> None:
+    import _winapi
+
+    kept = _write(tmp_path / "elsewhere" / "a.js", 5)
+    _winapi.CreateJunction(str(kept.parent), str(machine.temp / "node_modules"))
+    assert "for review: node_modules" in _clean(machine, **LATER).detail
+    assert (machine.temp / "node_modules" / "a.js").exists()
+
+
+@pytest.mark.parametrize("left", ["config", "packed-refs", "refs/heads/main"])
+def test_a_bare_repository_with_more_than_objects_left_stays(
+    machine: FakeMachine, left: str
+) -> None:
+    top = _wreck(machine.temp / "w")
+    _write(top / "remote.git" / left, 5)
+    _age_dirs(top, 400)
+    before = sorted(top.rglob("*"))
+    assert "for review: w" in _clean(machine).detail
+    assert sorted(top.rglob("*")) == before
+
+
+def test_the_first_look_never_opens_an_excluded_folder(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(machine.temp / "w" / "node_modules" / "secret-proj" / "a" / "x.js", 5)
+    _age_dirs(machine.temp / "w", 400)
+    listed: list[str] = []
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda p: (listed.append(str(p)), real(p))[1])
+    result = _clean(machine, excluded_patterns=("**/secret-proj", "**/secret-proj/**"))
+    assert listed and not [p for p in listed if "secret-proj" in p]
+    assert len(result.excluded) == 1
+
+
+def test_a_repository_that_comes_back_in_a_pytest_folder_stays(machine: FakeMachine) -> None:
+    # While the first file is looked at, `HEAD` returns and every date is set back.
+    root = machine.temp / "pytest-of-u"
+    top = _wreck(root / "pytest-3")
+    before = sorted(top.rglob("*"))
+    head = top / "work" / ".git" / "HEAD"
+
+    def probe(_path: str) -> bool:
+        if not head.exists():
+            _write(head, 7, age_days=40)
+            _age_dirs(top, 40)
+        return False
+
+    env = machine.env(pytest_temp_roots=(root,), pytest_temp_mode="delete", has_open_handle=probe)
+    rg.run_regenerable_clean(env, apply=True, audit_log_path=None)
+    assert sorted(top.rglob("*")) == sorted([*before, head])
+
+
+def test_a_shared_object_somebody_opened_is_reported_as_failed(
+    machine: FakeMachine, tmp_path: Path
+) -> None:
+    (tmp_path / "mine").mkdir()
+    top = _wreck(machine.temp / "w")
+    shared = top / "work" / ".git" / "objects" / OBJECT
+    os.link(shared, tmp_path / "mine" / "object")
+    with shared.open("rb"):
+        result = _clean(machine)
+    assert result.entries_failed >= 1
+    assert shared.exists()
+    assert not shared.stat().st_mode & stat.S_IWRITE

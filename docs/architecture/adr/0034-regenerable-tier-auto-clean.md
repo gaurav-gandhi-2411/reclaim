@@ -325,7 +325,7 @@ and the manifest lists what went.
 
 - Only names *inside* a Temp entry were compared. `git init` in %TEMP% itself, a bare clone there (`x.git`),
   or `%TEMP%\node_modules` was removed after 7 days, in every earlier version too. The entry's own name now
-  counts, and a bare repository is recognised by its `HEAD`, `objects` and `refs`.
+  counts, for a file or a link too, and a bare repository is recognised by its `objects` and `refs`.
 - A local `git clone` shares its objects with the repository it came from (hard links), and the read-only
   mark belongs to the file, not to the name. Clearing it to delete the clone's name made the objects of the
   user's own repository writable. A file with more than one name is now removed without touching the mark.
@@ -340,5 +340,5 @@ and the manifest lists what went.
   test's repository from one somebody parked there.
 - A wreck counts from the day Windows emptied it, because that changed its folders' dates. Until it goes, it
   is read in full on every run.
-- Between the look at a wreck and the removal of its last file, a `HEAD` that somebody puts back survives, but
-  the objects can be gone.
+- If somebody puts a `HEAD` back while the wreck is being removed, the objects can be gone already. The `HEAD`
+  itself survives if its date is younger than 30 days.
