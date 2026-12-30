@@ -2053,7 +2053,8 @@ function initDialogKeyboardBehavior() {
       if (focusable.length === 0) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const atStart = [first, document.getElementById(dialog.getAttribute("aria-labelledby"))];
+      if (event.shiftKey && atStart.includes(document.activeElement)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -2073,8 +2074,13 @@ function initDialogKeyboardBehavior() {
         lastFocusedBeforeDialog?.focus();
       } else {
         lastFocusedBeforeDialog = document.activeElement;
-        // In a small window the first one can lie far down; the dialog must open at its title.
-        focusableElements(dialog)[0]?.focus({ preventScroll: true });
+        // At its title, unless it is there to be typed into: in a small window the first control can
+        // lie far down, and focus must never be on something out of sight.
+        const start =
+          dialog.querySelector("[data-initial-focus]") ??
+          document.getElementById(dialog.getAttribute("aria-labelledby"));
+        if (!start.matches("input")) start.tabIndex = -1;
+        start.focus();
       }
     }).observe(dialog, { attributes: true, attributeFilter: ["hidden"] });
   }
@@ -3481,7 +3487,6 @@ function openPowerModeDialog() {
   document.getElementById("power-mode-error").textContent = "";
   input.value = "";
   dialog.hidden = false;
-  input.focus();
 }
 
 function closePowerModeDialog() {
@@ -4120,7 +4125,6 @@ function openRelocateDialog(plan) {
   reasons.hidden = plan.reasons.length === 0;
   document.getElementById("relocate-dialog-confirm").disabled = !plan.ok;
   dialog.hidden = false;
-  document.getElementById("relocate-dialog-cancel").focus();
 }
 
 function closeRelocateDialog() {
@@ -4224,7 +4228,6 @@ function openRelocateDeleteDialog(move, early) {
   document.getElementById("relocate-delete-path").textContent = move.moved;
   document.getElementById("relocate-delete-early").hidden = !early;
   document.getElementById("relocate-delete-dialog").hidden = false;
-  document.getElementById("relocate-delete-cancel").focus();
 }
 
 function closeRelocateDeleteDialog() {
