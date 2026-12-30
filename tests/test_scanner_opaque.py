@@ -536,7 +536,7 @@ def test_the_measuring_walk_spells_every_folder_as_a_path_would(
     `long_path(Path)` and `Path.as_posix()` give, also for names a careless join would change."""
     root = tmp_path / "node_modules"
     names = (
-        "plain",
+        "Plain",
         "trailing dot.",
         "trailing space ",
         "caf\u00e9",
@@ -572,4 +572,38 @@ def test_the_measuring_walk_spells_every_folder_as_a_path_would(
     assert (result.files, result.bytes) == (len(folders), 5 * len(folders))
     seen = [path for path in listed if not path.endswith("f.txt")]
     assert sorted(seen) == sorted(scanner_module.long_path(folder) for folder in folders)
+    assert sorted(asked) == sorted(folder.as_posix() for folder in folders)
+
+
+@pytest.mark.parametrize("root", ["C:\\", "C:\\a", "\\\\srv\\share\\", "\\\\?\\C:\\a", ".", "a"])
+def test_the_measuring_walk_joins_below_any_root_as_a_path_would(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """The two joins at a root that already ends in a separator, and at the current folder. The
+    listing is made up: nothing on a disk is read."""
+    start = Path(root)
+    tree = {start: ["Aa", "b"], start / "Aa": ["C"]}
+    by_long = {scanner_module.long_path(folder): names for folder, names in tree.items()}
+    walked: list[str] = []
+    asked: list[str] = []
+
+    def listing(long_dir: str, _serial: int | None = None) -> tuple[int, list[object]]:
+        walked.append(long_dir)
+        return 1, [(name, 0x10, 0, 0, 0, 1, 0) for name in by_long.get(long_dir, [])]
+
+    def excluded(posix_path: str, _patterns: Sequence[str]) -> bool:
+        asked.append(posix_path)
+        return False
+
+    some_folder = os.lstat(Path(__file__).parent)
+    monkeypatch.setattr(scanner_module, "_list_directory_or_none", listing)
+    monkeypatch.setattr(scanner_module, "_is_excluded_dir", excluded)
+    monkeypatch.setattr(scanner_module.os, "stat", lambda _path, **_kwargs: some_folder)
+    monkeypatch.setattr(scanner_module.os, "lstat", lambda _path: some_folder)
+    result = scanner_module.aggregate_tree(start, excluded_patterns=["x"])
+    monkeypatch.undo()
+
+    folders = [start, start / "Aa", start / "b", start / "Aa" / "C"]
+    assert result is not None and result.entries == 3
+    assert sorted(walked) == sorted(scanner_module.long_path(folder) for folder in folders)
     assert sorted(asked) == sorted(folder.as_posix() for folder in folders)

@@ -1274,13 +1274,14 @@ def aggregate_tree(
     seen_ids: set[int] = set()
     # Each folder as plain text in two spellings, for Windows and for the exclusions. With a Path
     # per folder and the parsing above, a scan took about a fifth longer.
-    stack = [(long_path(root), root.as_posix())]
+    # `Path(".") / "x"` is `x`, not `./x`: an exclusion must not miss it.
+    stack = [(long_path(root), root.as_posix() if root.parts else "")]
     while stack:
         if cancel_event is not None and cancel_event.is_set():
             return None
         long_dir, posix_dir = stack.pop()
         long_prefix = long_dir if long_dir.endswith("\\") else long_dir + "\\"
-        posix_prefix = posix_dir if posix_dir.endswith("/") else posix_dir + "/"
+        posix_prefix = posix_dir if posix_dir.endswith("/") or not posix_dir else posix_dir + "/"
         before = entries
         try:
             # A directory's own mtime is read from the directory itself (not from the entry its
