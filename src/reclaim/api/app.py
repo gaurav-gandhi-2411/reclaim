@@ -174,7 +174,7 @@ def create_app(
         route = getattr(request.scope.get("route"), "path", "")
         feature = feature_use.of_request(request.method, route, response.status_code)
         if feature is not None:
-            # The log's folder: `data` in an installed app, a test's own folder in a test.
+            # Beside the log: `data/logs` in an installed app, a test's own folder in a test.
             await run_in_threadpool(feature_use.record, resolved_log_path.parent, feature)
         return response
 
