@@ -13,11 +13,11 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from pathlib import Path
 
-from reclaim import alert_log, growth
+from reclaim import alert_log, feature_use, growth
 from reclaim.beta_events import EVENTS
 from reclaim.digest import _count, _rows
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: `features` added
 MAX_WEEKS = 26
 MAX_ALERTS = 400
 MAX_SNAPSHOTS = 2000  # about 11 months at 6 a day
@@ -113,6 +113,7 @@ def build(
     audit_log: Path,
     growth_store: Path,
     alerts_dir: Path,
+    features_dir: Path,
     log_path: Path,
     rules: Collection[str],
     version: str,
@@ -132,6 +133,11 @@ def build(
         "alerts": [
             {"kind": a.kind, "shown": a.id // 60_000 * 60, "useful": a.useful}
             for a in reversed(alert_log.load(alerts_dir, now=now)[:MAX_ALERTS])
+        ],
+        "features": [
+            {"week": week, "uses": uses}
+            for week, uses in feature_use.load(features_dir).items()
+            if uses and week <= _week(datetime.fromtimestamp(now, UTC))
         ],
         "problems": _problems(log_path),
     }
