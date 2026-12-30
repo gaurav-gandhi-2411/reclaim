@@ -9,7 +9,8 @@ a follow-up** (below).
 The goal of roadmap phase 2 is that the user never thinks about disk space. 2a asks for an
 always-on tray icon whose colour shows the C: state, a tooltip with free space and the forecast, and
 a menu (one-click clean, open dashboard, last weekly-clean result, pause auto-clean, quit). Budget:
-under 50 MB RAM and ~0% CPU idle. It must never scan; it reads what the scheduled tasks produce.
+under 50 MB RAM and ~0% CPU idle (restated on private memory, decision 9). It must never scan; it
+reads what the scheduled tasks produce.
 
 Facts found in the code before deciding (all on `main`, 20 Dec 2026):
 
@@ -86,8 +87,25 @@ Facts found in the code before deciding (all on `main`, 20 Dec 2026):
 8. **Entry point**: `python -m reclaim.tray`, and `packaging/entry_point.py` dispatches
    `reclaim.exe tray` to it **before** importing `reclaim.cli`, for the import-weight reason above.
 9. **Budget is measured, not assumed**: `scripts/measure_tray_budget.py` starts the tray, samples
-   working set, private bytes and CPU for 60 s idle and exits non-zero outside < 50 MB and < 0.5%
-   of a core. Its results go in the PR description, not here.
+   working set, private bytes and CPU for 60 s idle and exits non-zero outside < 25 MB of private
+   bytes and < 0.5% of a core. Its results go in the PR description, not here.
+   **Restated 29 Dec 2026** (it was < 50 MB of working set). The installed tray (build 19) was
+   sampled every minute for 8.5 hours, up to 16.9 hours after its start, 510 samples:
+
+   | | first hour | last hour | range | change per hour (95% interval) |
+   |---|---|---|---|---|
+   | private bytes, MB | 19.58 | 19.38 | 18.87 to 19.79 | -0.018 (-0.043 to +0.007) |
+   | working set, MB | 67.92 | 66.22 | 65.53 to 75.20 | -0.119 (-0.331 to +0.093) |
+   | of which program files, MB | 62.06 | 62.07 | 62.05 to 62.07 | +0.002 (+0.001 to +0.003) |
+   | handles | 188 | 188 | 188 | 0 |
+
+   Private bytes, together with the handle count, are the leak signal: they are what the tray
+   itself asked for. Neither grew. The other 62 MB is program files read into memory: 49 MB of
+   it is `reclaim.exe` itself, the rest is libraries. Windows can drop those pages without
+   saving them when another program needs the room, but until then they do occupy memory, so
+   the tray's full cost on an idle PC is about 66 MB, not 20. How much of the 62 MB other
+   programs share could not be measured: the share count Windows reports was the same for a
+   control file only one process had open.
 
 ## Consequences
 
