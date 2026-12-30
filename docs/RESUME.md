@@ -496,6 +496,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     4. The scan time after the deletion, once the builds are done.
     5. The weekly clean of 3 Jan 2027, 10:00, against 2,437 s.
     6. End the growth-alert evaluation on 15 Jan 2027.
+- 31 Dec 00:30 checkpoint 39 (GG's ninth brief: run alone until 1 January 2027, evening). Review pack: `docs/REVIEW-2027-01-01.md`.
+  - **MERGE LOG:** #325 (`b16920f`), #317 (`b1317ba`). Both self-merged, gate passed, merge commits.
+  - **#327** (delete path, `860e874`): the independent review of the third version found three gaps. A file put into a wreck after the look went if its own date was old; a bare repository without `refs` was taken for a leftover (main does that too); network paths were not recognised in the first look. All fixed. VERIFIED: 1,032 tests that touch the clean pass, 9 of 9 planted faults noticed. A review of the last change is running. Next: full suite, then the release PR.
+  - **New drafts:** #330 narrow window, #331 features used in the beta report, #332 script that adds up reports (stacked on #331). First of two independent reviews is running.
+  - **Look:** GG keeps today's look with a light polish. It is applied on the private branch; the before/after page is private too. 70 of 2,168 tests there assume the old name, and the product is right in the cases read so far (BELIEVED for the rest). They have to take the name from the code.
+  - **Move to the new name:** the first of the two test builds is still compiling (since 22:43). The second follows by itself.
+  - **Order of merges:** #329, #330, #331, #323, #326, #328, one at a time, because main wants each up to date and CI takes 45 minutes.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
