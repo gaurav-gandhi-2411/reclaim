@@ -4,6 +4,7 @@ from __future__ import annotations
 # believed, printed as text or able to stop the rest.
 import importlib.util
 import json
+import os
 import re
 import sys
 from datetime import UTC, datetime
@@ -84,7 +85,7 @@ def test_a_report_of_the_app_itself_is_read(tmp_path: Path) -> None:
 
 
 def test_the_gates(tmp_path: Path) -> None:
-    month = [{"week": f"2026-W{w}", "bytes_removed": 2 * GB} for w in (49, 50, 51, 52)]
+    month = [{"week": f"2026-W{w}", "bytes_removed": 2 * GB} for w in (48, 49, 50, 51, 52)]
     good = {"useful": True}
     _save(tmp_path, "a", _report(weeks=month, alerts=[good, good, {"useful": None}]))
     _save(tmp_path, "b", _report(weeks=month[:1], alerts=[{"useful": False}]))
@@ -92,10 +93,85 @@ def test_the_gates(tmp_path: Path) -> None:
     text = add_up.summary(*add_up.load(tmp_path))
     assert "Testers: 3." in text
     assert "Too few for the gates" in text
-    assert "| 40% | 2 of 3 (67%) |" in text
-    assert "2 of 3 (67%), 1 not marked, 2 testers marked any" in text
-    # a: 8 GB and b: 2 GB, each over 27 days (from Monday of week 49); the middle is 5 GB.
-    assert f"| 5 GB | {5 * 30.4375 / 27:.1f} GB, from 2 testers |" in text
+    assert "| 40% | 2 of 3 (66%) |" in text
+    assert "2 of 3 (66%), 1 not marked, 2 testers marked any" in text
+    # a: 10 GB and b: 2 GB, each over 34 days (from Monday of week 48); the middle is 6 GB.
+    assert f"| 5 GB | {6 * 30.4375 / 34:.1f} GB, from 2 of 3 testers |" in text
+    assert "0 have less, 1 sent no dated data" in text
+
+
+def test_a_median_is_not_a_mean_and_young_reports_do_not_count_in_it(tmp_path: Path) -> None:
+    for name, week, freed in (("a", 40, 1), ("b", 40, 4), ("c", 40, 90), ("young", 52, 20)):
+        _save(
+            tmp_path, name, _report(weeks=[{"week": f"2026-W{week}", "bytes_removed": freed * GB}])
+        )
+    text = add_up.summary(*add_up.load(tmp_path))
+    days = (CREATED.date() - datetime(2026, 9, 28, tzinfo=UTC).date()).days
+    assert f"| 5 GB | {4 * 30.4375 / days:.1f} GB, from 3 of 4 testers |" in text
+    assert "1 have less, 0 sent no dated data" in text
+
+
+def test_a_share_is_never_rounded_up_to_a_gate() -> None:
+    assert add_up._share(79, 200) == "79 of 200 (39%)"
+    assert add_up._share(0, 0) == "no data"
+
+
+def test_a_year_of_use_is_divided_by_the_weeks_the_app_sends(tmp_path: Path) -> None:
+    weeks = [{"week": f"2026-W{w}", "bytes_removed": 2 * GB} for w in range(27, 53)]
+    _save(tmp_path, "a", _report(weeks=weeks, drives=[_drive(300, 0)]))
+    (tester,), _ = add_up.load(tmp_path)
+    freed = add_up.freed_per_month(tester)
+    assert freed is not None and freed == pytest.approx(2 * GB * 30.4375 / 7, rel=0.05)
+
+
+def test_a_week_after_the_report_does_not_count(tmp_path: Path) -> None:
+    weeks = [{"week": w, "bytes_removed": GB} for w in ("2026-W40", "2027-W02", "9999-W01")]
+    _save(tmp_path, "a", _report(weeks=weeks))
+    (tester,), _ = add_up.load(tmp_path)
+    assert list(tester.weeks) == ["2026-W40"]
+
+
+def test_thousands_of_snapshots_do_not_keep_it_busy(tmp_path: Path) -> None:
+    end = int(CREATED.timestamp())
+    crowd = [[end - n * 60, GB + n] for n in range(4000)]
+    _save(tmp_path, "a", _report(drives=[{"total_bytes": 9 * GB, "snapshots": crowd}] * 40))
+    (tester,), _ = add_up.load(tmp_path)
+    assert len(tester.drives) == add_up.MAX_DRIVES
+    assert all(len(d) <= 4000 * 60 / add_up.MIN_APART_S + 1 for d in tester.drives)
+
+
+def test_a_file_that_is_too_big_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _save(tmp_path, "a", _report())
+    monkeypatch.setattr(add_up, "MAX_FILE_BYTES", 10)
+    assert add_up.load(tmp_path) == ([], ["a.json"])
+
+
+def test_the_same_file_twice_is_one_tester_and_the_newer_of_a_day_counts(tmp_path: Path) -> None:
+    _save(tmp_path, "a", _report())
+    _save(tmp_path, "b", _report())
+    testers, bad = add_up.load(tmp_path)
+    assert (len(testers), bad) == (1, ["b.json (the same as a.json)"])
+    _save(tmp_path, "c/2-new", _report(weekly_clean_enabled=False))
+    _save(tmp_path, "c/1-old", _report(app_version="1.3.9"))
+    os.utime(tmp_path / "c" / "1-old.json", (1, 1))
+    assert add_up.load(tmp_path)[0][-1].weekly_clean is False
+
+
+def test_a_file_name_cannot_carry_text_or_stop_the_output(tmp_path: Path) -> None:
+    name = "`x` ![a](http:‮evil) अ".replace(":", "_").replace("/", "_")
+    _save(tmp_path, name, "[]")
+    text = add_up.summary(*add_up.load(tmp_path))
+    text.encode("cp1252")
+    assert "![" not in text and text.count("`") == 2
+
+
+def test_doing_nothing_is_compared_right(tmp_path: Path) -> None:
+    _save(tmp_path, "a", _report(drives=[_drive(30, 2 * GB)]))
+    text = add_up.summary(*add_up.load(tmp_path))
+    assert "Median miss of the forecast: 0.00 GB." in text
+    assert 'Saying "nothing changes" misses by 14.00 GB.' in text
 
 
 def test_idle_weeks_count(tmp_path: Path) -> None:
@@ -120,8 +196,18 @@ def test_a_steady_drive_is_forecast_right(tmp_path: Path) -> None:
     pairs = add_up.forecast_pairs(tester.drives[0])
     assert 14 <= len(pairs) <= 17  # after 7 days of history, until 7 days before the end
     for forecast, actual in pairs:
-        assert forecast == pytest.approx(14 * GB, rel=0.001)
-        assert actual == pytest.approx(14 * GB, rel=0.03)
+        assert forecast == pytest.approx(14 * GB, rel=0.03)
+        assert forecast == pytest.approx(actual, rel=0.001)
+
+
+def test_the_forecast_is_for_as_long_as_the_actual(tmp_path: Path) -> None:
+    """Every 5 hours no snapshot falls on the seventh day exactly; the nearest is 2 hours later."""
+    end = int(CREATED.timestamp())
+    points = [[end - (150 - n) * 5 * 3600, 100 * GB + n * GB] for n in range(151)]
+    _save(tmp_path, "a", _report(drives=[{"total_bytes": 500 * GB, "snapshots": points}]))
+    (tester,), _ = add_up.load(tmp_path)
+    pairs = add_up.forecast_pairs(tester.drives[0])
+    assert pairs and all(f == pytest.approx(34 * GB) and a == 34 * GB for f, a in pairs)
 
 
 def test_the_forecast_does_not_know_the_future(tmp_path: Path) -> None:
@@ -155,9 +241,10 @@ def test_a_pc_that_was_off_on_the_day_gives_no_pair(tmp_path: Path) -> None:
         json.dumps({"created": "2026-12-27"}),
         json.dumps(_report(schema_version=99)),
         json.dumps(_report(created="yesterday")),
+        json.dumps(_report(created="0001-01-03")),
         json.dumps(_report(weekly_clean_enabled="yes")),
     ],
-    ids=["empty", "list", "null", "deep", "cut", "version", "date", "flag"],
+    ids=["empty", "list", "null", "deep", "cut", "version", "date", "year", "flag"],
 )
 def test_what_is_no_report_is_named_and_the_rest_still_counts(tmp_path: Path, content: str) -> None:
     _save(tmp_path, "bad", content)
@@ -190,7 +277,7 @@ def test_odd_values_are_left_out_and_no_text_gets_through(tmp_path: Path) -> Non
                 ],
                 alerts=[SECRET, {"useful": SECRET}, {"useful": True}],
                 features=[{"uses": {SECRET: 3, "scan": SECRET, "restore": 2}}, {"uses": SECRET}],
-                problems={SECRET: 1, "scan.failed": 2, "x": SECRET},
+                problems={SECRET: 1, "www.example.com": 9, "api.apply_failed": 2, "x": SECRET},
             )
         ),
     )
@@ -198,10 +285,10 @@ def test_odd_values_are_left_out_and_no_text_gets_through(tmp_path: Path) -> Non
     assert not bad
     assert testers[0].weeks == {"2026-W51": 3 * GB}
     assert testers[0].features == {"restore": 2}
-    assert testers[0].problems == {"scan.failed": 2}
+    assert testers[0].problems == {"api.apply_failed": 2}
     text = add_up.summary(testers, bad)
     assert "secret" not in text and "<b>" not in text
-    assert re.search(r"^\| scan\.failed \| 1 of 1 \(100%\) \| 2 \|$", text, re.MULTILINE)
+    assert re.search(r"^\| api\.apply_failed \| 1 of 1 \(100%\) \| 2 \|$", text, re.MULTILINE)
 
 
 def test_no_reports_and_no_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

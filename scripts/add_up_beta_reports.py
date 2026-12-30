@@ -14,24 +14,36 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 import sys
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # for `evals`
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # for `evals`
 
 from evals.forecast import gap_tolerant as gt
 from evals.forecast.forecaster import Unclear
 from evals.forecast.series import DAY_S, Series
+from reclaim.beta_events import EVENTS
+from reclaim.feature_use import FEATURES
 
 GB = 1e9
 MAX_FILE_BYTES = 5_000_000
 MIN_TESTERS = 10  # roadmap 3c
 AHEAD_DAYS = 7.0
+MIN_WEEKS = 4  # the gates count at week 4
+MAX_WEEKS = 26  # what the app sends of its cleans; its snapshots can go back further
+MAX_DRIVES = 26
+MAX_SNAPSHOTS = 2000  # what the app sends of a drive
+# The app takes one every 4 hours. The forecaster compares all pairs, so thousands within a few days
+# would keep it busy for hours.
+MIN_APART_S = 3 * 3600
+FIRST_YEAR, LAST_YEAR = 2026, 2100
 MONTH_WEEKS = 365.25 / 12 / 7
 _BIG = 1 << 60  # more than any drive holds; larger numbers are not sizes
 
@@ -67,15 +79,24 @@ def _is_week(value: object) -> bool:
     return isinstance(value, str) and len(value) == 8
 
 
-def _name(value: object) -> str | None:
-    """A name from the app's own lists: safe to print."""
-    ok = isinstance(value, str) and value.isascii() and value.replace("_", "").replace(".", "")
-    return str(value) if ok and str(ok).isalnum() and len(str(value)) <= 60 else None
+def _counts(value: object, names: Collection[str]) -> Iterator[tuple[str, int]]:
+    """Only names from the app's own lists: a table of ours never shows a stranger's text."""
+    for name, count in value.items() if isinstance(value, dict) else ():
+        times = _int(count)
+        if name in names and times:
+            yield name, times
+
+
+def _printable(name: str) -> str:
+    """A file's name can come from a stranger too, and not every console knows every letter."""
+    return re.sub(r"[^A-Za-z0-9 ._/()-]", "?", name)[:120]
 
 
 def _drives(value: object) -> list[Series]:
     out = []
     for n, row in enumerate(_rows(value), 1):
+        if n > MAX_DRIVES:
+            break
         total, snapshots, points = _int(row.get("total_bytes")), row.get("snapshots"), []
         for pair in snapshots if isinstance(snapshots, list) else ():
             if isinstance(pair, list) and len(pair) == 2:
@@ -83,7 +104,7 @@ def _drives(value: object) -> list[Series]:
                 if t is not None and used is not None:
                     points.append((float(t), float(used)))
         if total and points:
-            points.sort()
+            points = _spread(sorted(points))
             out.append(
                 Series(
                     f"drive {n}",
@@ -96,36 +117,41 @@ def _drives(value: object) -> list[Series]:
     return out
 
 
+def _spread(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The newest snapshots, none closer than MIN_APART_S to the one before."""
+    kept: list[tuple[float, float]] = []
+    for point in points:
+        if not kept or point[0] - kept[-1][0] >= MIN_APART_S:
+            kept.append(point)
+    return kept[-MAX_SNAPSHOTS:]
+
+
 def read_report(path: Path, name: str) -> Tester | None:
     """None when it is not a beta report."""
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             return None
-        data = json.loads(path.read_text("utf-8"))
+        data = json.loads(path.read_text("utf-8-sig"))
         created = date.fromisoformat(data["created"])
         clean = data["weekly_clean_enabled"]
-        if not isinstance(clean, bool) or data["schema_version"] not in (1, 2):
+        if (
+            not isinstance(clean, bool)
+            or data["schema_version"] not in (1, 2)
+            or not FIRST_YEAR <= created.year <= LAST_YEAR
+        ):
             return None
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
     weeks: dict[str, int] = {}
     for row in _rows(data.get("weeks")):
         freed = _int(row.get("bytes_removed"))
-        if _is_week(row.get("week")) and freed is not None:
+        if _is_week(row.get("week")) and freed is not None and _monday(str(row["week"])) <= created:
             weeks[str(row["week"])] = freed
     features: Counter[str] = Counter()
     for row in _rows(data.get("features")):
-        uses = row.get("uses")
-        for key, count in uses.items() if isinstance(uses, dict) else ():
-            known, times = _name(key), _int(count)
-            if known and times:
-                features[known] += times
-    problems: Counter[str] = Counter()
-    logged = data.get("problems")
-    for key, count in logged.items() if isinstance(logged, dict) else ():
-        known, times = _name(key), _int(count)
-        if known and times:
-            problems[known] += times
+        for used, times in _counts(row.get("uses"), FEATURES):
+            features[used] += times
+    problems = Counter(dict(_counts(data.get("problems"), EVENTS)))
     useful = [r.get("useful") for r in _rows(data.get("alerts"))]
     drives = _drives(data.get("drives"))
     seen = [
@@ -133,6 +159,7 @@ def read_report(path: Path, name: str) -> Tester | None:
         for s in drives
         if s.t[0] < 4_000_000_000  # year 2096
     ]
+    seen = [day for day in seen if day <= created]
     first = min([_monday(w) for w in weeks] + seen, default=None)
     return Tester(
         name=name,
@@ -153,28 +180,36 @@ def _monday(week: str) -> date:
 
 def load(folder: Path) -> tuple[list[Tester], list[str]]:
     """The newest report of each tester, and the names of what could not be read."""
-    testers, bad = [], []
+    testers, bad, known = [], [], {}
     for entry in sorted(folder.iterdir()):
         files = sorted(entry.glob("*.json")) if entry.is_dir() else [entry]
         reports = []
         for file in files:
             if file.suffix.lower() != ".json":
                 continue
+            shown = _printable(file.relative_to(folder).as_posix())
             report = read_report(file, entry.stem)
             if report is None:
-                bad.append(file.relative_to(folder).as_posix())
-            else:
-                reports.append(report)
+                bad.append(shown)
+                continue
+            content = file.read_bytes()
+            if content in known:  # one tester must not count as two
+                bad.append(f"{shown} (the same as {known[content]})")
+                continue
+            known[content] = shown
+            reports.append((report.created, file.stat().st_mtime, report))
         if reports:
-            testers.append(max(reports, key=lambda r: r.created))
+            testers.append(max(reports, key=lambda r: r[:2])[2])
     return testers, bad
 
 
 def weeks_covered(tester: Tester) -> float | None:
-    """From the first sign of life to the day of the report; None without any."""
+    """From the first sign of life to the day of the report, at most what the app sends; None
+    without any."""
     if tester.first_week is None:
         return None
-    return max((tester.created - date.fromisoformat(tester.first_week)).days / 7, 1.0)
+    weeks = (tester.created - date.fromisoformat(tester.first_week)).days / 7
+    return min(max(weeks, 1.0), MAX_WEEKS)
 
 
 def freed_per_month(tester: Tester) -> float | None:
@@ -195,8 +230,10 @@ def _week_of(day: date) -> str:
 
 def forecast_pairs(series: Series, ahead_days: float = AHEAD_DAYS) -> list[tuple[float, float]]:
     """(forecast, actual) change in bytes over the next `ahead_days`, asked once a day at a
-    snapshot. The forecaster sees only what was there at that moment, and answers only where it
-    would answer in the app. Actual is the snapshot nearest to that day, at most 12 hours off."""
+    snapshot. The forecaster sees only the snapshots up to that moment; the drive's size is the one
+    of the report. Its rate counts even where it would say "unclear" to a user, as for a drive that
+    empties. Actual is the snapshot nearest to that day, at most 12 hours off, and the forecast is
+    for exactly that long."""
     pairs, next_ask = [], -math.inf
     for i, asked in enumerate(series.t):
         if asked < next_ask:
@@ -210,25 +247,34 @@ def forecast_pairs(series: Series, ahead_days: float = AHEAD_DAYS) -> list[tuple
             continue
         next_ask = asked + DAY_S
         pairs.append(
-            (gt.fit_without_events(history).slope * ahead_days, series.used[later] - series.used[i])
+            (
+                gt.fit_without_events(history).slope * (series.t[later] - asked) / DAY_S,
+                series.used[later] - series.used[i],
+            )
         )
     return pairs
 
 
 def _share(part: int, whole: int) -> str:
-    return f"{part} of {whole} ({100 * part / whole:.0f}%)" if whole else "none"
+    """Rounded down: 39.5% must not look like the 40% a gate needs."""
+    return f"{part} of {whole} ({100 * part // whole}%)" if whole else "no data"
 
 
 def summary(testers: list[Tester], bad: list[str]) -> str:
     n = len(testers)
-    out = ["# Beta reports", "", f"Testers: {n}. Files that are no beta report: {len(bad)}."]
+    out = ["# Beta reports", "", f"Testers: {n}. Files left out: {len(bad)}."]
     out += [f"- not read: `{name}`" for name in bad]
     if not n:
         return "\n".join(out) + "\n"
-    if n < MIN_TESTERS:
-        out.append(f"**Too few for the gates: they need {MIN_TESTERS} active testers.**")
+    active = sum(bool(t.weeks or t.features) for t in testers)
+    if active < MIN_TESTERS:
+        out.append(
+            f"**Too few for the gates: they need {MIN_TESTERS} active testers. "
+            f"{active} cleaned or used anything.**"
+        )
     on = sum(t.weekly_clean for t in testers)
-    months = [m for t in testers if (m := freed_per_month(t)) is not None]
+    old_enough = [t for t in testers if (weeks_covered(t) or 0) >= MIN_WEEKS]
+    months = [m for t in old_enough if (m := freed_per_month(t)) is not None]
     marks = [m for t in testers for m in t.alerts]
     marked = [m for m in marks if m is not None]
     per_tester = Counter(sum(m is not None for m in t.alerts) for t in testers)
@@ -238,28 +284,33 @@ def summary(testers: list[Tester], bad: list[str]) -> str:
         "| Gate (roadmap 3c) | Needs | Reports say |",
         "|---|---|---|",
         f"| Weekly clean still on | 40% | {_share(on, n)} |",
-        f"| Freed per tester and month, median | 5 GB | {freed}, from {len(months)} testers |",
+        f"| Freed per tester and month, median | 5 GB | {freed}, "
+        f"from {len(months)} of {n} testers |",
         f"| Alerts marked useful | 70% | {_share(sum(marked), len(marked))}, "
         f"{len(marks) - len(marked)} not marked, {n - per_tester[0]} testers marked any |",
         "| Would pay, with a price | 3 testers | not in the reports: ask |",
         "| Lost data | none | not in the reports: ask |",
     ]
-    covered = [w for t in testers if (w := weeks_covered(t)) is not None]
-    if covered:
-        early = sum(w < 4 for w in covered)
-        out += ["", f"The gates count at week 4: {early} of {len(covered)} reports are younger."]
+    unknown = sum(t.first_week is None for t in testers)
+    out += [
+        "",
+        f"The gates count at week {MIN_WEEKS}. What was freed is taken only from testers with "
+        f"that much time: {n - len(old_enough) - unknown} have less, {unknown} sent no dated data.",
+    ]
 
-    pairs = [p for t in testers for s in t.drives for p in forecast_pairs(s)]
+    by_tester = [[p for s in t.drives for p in forecast_pairs(s)] for t in testers]
+    pairs = [p for own in by_tester for p in own]
     out += ["", f"## Forecast against actual, {AHEAD_DAYS:.0f} days ahead", ""]
     if pairs:
         miss = statistics.median(abs(f - a) for f, a in pairs) / GB
         naive = statistics.median(abs(a) for _, a in pairs) / GB
-        with_any = sum(any(forecast_pairs(s) for s in t.drives) for t in testers)
+        with_any = sum(map(bool, by_tester))
         out += [
             f"{len(pairs)} pairs from {with_any} testers. "
             f"Median miss of the forecast: {miss:.2f} GB.",
             f'Saying "nothing changes" misses by {naive:.2f} GB.',
-            "Pairs of one drive overlap, so they are not independent.",
+            "Pairs of one drive overlap, so they are not independent, and a tester with a longer "
+            "history has more of them.",
         ]
     else:
         out.append("No drive has enough history yet.")
