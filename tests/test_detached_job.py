@@ -2486,24 +2486,111 @@ def test_the_cancel_subcommand_refuses_an_unknown_job_and_a_finished_one(
     assert not (job / dj.CANCEL_FILE).exists()
 
 
-@pytest.mark.parametrize(("refused", "rc"), [(1, 0), (19, 0), (20, 1)])
-def test_a_cancel_waits_out_the_runner_replacing_its_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: int, rc: int
-) -> None:
-    job = _orphan_job(tmp_path, state="running")
+def _refuse_status_reads(
+    monkeypatch: pytest.MonkeyPatch, refused: int, error: type[OSError] = PermissionError
+) -> list[float]:
+    """The first `refused` reads of status.json fail as they do while the runner replaces it.
+    Returns the list that collects the pauses in between; nothing really sleeps."""
     real, reads, naps = Path.read_text, [], []
 
     def read_text(self: Path, *a: object, **kw: object) -> str:
         if self.name == "status.json":
             reads.append(self)
             if len(reads) <= refused:
-                raise PermissionError(13, "being replaced", str(self))
+                raise error(13, "being replaced", str(self))
         return real(self, *a, **kw)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "read_text", read_text)
     monkeypatch.setattr(dj.time, "sleep", naps.append)
+    return naps
+
+
+def _fake_deletes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    deletes: list[list[str]] = []
+
+    def run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        deletes.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dj.subprocess, "run", run)
+    return deletes
+
+
+@pytest.mark.parametrize(("refused", "rc"), [(1, 0), (19, 0), (20, 1)])
+def test_a_cancel_waits_out_the_runner_replacing_its_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: int, rc: int
+) -> None:
+    job = _orphan_job(tmp_path, state="running")
+    naps = _refuse_status_reads(monkeypatch, refused)
     assert dj.main(["cancel", "t", "--reason", "x"]) == rc
     assert (job / dj.CANCEL_FILE).exists() is (rc == 0)
+    assert sum(naps) < 2.5
+
+
+@pytest.mark.parametrize(("refused", "rc"), [(1, 0), (19, 0), (20, 3)])
+def test_status_waits_out_the_runner_replacing_its_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    refused: int,
+    rc: int,
+) -> None:
+    _orphan_job(tmp_path, state="done")
+    naps = _refuse_status_reads(monkeypatch, refused)
+    assert dj.main(["status", "t"]) == rc
+    # On stdout: `wait` repeats what `status` said there, so its report keeps the reason.
+    assert ("cannot be read" in capsys.readouterr().out) is (rc == 3)
+    assert sum(naps) < 2.5
+    assert rc == 0 or sum(naps) > 1.5  # given up only after a real wait
+
+
+def test_a_stale_status_needs_only_one_good_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _orphan_job(tmp_path, state="running")
+    real, reads = Path.read_text, []
+
+    def read_text(self: Path, *a: object, **kw: object) -> str:
+        if self == job / "status.json":
+            reads.append(self)
+            if len(reads) > 1:
+                raise PermissionError(13, "being replaced", str(self))
+        return real(self, *a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(dj, "orphan_verdict", lambda _name, st: (False, f"stored {st['state']}"))
+    assert dj.main(["status", "t"]) == 3
+    # The verdict gets the state as the runner wrote it, not the "stale" shown to the user.
+    assert '"orphan_unproven": "stored running"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("command", "rc"), [("status", 3), ("forget", 1)])
+def test_a_status_file_that_vanishes_before_the_read_is_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, rc: int
+) -> None:
+    _orphan_job(tmp_path, state="done")
+    _refuse_status_reads(monkeypatch, 99, FileNotFoundError)
+    deletes = _fake_deletes(monkeypatch)
+    assert dj.main([command, "t"]) == rc
+    assert deletes == []
+
+
+def test_a_cancel_refuses_a_status_with_broken_contents(tmp_path: Path) -> None:
+    job = _orphan_job(tmp_path, state="running")
+    (job / "status.json").write_text("{", encoding="utf-8")
+    assert dj.main(["cancel", "t", "--reason", "x"]) == 1
+    assert not (job / dj.CANCEL_FILE).exists()
+
+
+@pytest.mark.parametrize(("refused", "rc"), [(1, 0), (19, 0), (20, 1)])
+def test_forget_waits_out_the_runner_replacing_its_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: int, rc: int
+) -> None:
+    _orphan_job(tmp_path, state="done")
+    naps = _refuse_status_reads(monkeypatch, refused)
+    deletes = _fake_deletes(monkeypatch)
+    assert dj.main(["forget", "t"]) == rc
+    assert len(deletes) == (rc == 0)  # an unreadable status never costs the job its task
     assert sum(naps) < 2.5
 
 

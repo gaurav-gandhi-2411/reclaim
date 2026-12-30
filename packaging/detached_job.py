@@ -1432,6 +1432,20 @@ def wait(a: argparse.Namespace) -> int:
     return rc
 
 
+def _read_status(path: Path) -> Any:
+    """status.json, parsed. Windows can refuse the read while the runner is replacing the file (a
+    cancel was lost that way in a full test run, 29 Dec 2026), so a refusal is retried for about
+    2 s before it is raised."""
+    for attempt in range(20):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
 def status(a: argparse.Namespace) -> int:
     if not valid_name(a.name):
         return 2
@@ -1448,16 +1462,19 @@ def status(a: argparse.Namespace) -> int:
         _say(f"no status yet ({path}); the task may not have started")
         return 2
     try:
-        st = json.loads(path.read_text(encoding="utf-8"))
+        st = _read_status(path)
+    except OSError as e:  # 3, not 1: 1 would claim that the job ended without being done
+        _say(f"status.json of {a.name} cannot be read ({type(e).__name__}); cannot tell")
+        return 3
     except RecursionError:  # absurdly nested JSON: refuse, never a traceback
         _say(f"refusing: status.json of {a.name} is unreadable (nested too deeply)", err=True)
         return 1
+    stored = dict(st)  # as read: `record_orphan` compares it with the file again before it writes
     age = (_now() - dt.datetime.fromisoformat(st["heartbeat"])).total_seconds()
     st["heartbeat_age_s"] = round(age)
     live_orphan = False
     if st["state"] not in TERMINAL and age > stale_after_s(a.name):
         st["state"] = "stale"  # the runner stopped sampling: killed, logged off, rebooted
-        stored = json.loads(path.read_text(encoding="utf-8"))
         live_orphan, facts = orphan_verdict(a.name, stored)
         if live_orphan:
             # Proved dead: record it now (state first, then the kept logs and the toast), so the
@@ -1499,23 +1516,13 @@ def cancel(a: argparse.Namespace) -> int:
             err=True,
         )
         return 1
-    for attempt in range(20):
-        try:
-            state = json.loads((job_dir / "status.json").read_text(encoding="utf-8")).get("state")
-            break
-        except FileNotFoundError:
-            state = None  # launched, runner not started yet: the start gate will see the request
-            break
-        except (OSError, ValueError, AttributeError, RecursionError):
-            # Windows can refuse the read while the runner is replacing the file (a cancel was lost
-            # that way in a full test run, 29 Dec 2026), so retry for about 2 s, then give up.
-            if attempt == 19:
-                _say(
-                    f"refusing: status.json of {a.name} is unreadable; cannot tell if it ended",
-                    err=True,
-                )
-                return 1
-            time.sleep(0.01 * (attempt + 1))
+    try:
+        state = _read_status(job_dir / "status.json").get("state")
+    except FileNotFoundError:
+        state = None  # launched, runner not started yet: the start gate will see the request
+    except (OSError, ValueError, AttributeError, RecursionError):
+        _say(f"refusing: status.json of {a.name} is unreadable; cannot tell if it ended", err=True)
+        return 1
     if state in TERMINAL:
         _say(f"refusing: job {a.name} already ended (state={state})", err=True)
         return 1
@@ -1717,7 +1724,15 @@ def forget(a: argparse.Namespace) -> int:
     if not valid_name(a.name):
         return 2
     path = JOBS_ROOT / a.name / "status.json"
-    st = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    try:
+        st = _read_status(path) if path.exists() else {}
+    except OSError as e:
+        _say(
+            f"refusing: status.json of {a.name} cannot be read ({type(e).__name__}); cannot tell"
+            " if the job ended",
+            err=True,
+        )
+        return 1
     if st.get("state") not in TERMINAL:
         orphaned, facts = orphan_verdict(a.name, st)
         if not orphaned:
