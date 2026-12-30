@@ -190,10 +190,8 @@ begin
   Result := Plain;
 end;
 
-// True only for printable ASCII with no '?'. GetRegisteredTaskCommandPath reads schtasks text
-// through the console code page, so a non-ASCII owner path can come back garbled; a garbled path
-// then "does not exist" and would look like an orphan. The orphan-delete clause uses this to fail
-// closed: an owner path it cannot read faithfully is never treated as gone. A quoted path or one
+// True only for printable ASCII with no '?'. The orphan-delete clause uses this to fail closed: an
+// owner path that may not be what the task really runs is never treated as gone. A quoted path or one
 // with an environment variable (%VAR%) is also refused: FileExists would not see the real file.
 function IsFaithfulAsciiPath(const S: String): Boolean;
 var
@@ -214,44 +212,34 @@ begin
     end;
 end;
 
-// BM3 (2026-08-26 audit) fix for BL6: reads a task's currently-registered <Command> element via
-// `schtasks /query /xml`, without any real XML parser -- a plain substring check against the
-// exact "<Command>...</Command>" shape the app itself always writes is sufficient
-// for one well-known element. Returns '' if the task doesn't exist at all (nothing registered,
-// or query failed) -- callers treat that as "no owner to protect/match against", not an error.
+// The program a task runs, XML-escaped like the paths it is compared with. '' when there is no such
+// task: nothing to protect, and a delete is a no-op. '?' when it cannot be told: no path is equal to
+// that, so the task is kept.
+//
+// Asked from the task service itself. The text of `schtasks /query /xml` came through the console's
+// character set, so a folder with a letter like "ö" in it never matched and every uninstall from
+// there left its tasks behind (seen in a real uninstall, 30 Dec 2026).
 function GetRegisteredTaskCommandPath(const TaskName: String): String;
 var
-  ResultCode: Integer;
-  CmdLine, CapturePath, Output, StartTag, EndTag: String;
-  Lines: TArrayOfString;
-  I, StartPos, EndPos: Integer;
+  Service, Tasks: Variant;
+  I: Integer;
 begin
   Result := '';
-  CapturePath := ExpandConstant('{tmp}\schtasks_query_output.txt');
-  CmdLine := '/c schtasks.exe /query /tn "' + TaskName + '" /xml > "' + CapturePath + '" 2>&1';
-  Exec('cmd.exe', CmdLine, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if ResultCode <> 0 then
-  begin
-    DeleteFile(CapturePath);
-    Exit;
+  try
+    Service := CreateOleObject('Schedule.Service');
+    Service.Connect();
+    Tasks := Service.GetFolder('\').GetTasks(1);  // 1: hidden ones too
+    for I := 1 to Tasks.Count do
+      if CompareText(Tasks.Item(I).Name, TaskName) = 0 then
+      begin
+        Result := '?';
+        Result := XmlEscape(Tasks.Item(I).Definition.Actions.Item(1).Path);
+        exit;
+      end;
+  except
+    Log('The task could not be read: ' + TaskName + ': ' + GetExceptionMessage);
+    Result := '?';
   end;
-  Output := '';
-  if LoadStringsFromFile(CapturePath, Lines) then
-  begin
-    for I := 0 to GetArrayLength(Lines) - 1 do
-      Output := Output + Lines[I] + #13#10;
-  end;
-  DeleteFile(CapturePath);
-  StartTag := '<Command>';
-  EndTag := '</Command>';
-  StartPos := Pos(StartTag, Output);
-  if StartPos = 0 then
-    Exit;
-  StartPos := StartPos + Length(StartTag);
-  EndPos := Pos(EndTag, Output);
-  if (EndPos = 0) or (EndPos <= StartPos) then
-    Exit;
-  Result := Copy(Output, StartPos, EndPos - StartPos);
 end;
 
 procedure UnregisterDiskSpaceTask();
