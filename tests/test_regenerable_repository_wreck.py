@@ -357,6 +357,147 @@ def test_a_guarded_link_that_is_the_entry_itself_stays(
     assert (machine.temp / "node_modules" / "a.js").exists()
 
 
+@pytest.mark.parametrize("late", ["zz/thesis.docx", "work/.git/HEAD", "work/objects/" + OBJECT])
+def test_a_file_that_came_after_the_look_stays_whatever_its_date(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch, late: str
+) -> None:
+    """Moving or unpacking a file keeps its old date."""
+    top = _wreck(machine.temp / "w")
+    look = rg._scan_tree
+
+    def look_then_come(*args: object, **kwargs: object) -> object:
+        info = look(*args, **kwargs)  # type: ignore[arg-type]
+        _write(top / late, 7, age_days=400)
+        return info
+
+    monkeypatch.setattr(rg, "_scan_tree", look_then_come)
+    result = _clean(machine)
+    assert (top / late).exists()
+    assert (result.files_removed, result.files_skipped_in_use) == (3, 1)
+
+
+@pytest.mark.parametrize("folder", ["w/.git/refs", "w/plain", "pytest-of-me/pytest-3/x/.git"])
+def test_a_file_that_came_into_an_empty_tree_stays(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    (machine.temp / folder).mkdir(parents=True)
+    _age_dirs(machine.temp, 400)
+    late = machine.temp / folder / "thesis.docx"
+    remove = rg._delete_tree_contents
+
+    def come_then_remove(*args: object, **kwargs: object) -> None:
+        _write(late, 7, age_days=400)
+        remove(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rg, "_delete_tree_contents", come_then_remove)
+    pytest_roots = (machine.temp / "pytest-of-me",)
+    rg.run_regenerable_clean(
+        machine.env(pytest_temp_roots=pytest_roots, pytest_temp_mode="delete"),
+        apply=True,
+        audit_log_path=None,
+    )
+    assert late.exists()
+
+
+def test_a_bare_repository_that_lost_its_empty_refs_stays(machine: FakeMachine) -> None:
+    """After `git pack-refs` its `refs` is empty; a copy without empty folders has none, and one
+    `mkdir refs` brings the repository back."""
+    source = _repo(machine.temp.parent / "source")
+    bare = machine.temp / "copy"
+    _git(machine.temp.parent, "clone", "-q", "--bare", str(source), str(bare))
+    _git(bare, "pack-refs", "--all")
+    for folder in sorted((bare / "refs").rglob("*"), reverse=True):
+        folder.rmdir()
+    (bare / "refs").rmdir()
+    for path in bare.rglob("*"):
+        os.utime(path, (NOW - 400 * DAY, NOW - 400 * DAY))
+    _age_dirs(machine.temp, 400)
+    assert "for review: copy" in _clean(machine).detail
+    (bare / "refs").mkdir()
+    _git(bare, "fsck", "--strict")
+
+
+def test_a_network_path_is_recognised_in_the_first_look(tmp_path: Path) -> None:
+    share = "\\\\srv\\share\\t"
+
+    class Listing(list[object]):
+        def __enter__(self) -> Listing:
+            return self
+
+        def __exit__(self, *_a: object) -> None: ...
+
+    class Entry:
+        def __init__(self, path: str) -> None:
+            self.path, self.name = path, path.rsplit("\\", 1)[1]
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return True
+
+        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+            return tmp_path.stat()
+
+    opened: list[str] = []
+
+    def scandir(path: str) -> Listing:
+        opened.append(path)
+        return Listing([Entry(f"{path}\\secret")])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rg.os, "scandir", scandir)
+        entry = Entry(f"{share}\\node_modules")
+        assert rg._surely_guards(entry, ("//srv/share/t/node_modules/secret",)) is False  # type: ignore[arg-type]
+    assert len(opened) == 1, "the folder itself, not the excluded one in it"
+
+
+def test_the_first_look_does_not_go_through_a_link(
+    machine: FakeMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its target can be an excluded folder under another name."""
+    import _winapi
+
+    target = tmp_path / "elsewhere"
+    _write(target / "a.txt", 3, age_days=400)
+    link = machine.temp / "w" / "node_modules" / "pkg"
+    link.parent.mkdir(parents=True)
+    _winapi.CreateJunction(str(target), str(link))
+    opened: list[str] = []
+    real = os.scandir
+    monkeypatch.setattr(rg.os, "scandir", lambda p: (opened.append(str(p)), real(p))[1])
+    assert "for review: w" in _clean(machine).detail
+    assert not [p for p in opened if "pkg" in p or "elsewhere" in p]
+    assert (target / "a.txt").exists()
+
+
+def test_each_file_in_a_pytest_folder_is_asked_for_thirty_days(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = machine.temp / "pytest-of-me"
+    changed = _wreck(root / "pytest-3") / "work" / ".git" / "objects" / OBJECT
+    remove = rg._delete_tree_contents
+
+    def change_then_remove(*args: object, **kwargs: object) -> None:
+        changed.chmod(stat.S_IWRITE)
+        os.utime(changed, (NOW - 20 * DAY, NOW - 20 * DAY))
+        remove(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rg, "_delete_tree_contents", change_then_remove)
+    rg.run_regenerable_clean(
+        machine.env(pytest_temp_roots=(root,), pytest_temp_mode="delete"),
+        apply=True,
+        audit_log_path=None,
+    )
+    assert changed.exists(), "20 days old by then, younger than the 30 a wreck waits"
+
+
+def test_a_git_folder_whose_head_is_a_folder_stays(machine: FakeMachine) -> None:
+    """Git never makes that, so nobody knows what it is."""
+    top = _wreck(machine.temp / "w")
+    (top / "work" / ".git" / "HEAD").mkdir()
+    _age_dirs(top, 400)
+    assert "for review: w" in _clean(machine).detail
+    assert (top / "work" / ".git" / "objects" / OBJECT).exists()
+
+
 @pytest.mark.parametrize("left", ["config", "packed-refs", "refs/heads/main"])
 def test_a_bare_repository_with_more_than_objects_left_stays(
     machine: FakeMachine, left: str

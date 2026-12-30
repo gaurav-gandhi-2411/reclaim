@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Literal
@@ -436,6 +436,9 @@ class RegenerableEnv:
     time_budget_seconds: float | None = None
     monotonic: Callable[[], float] = time.monotonic
     deadline: float | None = None
+    # Set for one tree at a time: only git's objects below these folders may go, no other file. An
+    # empty set: no file at all, because none was there when the tree was looked at.
+    only_objects_of: frozenset[str] | None = None
 
     def seconds_left(self) -> float:
         return math.inf if self.deadline is None else self.deadline - self.monotonic()
@@ -620,19 +623,23 @@ class _TreeInfo:
     unexamined: tuple[str, str] | None = None  # (path, why)
     # Something is left that only a repository without a `HEAD` explains: older than usual to go.
     repository_wreck: bool = False
+    shells: frozenset[str] = frozenset()  # of a wreck: where its objects are
 
 
 def _is_git_dir(entries: Sequence[os.DirEntry[str]]) -> bool:
     """True if a folder with these entries is a git folder, whatever its name is: the `x.git` of a
-    bare clone has no folder called `.git`. Also one that lost a part of its files."""
+    bare clone has no folder called `.git`. Also one that lost a part of its files: git leaves
+    `refs` empty when it packs them, and a copy without empty folders then has none."""
     names = {e.name.lower() for e in entries}
-    return "objects" in names and bool(names & {"refs", "reftable"})
+    return "objects" in names and bool(names & {"refs", "reftable", "head"})
 
 
 def _is_git_dir_shell(entries: Sequence[os.DirEntry[str]]) -> bool:
     """True if a git folder has no file or link of its own left. Git needs `HEAD` there to accept
     the folder."""
-    return _is_git_dir(entries) and all(_is_plain_dir(e) for e in entries)
+    return _is_git_dir(entries) and all(
+        _is_plain_dir(e) and e.name.lower() != "head" for e in entries
+    )
 
 
 def _is_plain_dir(entry: os.DirEntry[str]) -> bool:
@@ -641,7 +648,7 @@ def _is_plain_dir(entry: os.DirEntry[str]) -> bool:
     )
 
 
-def _is_object_of(shells: set[str], path: str) -> bool:
+def _is_object_of(shells: Collection[str], path: str) -> bool:
     """True if `path` is one of git's read-only files in the `objects` of one of `shells`. A file
     of the user's that sits in some other folder called `objects` is not."""
     at = path.find("\\objects\\")
@@ -746,6 +753,7 @@ def _scan_tree(
             info.guarded = False
         elif not guard_seen and not other_files:
             info.guarded, info.repository_wreck = False, True
+            info.shells = frozenset(shells)
     return info
 
 
@@ -775,6 +783,8 @@ def _delete_tree_contents(
     `enforce_age` (ADR-0036): the caller's selection rule was "newest content older than
     `env.min_age_seconds`" (aged TEMP / crash dumps), so each file is re-checked against that
     rule right before its unlink -- a file touched since the plan is skipped, not deleted.
+    `env.only_objects_of`: what is not one of those objects came after the look and is skipped,
+    whatever its date: a file that is moved or unpacked keeps its old one.
 
     Deleting from a folder makes the folder itself look changed today, so what the time limit
     leaves of it is kept for another week by the age rule. The old dates are deliberately NOT put
@@ -828,6 +838,10 @@ def _delete_tree_contents(
                 continue
             if entry.is_dir(follow_symlinks=False):
                 stack.append(entry.path)
+                continue
+            only = env.only_objects_of
+            if only is not None and not _is_object_of(only, entry.path.lower()):
+                _record_skip(result, entry.path)
                 continue
             _delete_one_file(entry.path, est, env=env, result=result, enforce_age=enforce_age)
     for directory in reversed(dirs_to_try):
@@ -1349,7 +1363,7 @@ def _surely_guards(entry: os.DirEntry[str], patterns: Sequence[str]) -> bool:
         looked += 1
         with os.scandir(to_extended(stack.pop())) as it:
             below = list(it)
-        if any(first_matching_pattern(e.path, patterns, is_dir=True) is not None for e in below):
+        if any(first_matching_pattern(to_display(e.path), patterns, is_dir=True) for e in below):
             return False
         if not all(_is_plain_dir(e) for e in below):
             return True
@@ -1401,11 +1415,14 @@ def _real_spelling(path: Path, patterns: Sequence[str]) -> str:
 
 
 def _env_for(info: _TreeInfo, env: RegenerableEnv) -> RegenerableEnv:
-    """The same age is asked of each file right before it goes as was asked of the tree."""
+    """What was asked of the tree is asked again of each file right before it goes: its age, and
+    in the remains of a repository also that it is one of the objects."""
+    if info.files == 0:  # nothing was there to lose; what is there now came later
+        return dataclasses.replace(env, only_objects_of=frozenset())
     if not info.repository_wreck:
         return env
     age = max(env.min_age_seconds, REPOSITORY_WRECK_MIN_AGE_SECONDS)
-    return dataclasses.replace(env, min_age_seconds=age)
+    return dataclasses.replace(env, min_age_seconds=age, only_objects_of=info.shells)
 
 
 def _aged_children(
@@ -1714,7 +1731,7 @@ def _run_pytest_temp(
         skipped_before, removed_before = result.files_skipped_in_use, result.files_removed
         try:
             _delete_tree_contents(
-                child, env=_env_for(info, penv), result=result, remove_top=True, enforce_age=True
+                child, env=_env_for(live, penv), result=result, remove_top=True, enforce_age=True
             )
         except _TimeLimitReachedError:  # what went is counted; the loop starts no other
             stopped = True

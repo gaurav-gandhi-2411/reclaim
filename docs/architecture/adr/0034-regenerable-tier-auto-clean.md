@@ -341,4 +341,7 @@ and the manifest lists what went.
 - A wreck counts from the day Windows emptied it, because that changed its folders' dates. Until it goes, it
   is read in full on every run.
 - If somebody puts a `HEAD` back while the wreck is being removed, the objects can be gone already. The `HEAD`
-  itself survives if its date is younger than 30 days.
+  itself stays, like every file that came after the look, whatever its date (31 Dec 2026): only the objects
+  the look found a place for may go, and from a tree where it saw no file, no file goes.
+- A folder with `objects` and `HEAD` counts as a repository without `refs` too: `git pack-refs` empties `refs`,
+  and a copy that leaves out empty folders then has none.
