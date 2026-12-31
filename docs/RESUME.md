@@ -574,6 +574,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **#341, new, on top of #339:** the cleanup of a failed move and two removals of a git admin folder use the same walk. The weekly cleaner had the weakness as well; #327 already guards it, checked with three tests, so nothing was added there.
   - **An older weakness, noted, not changed:** if the purge of a vault item stops halfway and the user restores the item, the restore reports the full size although files are missing. #339 makes it rarer. It belongs on the hardening list.
   - **Running:** the full suite on release branch + main + #339, #340, #341 (`33e7657`); a last look by both reviewers at the final commits; CI.
+- 31 Dec 15:15 checkpoint 49.
+  - **An older hole in the exclusions, found in the third review of #340, fix in #342 (draft).** A folder excluded by its plain path (`deny = ["D:/work/mine"]`, without `/*`) did not protect what is in it until the next scan: the safety check asked about the item and what lies below it, never about the folders above. VERIFIED on main: a temp folder and a `node_modules` in it were offered and moved to the vault.
+    - GG's PC is not affected: the installed config has `deny = []` and excludes by project names, which match in every check. VERIFIED by reading the installed `config.toml`. So no incident, and no stop of the run.
+    - The fix asks every folder above, as written and as it really is. 14 tests, 10 planted faults, all caught. Cost: 0.48 s instead of 0.21 s for 20,000 paths. Two reviews are running.
+    - Until it is merged, writing `/*` at the end of a `deny` entry, or running a scan after adding one, protects the folder.
+  - **Third reviews of #339, #340, #341: safe to merge.** Points taken up: one test of mine would have been refused by the profile guard in CI; a link found early could be removed through a folder that was replaced later; read-only folders are tested; the gate also sees `rmtree` under another name and in `agent_artifacts`; very deep trees no longer break the candidate list.
+  - **Known, not changed, for the hardening list:** when only the removal of the backup of a git admin folder fails after a restore, the message says the folder could not be put back, and `git worktree repair` is skipped; both only in the log.
+  - **Running:** the full suite on release branch + main + #339 to #342 (`b6b4c63`), CI, the two reviews of #342.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
