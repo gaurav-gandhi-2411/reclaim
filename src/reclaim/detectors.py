@@ -9,7 +9,7 @@ from pathlib import Path
 import structlog
 
 from reclaim import agent_artifacts
-from reclaim.config import Config
+from reclaim.config import Config, exclusion_patterns
 from reclaim.freshstat import fresh_stat_signature
 from reclaim.index import ScanIndex
 from reclaim.linkinfo import estimate_reclaimable_bytes
@@ -342,7 +342,12 @@ def detect_model_caches(
 
 
 def _restat_newest_mtime(
-    index: ScanIndex, child: FileRecord, listing_newest: float, *, now: float
+    index: ScanIndex,
+    child: FileRecord,
+    listing_newest: float,
+    *,
+    now: float,
+    excluded_patterns: Sequence[str] = (),
 ) -> float:
     """`listing_newest`, raised to the live mtime of whatever could be open for write.
 
@@ -353,7 +358,8 @@ def _restat_newest_mtime(
     ADR-0042: every opaque dependency-tree root at or under `child` is re-walked live (bounded by
     `_OPAQUE_RECHECK_MAX_ENTRIES`, real per-file stats) and its newest mtime folded in. A tree that
     cannot be fully re-measured inside the budget returns `now` -- "modified just now" -- so the
-    caller's age guard rejects the child (fail closed)."""
+    caller's age guard rejects the child (fail closed). So does a tree that is or holds an excluded
+    folder by now: nothing in that folder is listed (ADR-0058)."""
     if child.is_dir:
         paths = index.newest_files_under(child.path, limit=_TEMP_CHILD_RESTAT_CAP + 1)
         if len(paths) > _TEMP_CHILD_RESTAT_CAP:
@@ -373,7 +379,10 @@ def _restat_newest_mtime(
             if opaque_root.excluded_measured_at is not None:
                 return max(newest, now)  # an excluded folder is never re-measured (ADR-0058)
             live = aggregate_tree(
-                opaque_root.path, use_listing=False, max_entries=_OPAQUE_RECHECK_MAX_ENTRIES
+                opaque_root.path,
+                use_listing=False,
+                max_entries=_OPAQUE_RECHECK_MAX_ENTRIES,
+                excluded_patterns=excluded_patterns,
             )
             if live is None:
                 logger.info(
@@ -393,6 +402,7 @@ def detect_temp_and_browser_caches(
     *,
     min_temp_root_age_hours: float,
     now: float,
+    excluded_patterns: Sequence[str] = (),
 ) -> list[RawCandidate]:
     """Browser cache directories and the Explorer thumbnail cache are proposed whole (matched
     by pattern); `%TEMP%`/`C:\\Windows\\Temp` are never proposed as a whole directory — only
@@ -476,7 +486,9 @@ def detect_temp_and_browser_caches(
                 age_seconds = now - newest
                 if age_seconds >= min_age_seconds:
                     # Listing says "old enough": confirm against live mtimes (ADR-0035).
-                    newest = _restat_newest_mtime(index, child, newest, now=now)
+                    newest = _restat_newest_mtime(
+                        index, child, newest, now=now, excluded_patterns=excluded_patterns
+                    )
                     age_seconds = now - newest
                 if age_seconds < min_age_seconds:
                     # Younger than the age floor -- never proposed, not even Tier B (matches
@@ -899,6 +911,7 @@ def _run_all_detectors(index: ScanIndex, config: Config, now: float) -> list[Raw
             categories.temp_and_browser_caches.temp_roots,
             min_temp_root_age_hours=categories.temp_and_browser_caches.min_temp_root_age_hours,
             now=now,
+            excluded_patterns=exclusion_patterns(config),
         )
     )
     raw.extend(detect_crash_dumps(index, categories.crash_dumps.paths))

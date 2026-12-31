@@ -918,3 +918,43 @@ def test_a_clone_inside_a_dependency_tree_is_not_an_agent_artifact(
     env = SimpleNamespace(clone_name_patterns=("*-verify*",), temp_claude_dir=tree / "none")
     found = agent_artifacts.discover(index, env)  # type: ignore[arg-type]
     assert [path for _kind, path in found] == [tree / "work/pkg-verify1"]
+
+
+def test_a_folder_excluded_since_the_scan_is_not_looked_into_again(
+    tmp_path: Path, index: ScanIndex, tripwire: list[str]
+) -> None:
+    """Old temp folders are measured once more before they are offered. One that holds an excluded
+    folder by now is not offered, and nothing in that folder is listed."""
+    temp = tmp_path / "Temp"
+    packages = temp / "sess" / "node_modules"
+    _write(packages / "plain" / "a.js", 40)
+    _write(packages / "secret-proj" / "deep" / "private.txt", 40)
+    old = time.time() - 30 * 86400
+    for path in sorted(temp.rglob("*"), reverse=True):
+        os.utime(path, (old, old))
+    scan_tree(temp, index, excluded_patterns=NONE_MATCH)
+
+    def offered(names: list[str]) -> list[Path]:
+        base = Config()
+        config = base.model_copy(
+            update={
+                "exclusions": base.exclusions.model_copy(update={"project_names": names}),
+                "categories": base.categories.model_copy(
+                    update={
+                        "temp_and_browser_caches": (
+                            base.categories.temp_and_browser_caches.model_copy(
+                                update={"temp_roots": [str(temp)], "cache_paths": []}
+                            )
+                        )
+                    }
+                ),
+            }
+        )
+        found = generate_candidates(index, config, SafetyValidator(config))
+        return [c.path for c in found if c.category_group == "temp_and_browser_caches"]
+
+    assert offered(["no-such-folder-name"]) == [temp / "sess"]
+    tripwire.clear()
+    assert offered(["secret-proj"]) == []
+    inside = str(packages / "secret-proj").lower()
+    assert [seen for seen in tripwire if inside in seen.lower().replace("/", "\\")] == []
