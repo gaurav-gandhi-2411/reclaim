@@ -696,6 +696,11 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **For later:** a link check before the placeholder folder is made; a read-only part file left by a kill; a second restore when only our copy is left; the hidden attribute of `.git`.
   - **Clean-up:** ten folders of reviewers deleted and verified, 12 finished job entries removed. `rev-wreck2` needs an admin step (pack 0.5).
 
+- **1 Jan 04:00, checkpoint 67.**
+  - **#344 is ready for GG** at `2f22edd`: full suite 5,999 passed, 52 skipped, 0 failed (6,051 of 6,051), seven of seven CI checks, merges cleanly, 0 commits behind main. All reviews on the final code say safe; both reviewers looked at the last fix again. The merge gate refuses a self-merge (branch name, size), and the rule of 31 December does anyway. Steps in pack section 2.
+  - **For later:** the log note for an unexpected error does not say what state the folder is in.
+  - **Next:** hardening that touches no delete path; the renamed test copy removed before 3 January, 10:00; #338 at the end of the run.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
