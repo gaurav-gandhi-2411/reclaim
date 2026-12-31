@@ -6,6 +6,7 @@ from __future__ import annotations
 # here until the installs were repeated and the new value was put in.
 import hashlib
 import re
+from pathlib import Path
 
 import pytest
 import test_installer_kept_settings
@@ -52,6 +53,17 @@ def test_every_part_of_the_script_is_pinned() -> None:
     assert sorted(names) == sorted([*_PROVED, *test_installer_kept_settings._PROVED])
     consts = [ln.strip() for ln in code.splitlines() if re.match(r"\s*\w+ = '", ln)]
     assert consts == ["LegacyDiskSpaceTaskName = 'Reclaim Disk Space Check';"]
+
+
+def test_the_script_as_a_whole_is_the_one_that_was_proved() -> None:
+    """The pins above see parts by name. Code behind a comment, a second `[Code]`, a `[Run]` after
+    it or an `#include` got past them, two of them erasing the data folder (planted, 31 Dec 2026).
+    After a change that the parts above do not need new installs for, only renew this value."""
+    script = (Path(__file__).parent.parent / "packaging" / "reclaim.iss").read_text("utf-8")
+    lines = [ln.strip() for ln in script.splitlines()]
+    kept = [ln for ln in lines if ln and not ln.startswith(("//", ";", "#define MyAppVersion "))]
+    now = hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()[:16]
+    assert now == "06d6cc780d1f8082", f"the installer script changed: {now!r}"
 
 
 def test_the_app_is_ended_only_after_the_user_has_confirmed() -> None:
