@@ -306,6 +306,22 @@ def test_executor_scan_actually_found_every_real_mutation_primitive() -> None:
     assert empty == {"shutil.rmtree"}
 
 
+def _mentions_rmtree(source: str) -> bool:
+    return any(
+        (isinstance(node, ast.Attribute) and node.attr == "rmtree")
+        or (isinstance(node, ast.ImportFrom) and any(a.name == "rmtree" for a in node.names))
+        for node in ast.walk(ast.parse(source))
+    )
+
+
+@pytest.mark.parametrize("name", ["executor.py", "agent_artifacts.py"])
+def test_plain_rmtree_is_not_even_mentioned(name: str) -> None:
+    """Also not under another name, which the scan for direct calls would not see."""
+    assert not _mentions_rmtree((_EXECUTOR_PATH.parent / name).read_text(encoding="utf-8"))
+    for planted in ("from shutil import rmtree as wipe", "wipe = shutil.rmtree"):
+        assert _mentions_rmtree(planted)
+
+
 def test_purge_mutation_primitives_confined_to_allowed_homes() -> None:
     """K2b: purge.py no longer directly calls any forbidden primitive at all (`shutil.rmtree`/
     `os.rmdir` now go through the imported `rmtree_reparse_point_safe` wrapper, the same way
