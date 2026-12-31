@@ -10,7 +10,9 @@
        the X-Reclaim-CSRF-Token header on every mutating /api request. A cross-origin page has
        no way to read this tag (same-origin policy), so it can't forge the header either. -->
   <meta name="reclaim-csrf-token" content="{{ csrf_token }}" />
-  <title>Reclaim — Disk Cleanup</title>
+  <meta name="app-name" content="{{ product_name }}" />
+  <meta name="app-command" content="{{ command_name }}" />
+  <title>{{ product_name }} — Disk Cleanup</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/tokens.css" />
   <link rel="stylesheet" href="/static/styles.css" />
@@ -19,9 +21,9 @@
   <a class="rc-visually-hidden" href="#main-content">Skip to main content</a>
 
   <header class="rc-header">
-    <a class="rc-brand-mark" href="/" aria-label="Reclaim home">
+    <a class="rc-brand-mark" href="/" aria-label="{{ product_name }} home">
       <img src="/static/logo.svg" alt="" width="28" height="28" />
-      <span class="rc-wordmark">Reclaim</span>
+      <span class="rc-wordmark">{{ product_name }}</span>
     </a>
     <span class="rc-tagline">Rules-first disk cleanup — nothing deleted without review</span>
     <div class="rc-header-spacer"></div>
@@ -80,7 +82,7 @@
     <p id="scan-status" class="rc-scan-status" role="status" aria-live="polite"></p>
   </form>
 
-  <nav class="rc-tabs" aria-label="Reclaim views" role="tablist">
+  <nav class="rc-tabs" aria-label="{{ product_name }} views" role="tablist">
     <button class="rc-tab" role="tab" data-view="overview" id="tab-overview" aria-selected="true" aria-controls="view-overview">Overview</button>
     <button class="rc-tab" role="tab" data-view="treemap" id="tab-treemap" aria-selected="false" aria-controls="view-treemap">Storage Treemap</button>
     <button class="rc-tab" role="tab" data-view="review" id="tab-review" aria-selected="false" aria-controls="view-review">Review Queue</button>
@@ -181,7 +183,7 @@
             <button type="button" class="rc-btn rc-btn-secondary" data-window="7d" aria-pressed="false">Last 7 days</button>
           </div>
         </div>
-        <p class="rc-growth-note">Which folders grew, from Reclaim's own periodic size snapshots. Nothing here deletes or changes a file.</p>
+        <p class="rc-growth-note">Which folders grew, from {{ product_name }}'s own periodic size snapshots. Nothing here deletes or changes a file.</p>
         <div id="growth-state"></div>
         <div id="growth-content" hidden>
           <ul id="growth-volumes" class="rc-growth-volumes" aria-label="Drive change"></ul>
@@ -285,7 +287,7 @@
       <div class="rc-view-header">
         <div>
           <h1>AI Suggestions</h1>
-          <p>Recommend-only. AI never deletes anything on its own — you review and select specific files, which then go through the exact same apply/safety check as everything else in Reclaim.</p>
+          <p>Recommend-only. AI never deletes anything on its own — you review and select specific files, which then go through the exact same apply/safety check as everything else in {{ product_name }}.</p>
         </div>
         <button id="ai-analyze-btn" type="button" class="rc-btn rc-btn-primary" disabled>Analyze with AI</button>
       </div>
@@ -329,7 +331,7 @@
       <div class="rc-view-header">
         <div>
           <h1>Move to another drive</h1>
-          <p>Large folders that programs still need can live on another drive. Reclaim copies and checks every file, then leaves a link at the old place, so the programs that use the folder still find it. The original is kept until you delete it.</p>
+          <p>Large folders that programs still need can live on another drive. {{ product_name }} copies and checks every file, then leaves a link at the old place, so the programs that use the folder still find it. The original is kept until you delete it.</p>
         </div>
       </div>
       <div id="relocate-state"></div>
@@ -379,8 +381,8 @@
       <!-- Run spec Phase C: connect an AI assistant. Text with copy buttons only: Reclaim never
            edits a client's config file. -->
       <section class="rc-settings-panel" aria-labelledby="assistant-heading">
-        <h2 id="assistant-heading">Use Reclaim from your AI assistant</h2>
-        <p>Claude Desktop, Claude Code and Codex CLI can use Reclaim on this computer: scan, see what is using space, and plan what to clean. Every clean still shows a card here that you approve, and everything it cleans can be restored. Paste the text for your assistant into its settings; Reclaim never changes them for you. Keep this window open while you use it.</p>
+        <h2 id="assistant-heading">Use {{ product_name }} from your AI assistant</h2>
+        <p>Claude Desktop, Claude Code and Codex CLI can use {{ product_name }} on this computer: scan, see what is using space, and plan what to clean. Every clean still shows a card here that you approve, and everything it cleans can be restored. Paste the text for your assistant into its settings; {{ product_name }} never changes them for you. Keep this window open while you use it.</p>
         <p id="assistant-setup-status" class="rc-meta" role="status" aria-live="polite"></p>
         <div id="assistant-setup" hidden>
           <h3>Claude Desktop</h3>
@@ -437,7 +439,7 @@
            (on/off with no task registered yet). -->
       <section class="rc-settings-panel" aria-labelledby="autoclean-heading">
         <h2 id="autoclean-heading">Weekly cache clean</h2>
-        <p>Every Sunday at 10:00, Reclaim permanently clears only what the apps themselves rebuild: package-manager download caches, temp files older than a week, crash dumps and the caches of browsers that are closed. It never touches your documents, the Recycle Bin or the quarantine vault, skips anything in use, and shows a notification with what it freed. If a package-manager cache was busy, it also retries shortly after you next sign in. Off by default.</p>
+        <p>Every Sunday at 10:00, {{ product_name }} permanently clears only what the apps themselves rebuild: package-manager download caches, temp files older than a week, crash dumps and the caches of browsers that are closed. It never touches your documents, the Recycle Bin or the quarantine vault, skips anything in use, and shows a notification with what it freed. If a package-manager cache was busy, it also retries shortly after you next sign in. Off by default.</p>
         <label class="rc-checkbox-row">
           <input id="autoclean-enabled-checkbox" type="checkbox" disabled aria-label="Clean my regenerable caches weekly" />
           <span id="autoclean-enabled-text">Clean my regenerable caches weekly</span>
@@ -467,9 +469,9 @@
   </main>
 
   <footer class="rc-footer">
-    <p>Reclaim runs entirely on 127.0.0.1 — nothing here leaves your machine.</p>
+    <p>{{ product_name }} runs entirely on 127.0.0.1 — nothing here leaves your machine.</p>
     <p class="rc-footer-meta">
-      <span>Reclaim v{{ reclaim_version }}</span>
+      <span>{{ product_name }} v{{ reclaim_version }}</span>
       <span aria-hidden="true"> · </span>
       <a href="https://github.com/gaurav-gandhi-2411/reclaim/releases" target="_blank" rel="noopener">Check for updates</a>
       <a id="update-check-badge" class="rc-badge" data-kind="update" role="status" aria-live="polite" target="_blank" rel="noopener" hidden></a>
@@ -483,9 +485,9 @@
     <div class="rc-overlay-panel">
       <img class="rc-overlay-logo" src="/static/logo.svg" alt="" width="40" height="40" />
       <h2 id="first-run-title">Before you start</h2>
-      <p>Reclaim scans your files and suggests things to delete — it never deletes anything without your review.</p>
+      <p>{{ product_name }} scans your files and suggests things to delete — it never deletes anything without your review.</p>
       <ul>
-        <li><strong>Reclaim starts in Simple mode</strong> — one button cleans safe, easy-to-identify clutter. Switch to Advanced any time for more control.</li>
+        <li><strong>{{ product_name }} starts in Simple mode</strong> — one button cleans safe, easy-to-identify clutter. Switch to Advanced any time for more control.</li>
         <li><strong>Safe mode is on by default.</strong> Everything is recommend/review-only: you pick what to remove, nothing is applied automatically.</li>
         <li><strong>Deletes go to the Recycle Bin</strong> in safe mode — never a permanent delete. Restore anything from Windows' own Recycle Bin at any time, the same as if you'd deleted it yourself.</li>
         <li><strong>Some categories stay off by default</strong> (exact-duplicate detection, ML model caches, dev-environment folders) — they reach into places a false positive would hurt most.</li>
@@ -502,7 +504,7 @@
   <div id="quick-clean-dialog" class="rc-overlay" role="dialog" aria-modal="true" aria-labelledby="quick-clean-dialog-title" hidden>
     <div class="rc-overlay-panel">
       <h2 id="quick-clean-dialog-title">Clean these now?</h2>
-      <p>This sends the exact items below to Reclaim — nothing else. In safe mode everything goes to the Windows Recycle Bin, never a permanent delete.</p>
+      <p>This sends the exact items below to {{ product_name }} — nothing else. In safe mode everything goes to the Windows Recycle Bin, never a permanent delete.</p>
       <ul id="quick-clean-dialog-groups"></ul>
       <p><strong>Total: <span id="quick-clean-dialog-total"></span></strong></p>
       <p id="quick-clean-dialog-warning" class="rc-batch-warning" role="alert" hidden></p>
@@ -523,7 +525,7 @@
   <div id="scan-confirm-dialog" class="rc-overlay" role="dialog" aria-modal="true" aria-labelledby="scan-confirm-title" hidden>
     <div class="rc-overlay-panel">
       <h2 id="scan-confirm-title">Scan this location?</h2>
-      <p>Reclaim will index every file under the path below. Scanning only reads file metadata — nothing is changed or deleted by a scan itself.</p>
+      <p>{{ product_name }} will index every file under the path below. Scanning only reads file metadata — nothing is changed or deleted by a scan itself.</p>
       <p class="rc-scan-confirm-path"><code id="scan-confirm-path"></code></p>
       <div class="rc-dialog-actions">
         <button id="scan-confirm-cancel" type="button" class="rc-btn">Cancel</button>

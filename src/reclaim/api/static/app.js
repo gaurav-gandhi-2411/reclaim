@@ -79,6 +79,11 @@ function updateDashboardModeButtonLabel() {
 const CSRF_HEADER_NAME = "X-Reclaim-CSRF-Token";
 const CSRF_TOKEN = document.querySelector('meta[name="reclaim-csrf-token"]')?.content ?? "";
 
+// The app's name and its terminal command, as the server knows them (reclaim.branding). Texts take
+// them from here and never spell them out.
+const APP_NAME = document.querySelector('meta[name="app-name"]')?.content || "this app";
+const APP_COMMAND = document.querySelector('meta[name="app-command"]')?.content || "";
+
 class ApiError extends Error {
   constructor(message, status, body = null) {
     super(message);
@@ -134,7 +139,7 @@ function batchWarningLine(itemCount) {
   return (
     `This will process ${itemCount.toLocaleString()} item(s) and may take approximately ` +
     `${timePhrase} (measured ~8ms/item durability cost). It's safe to close this tab or stop ` +
-    'the server at any point during this — nothing is lost; run "reclaim recover" from a ' +
+    `the server at any point during this — nothing is lost; run "${APP_COMMAND} recover" from a ` +
     "terminal afterward if needed."
   );
 }
@@ -174,7 +179,7 @@ function renderBatchProgress(container, status) {
   safety.className = "rc-progress-safety-note";
   safety.textContent =
     "It's safe to close this tab or stop the server at any point — nothing is lost; run " +
-    '"reclaim recover" from a terminal afterward if needed.';
+    `"${APP_COMMAND} recover" from a terminal afterward if needed.`;
   panel.appendChild(safety);
 
   container.appendChild(panel);
@@ -406,7 +411,7 @@ async function refreshScanStatus() {
     }
   } catch (err) {
     statusEl.dataset.tone = "error";
-    statusEl.textContent = `Could not reach the Reclaim server: ${err.message}`;
+    statusEl.textContent = `Could not reach the ${APP_NAME} server: ${err.message}`;
   }
 }
 
@@ -903,7 +908,7 @@ async function loadGrowthPanel() {
     if (data.status !== "ok") {
       renderState(stateEl, "empty", {
         title: "Not enough snapshots yet",
-        message: "Not enough snapshots yet — Reclaim takes one every 4 hours.",
+        message: `Not enough snapshots yet — ${APP_NAME} takes one every 4 hours.`,
       });
       return;
     }
@@ -1964,7 +1969,7 @@ function simpleCleanedNote(report) {
   if (moved === 0) {
     return `${report.bytes_freed_human} freed`;
   }
-  const where = report.method === "vault" ? "Reclaim vault" : "Recycle Bin";
+  const where = report.method === "vault" ? `${APP_NAME} vault` : "Recycle Bin";
   const movedPart = `${report.bytes_moved_human} moved to the ${where} (not yet freed)`;
   return freed > 0 ? `${report.bytes_freed_human} freed, ${movedPart}` : movedPart;
 }
@@ -2147,7 +2152,7 @@ function initBetaReport() {
 // own that could leak anything the server didn't already decide was safe to send.
 function formatDiagnosticsText(diagnostics) {
   return [
-    `Reclaim version: ${diagnostics.reclaim_version}`,
+    `${APP_NAME} version: ${diagnostics.reclaim_version}`,
     `Mode: ${diagnostics.mode}`,
     `AI extra installed: ${diagnostics.ai_extra_installed}`,
     `OS: ${diagnostics.os_version}`,
@@ -2624,9 +2629,9 @@ function applyReportBytesPhrase(report) {
     } else {
       parts.push(
         report.apply
-          ? `${movedText} moved to the Reclaim vault — restorable from the Quarantine & Restore ` +
+          ? `${movedText} moved to the ${APP_NAME} vault — restorable from the Quarantine & Restore ` +
               "tab; the space is held until purged."
-          : `${movedText} would be moved to the Reclaim vault.`
+          : `${movedText} would be moved to the ${APP_NAME} vault.`
       );
     }
   }
@@ -3580,14 +3585,14 @@ async function initRecoveryBanner() {
         : " — will resolve automatically";
       parts.push(
         `${status.pending.length} quarantine operation(s) were interrupted by a crash or forced ` +
-        `shutdown and need reconciling${suffix}. Run "reclaim recover --apply" from a terminal ` +
+        `shutdown and need reconciling${suffix}. Run "${APP_COMMAND} recover --apply" from a terminal ` +
         "to reconcile them; nothing on disk is at risk in the meantime."
       );
     }
     if (kept.length > 0) {
       parts.push(
         `${kept.length} vault copy(ies) were kept after a move that did not finish. Nothing ` +
-        'is deleted automatically. Run "reclaim recover" from a terminal to see which: a vault ' +
+        `is deleted automatically. Run "${APP_COMMAND} recover" from a terminal to see which: a vault ` +
         "copy may be the only copy of some files, so delete it only when recover says the " +
         "original is still there and holds everything the vault copy holds."
       );
@@ -3753,7 +3758,7 @@ function renderMcpApprovalCard(approval, decide) {
       mcpApprovalLine(
         approval.method === "recycle_bin"
           ? "Method: moved to the Windows Recycle Bin. Nothing is permanently deleted; restore from the Recycle Bin."
-          : `Method: moved to Reclaim's vault. Nothing is permanently deleted; you can restore it for at least ${approval.reversible_until_days ?? 1} day(s).`
+          : `Method: moved to ${APP_NAME}'s vault. Nothing is permanently deleted; you can restore it for at least ${approval.reversible_until_days ?? 1} day(s).`
       )
     );
   }
@@ -3894,7 +3899,7 @@ async function initUpdateCheck() {
     }
     badge.href = status.release_url;
     badge.textContent = `Update available: ${status.latest_version}`;
-    badge.setAttribute("aria-label", `A newer Reclaim release, ${status.latest_version}, is available — opens the release page`);
+    badge.setAttribute("aria-label", `A newer ${APP_NAME} release, ${status.latest_version}, is available — opens the release page`);
     badge.hidden = false;
   } catch {
     // Fail hidden: badge just never appears; the plain "Check for updates" link still works.
@@ -4277,7 +4282,7 @@ async function loadAssistantSetup() {
     document.getElementById("assistant-codex").textContent = data.codex_toml;
     status.textContent = data.installed
       ? ""
-      : "This is a development copy of Reclaim: the commands below start it with this Python.";
+      : `This is a development copy of ${APP_NAME}: the commands below start it with this Python.`;
     box.hidden = false;
   } catch (err) {
     status.textContent = `Could not load the setup text: ${err.message}`;
