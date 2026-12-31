@@ -426,8 +426,14 @@ def _slug_patterns(patterns: tuple[str, ...]) -> tuple[str, ...]:
                 except re.error:
                     out.append(form)  # as written: still catches a name without punctuation
             else:
-                text = re.sub(r"[^a-z0-9*?\[\]!]", "-", form.lower())
-                out.append(re.sub(r"(?<!\[)!", "-", text))  # `!` only means "not" after `[`
+                # `[[]` is a bracket in the folder's name, like one that opens or closes no set.
+                text = form.lower().replace("[[]", "-")
+                sets = re.split(r"(\[!?\]?[^\]]*\])", text)
+                sets[::2] = [re.sub(r"[^a-z0-9*?]", "-", part) for part in sets[::2]]
+                sets[1::2] = [
+                    part[:2] + re.sub(r"[^a-z0-9*?\[\]]", "-", part[2:]) for part in sets[1::2]
+                ]
+                out.append("".join(sets))
     return tuple(out)
 
 

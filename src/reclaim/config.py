@@ -893,22 +893,35 @@ def _other_readings(raw: str) -> list[str]:
     entry = _unquoted(raw)
     if entry[:3].lower() == "re:":
         return _other_regexes(raw, entry)
-    text = _without_long_path_prefix(entry).replace("\\", "/").removeprefix("file:///")
-    # Two folders in one entry: `D:/a; D:/b`.
-    forms = [_unquoted(part) for part in re.split(r"[;,](?=[\s\"']*[A-Za-z]:/)", text)]
-    if len(forms) > 1:
-        forms.insert(0, text)
-    forms = [_expanded(form) for form in forms]
+    # Two folders in one entry, `D:/a; D:/b`. A comma is common in names: only before a path.
+    parts = [entry, *_SEPARATOR.split(raw)]
+    forms = [_expanded(_plain(_unquoted(part))) for part in dict.fromkeys(parts)]
     forms = [other for form in forms for other in (form, _tidied(form))]
     forms += [form.replace("/**/", "/") for form in forms if "/**/" in form]
     # Windows' way to write "everything", also files without a dot
-    forms += [form[:-2] for form in forms if form.endswith("/*.*") and form[:-4].strip(" *?/")]
+    forms += [form[:-2] for form in forms if form.endswith("/*.*")]
     # `[` is legal in a folder name and special in a pattern: `D:/[old] mine` is meant as written.
     forms += [re.sub(r"\[\[\]|\[", "[[]", form) for form in forms if "[" in form]
-    # Without a name in it (`*/` tidied is `*`) a reading would protect everything.
-    named = [form for form in dict.fromkeys(forms) if form.strip(" ./*?:")]
     written = _without_long_path_prefix(raw)
-    return [form for form in named if form not in (written, written.replace("\\", "/"))]
+    return [
+        form
+        for form in dict.fromkeys(forms)
+        if form not in (written, written.replace("\\", "/"))
+        # Without a name in it (`*/` tidied is `*`) a reading would protect everything, and a
+        # regular expression is one only where the user says so.
+        and form.strip(" ./*?:")
+        and not form.startswith("re:")
+    ]
+
+
+_SEPARATOR = re.compile(r"""[;,](?=[\s"']*(?:[A-Za-z]:[/\\]|[~%]|//|\\\\))|;|,\s*$""")
+# `"D:\temp"` in double quotes is TOML for "D:", a tab and "emp". No name on Windows can hold one.
+_EATEN_BY_TOML = str.maketrans({"\b": "/b", "\t": "/t", "\n": "/n", "\f": "/f", "\r": "/r"})
+
+
+def _plain(text: str) -> str:
+    text = text.translate(_EATEN_BY_TOML)
+    return _without_long_path_prefix(text).replace("\\", "/").removeprefix("file:///")
 
 
 def _unquoted(text: str) -> str:
@@ -916,6 +929,9 @@ def _unquoted(text: str) -> str:
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
         text = text[1:-1].strip()
     return text
+
+
+_UNRELATED = ("c:/q/1.a", "//z/0", "d:/_ -")
 
 
 def _other_regexes(raw: str, entry: str) -> list[str]:
@@ -928,7 +944,8 @@ def _other_regexes(raw: str, entry: str) -> list[str]:
     out = []
     for each in bodies:
         try:
-            if not re.search(each, ""):  # one that matches everything was not meant
+            # One that matches everything was not meant.
+            if not re.search(each, "") and not all(re.search(each, p) for p in _UNRELATED):
                 out.append("re:" + each)
         except (re.error, OverflowError, RecursionError):
             continue
@@ -959,8 +976,11 @@ def _tidied(text: str) -> str:
         lead = "?:/"
     elif not lead and re.match(r"[A-Za-z]:[^*?\[]", parts[0]):
         parts[0] = parts[0][:2] + "/" + parts[0][2:]  # `D:mine`
-    elif not lead and not set(parts[0]) & set("*?:"):
-        lead = "*/"
+    elif not lead and ":" not in parts[0] and not parts[0].startswith("*"):
+        # `Photos`, `Photos*`; with less of a name in it, `D*/x` is a pattern and says it all
+        literal = re.sub(r"\[.*?\]|[*?]", "", parts[0])
+        if literal == parts[0] or len(literal) > 2 or not set(parts[0]) & set("*?"):
+            lead = "*/"
     return lead + "/".join(parts)
 
 

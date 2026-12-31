@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from reclaim.config import Config, SafetyConfig, load_config, written_exclusion_patterns
-from reclaim.safety import SafetyValidator, first_matching_pattern
+from reclaim.safety import SafetyValidator, first_matching_pattern, slug_excluded
 
 
 def _hit(entry: str, path: str) -> bool:
@@ -46,6 +46,27 @@ def _hit(entry: str, path: str) -> bool:
         ("D:/x/a/*; D:/x/b", "D:/x/a/f"),
         ("D:/x/a/*; D:/x/b", "D:/x/b/f"),
         ('D:/x/a, "D:/x/b"', "D:/x/b/f"),
+        ("'D:/x/a', 'D:/x/b'", "D:/x/a/f"),
+        ("'D:/x/a', 'D:/x/b'", "D:/x/b/f"),
+        ('"D:\\x\\a"; "D:\\x\\b"', "D:/x/a/f"),
+        ('"D:\\x\\a"; "D:\\x\\b"', "D:/x/b/f"),
+        ("D:/x/a; //srv/s/b", "//srv/s/b/f"),
+        ("D:/x/a, \\\\srv\\s\\b", "//srv/s/b/f"),
+        ("mine; other", "D:/x/mine/f"),
+        ("mine; other", "D:/x/other/f"),
+        ("D:/x/a;", "D:/x/a/f"),
+        ("D:/x/a, ", "D:/x/a/f"),
+        ('"D:/x/a; b"', "D:/x/a; b/f"),
+        ("D:/x/Doe, Jane", "D:/x/Doe, Jane/f"),
+        ("'D:/x/mine'", "D:/x/mine/f"),
+        ('" D:/x/mine "', "D:/x/mine/f"),
+        ("D:\temp", "D:/temp/f"),
+        ("D:\backup", "D:/backup/f"),
+        ("D:\files\new\raw", "D:/files/new/raw/f"),
+        ("Photos*", "D:/x/Photos 2020/a"),
+        ("proj?/raw", "D:/x/proj1/raw/a"),
+        ("  C--Users-me-secret*", "C--Users-me-secret-x"),
+        ("D:/x/../../mine.", "D:/mine/f"),
         ("mine", "D:/x/mine/a.txt"),
         ("mine/*", "D:/x/mine/a.txt"),
         ("./work/mine", "D:/x/work/mine/a.txt"),
@@ -68,8 +89,14 @@ def test_the_entry_protects_what_a_person_means(entry: str, path: str) -> None:
 @pytest.mark.parametrize(
     "entry", ["~/mine", "%USERPROFILE%/mine", "%USERPROFILE%\\mine", '"~/mine"']
 )
-def test_the_home_folder_can_be_written_short(entry: str) -> None:
+def test_a_folder_in_the_home_folder_can_be_written_short(entry: str) -> None:
     assert _hit(entry, f"{Path.home().as_posix()}/mine/a.txt")
+    assert not _hit(entry, "D:/somebody/else/a.txt")
+
+
+@pytest.mark.parametrize("entry", ["~", "~/", "%USERPROFILE%", "D:/x/a; ~", "~/x; ~"])
+def test_the_home_folder_itself_can_be_written_short(entry: str) -> None:
+    assert _hit(entry, f"{Path.home().as_posix()}/a.txt")
     assert not _hit(entry, "D:/somebody/else/a.txt")
 
 
@@ -105,6 +132,12 @@ def test_the_pattern_as_written_stays_in_force(entry: str, path: str) -> None:
         ("D:/x/*.", "D:/x/a.txt"),  # files without an extension, not everything
         ("D:/x/a*.", "D:/x/a1.jpg"),
         ("*/*.*", "D:/x/LICENSE"),  # not "everything everywhere"
+        ("?:/*.*", "D:/x/LICENSE"),
+        ("D:/x/...", "D:/x/a"),
+        ("D:/x*/../mine.", "D:/mine/a"),  # nobody can say what `..` is above here
+        ("D:/x/Doe, Jane", "D:/y/Jane/a"),
+        ("D:/x/Doe, Jane", "D:/x/Doe/a"),
+        ("C*", "D:/x/Cars/a"),
         ("mine", "D:/x/mine2/a"),
         ("mine", "D:/x/mine.txt"),
         ("/x/mine", "D:/y/x/mine/a"),
@@ -118,10 +151,59 @@ def test_nothing_else_becomes_protected(entry: str, path: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "entry", ["", "  ", ".", "/", "//", "''", "..", "./", "*/", "?/", "*/.", " */ ", "/*/", "*/../"]
+    "entry",
+    [
+        "",
+        "  ",
+        ".",
+        "/",
+        "//",
+        "''",
+        "..",
+        "./",
+        "*/",
+        "?/",
+        "*/.",
+        " */ ",
+        "/*/",
+        "*/../",
+        "/*",
+        "/*.*",
+        "./*",
+        " * ",
+        "'*'",
+        "*/x/../*",
+        "*/tmp/..",
+        r"re:\\",
+        " re:.",
+        "./re:.*",
+        "./re:(old",
+        "file:///re:(old",
+        ";",
+        ",",
+        "; ;",
+    ],
 )
 def test_an_entry_that_says_nothing_protects_nothing_and_stops_nothing(entry: str) -> None:
     assert not _hit(entry, "D:/x/a.txt")
+
+
+@pytest.mark.parametrize(
+    ("entry", "slug", "excluded"),
+    [
+        ("D:/w/[old] mine", "D--w--old--mine", True),
+        ("D:/w/proj[1]", "D--w-proj-1-", True),
+        ("D:/w/proj[1]", "D--w-proj1", True),  # as the pattern it is, as before
+        ("D:/w/pro!j", "D--w-pro-j", True),
+        ("D:/w/proj[!1]", "D--w-proj1", False),
+        ("D:/w/[old] mine", "D--w--old--other", False),
+    ],
+)
+def test_the_name_claude_gives_such_a_project_is_recognised(
+    entry: str, slug: str, excluded: bool
+) -> None:
+    patterns = written_exclusion_patterns(Config(safety=SafetyConfig(deny=[entry])))
+    assert slug_excluded(slug, patterns) is excluded
 
 
 def test_what_is_written_comes_before_what_it_can_mean() -> None:
@@ -153,6 +235,8 @@ def test_no_entry_protects_less_than_its_plain_pattern() -> None:
             continue
         hits += plain
         assert _hit(entry, path) or not plain, (entry, path)
+        if _hit(entry, "Q:/zz/0"):  # nothing anybody wrote here means that one
+            assert first_matching_pattern("Q:/zz/0", [entry]) is not None, entry
     assert hits > 50
 
 
