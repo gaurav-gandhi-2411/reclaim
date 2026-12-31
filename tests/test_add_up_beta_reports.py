@@ -366,3 +366,23 @@ def test_no_reports_and_no_folder(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert add_up.main([str(tmp_path)]) == 0
     assert "Testers: 0." in capsys.readouterr().out
     assert add_up.main([str(tmp_path / "none")]) == 2
+
+
+def test_somebody_who_never_cleaned_counts_from_the_first_use(tmp_path: Path) -> None:
+    """Otherwise only those who clean count for "weekly clean still on", which flatters it."""
+    uses = [{"week": f"2026-W{w}", "uses": {"scan": 1}} for w in (45, 50, 53)]
+    _save(tmp_path, "a", _report(features=uses, weekly_clean_enabled=False))
+    [tester], _ = add_up.load(tmp_path)
+    assert tester.first_week == "2026-11-02"  # the Monday of week 45; week 53 is after the report
+    assert "| Weekly clean still on | 40% | 0 of 1" in add_up.summary([tester], [])
+
+
+@pytest.mark.parametrize(("day", "counts"), [("2026-12-20", False), ("2026-12-21", True)])
+def test_exactly_four_weeks_are_enough(tmp_path: Path, day: str, counts: bool) -> None:
+    row = {"week": "2026-W48", "bytes_removed": GB}  # from Monday 23 November
+    _save(tmp_path, "a", _report(weeks=[row], created=day))
+    [tester], _ = add_up.load(tmp_path)
+    assert (add_up.weeks_covered(tester) == 4.0) is counts
+    assert (
+        "no data" not in add_up.summary([tester], []).split("still on")[1].splitlines()[0]
+    ) is counts

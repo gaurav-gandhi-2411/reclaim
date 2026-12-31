@@ -150,9 +150,12 @@ def read_report(path: Path, name: str) -> Tester | None:
         if _is_week(row.get("week")) and freed is not None and _monday(str(row["week"])) <= created:
             weeks[str(row["week"])] = freed
     features: Counter[str] = Counter()
+    used_in: list[str] = []
     for row in _rows(data.get("features")):
         for used, times in _counts(row.get("uses"), FEATURES):
             features[used] += times
+            if _is_week(row.get("week")) and _monday(str(row["week"])) <= created:
+                used_in.append(str(row["week"]))
     problems = Counter(dict(_counts(data.get("problems"), EVENTS)))
     useful = [r.get("useful") for r in _rows(data.get("alerts"))]
     drives = _drives(data.get("drives"))
@@ -162,7 +165,7 @@ def read_report(path: Path, name: str) -> Tester | None:
         if s.t[0] < 4_000_000_000  # year 2096
     ]
     seen = [day for day in seen if day <= created]
-    first = min([_monday(w) for w in weeks] + seen, default=None)
+    first = min([_monday(w) for w in [*weeks, *used_in]] + seen, default=None)
     return Tester(
         name=name,
         created=created,
