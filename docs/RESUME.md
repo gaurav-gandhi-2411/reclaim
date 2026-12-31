@@ -607,6 +607,9 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Build 22 is made** from `529ac56`, the commit in #336. Installer 308,163,179 B, SHA-256 `8b81849a...69c6fb`, in `D:/reclaim-build/installers/529ac56`. Packaged safe-mode check 14 of 14, packaged dashboard check 13 of 13. VERIFIED. Not installed yet: today's one install was build 21.
   - The archive script also copied a leftover installer of another test build. The stray copies were compared with their original and deleted; the script now takes only this app's installer. Build 22 itself is not affected: checked in its source and its program file.
   - **On 1 January:** record the state (`before_install.ps1`), `install22.ps1`, compare, frozen smoke suite, two scans and the exclusion check (`scan22_row10.sh`), warm-up, two-hour soak. Any regression: back to build 21.
+- 31 Dec 18:30 checkpoint 55.
+  - **Hardening: `fix/worktree-repair-despite-leftover` (`d08941f`), local, in review.** After the restore of a git worktree, a copy of ours that could not be removed made the app skip `git worktree repair` and say the admin folder was not back. The repair runs now. After a vault move, a half-removed admin folder is no longer called "NOT removed". 93 tests in both files pass, four new tests fail with the old code, five of five planted faults are caught. VERIFIED.
+  - It is built on the release branch and stays out of #336, so #336 keeps its green checks. Its PR is opened after #336 is merged. The full suite has not run on it yet.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
