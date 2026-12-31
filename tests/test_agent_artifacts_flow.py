@@ -653,41 +653,27 @@ def _worktree_put_back_by_hand(s: Setup) -> None:
     shutil.move(str(vaulted), str(s.wt))
 
 
-def test_a_copy_that_cannot_be_removed_does_not_stop_the_repair(
+def test_a_copy_that_cannot_be_removed_does_not_stop_the_restore(
     setup: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _worktree_put_back_by_hand(setup)
     _refuse_to_remove(monkeypatch, aa.ADMIN_BACKUP_DIR)
-    ran: list[tuple[str, ...]] = []
-
-    def run(args: tuple[str, ...], cwd: Path) -> aa.GitResult:
-        ran.append(tuple(args))
-        return aa.run_git(args, cwd)
-
-    note = aa.after_restore(setup.wt, run, repo_excluded=_FREE)
-    assert any("repair" in args for args in ran)
+    note = aa.after_restore(setup.wt, repo_excluded=_FREE)
     assert worktree_listed(setup.repo, setup.wt)
     assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "initial"
-    assert note is not None and note.startswith("restored and repaired, but our copy")
+    assert note is not None and note.startswith("restored and connected, but our copy")
     assert "put back" not in note
 
 
-@pytest.mark.parametrize(
-    ("broken", "said"), [("repair", "worktree repair failed"), ("list", "does not list")]
-)
-def test_a_failed_repair_is_named_before_the_copy_that_stayed(
-    setup: Setup, monkeypatch: pytest.MonkeyPatch, broken: str, said: str
-) -> None:
+def test_our_copy_stays_when_git_does_not_list_the_worktree(setup: Setup) -> None:
     _worktree_put_back_by_hand(setup)
-    _refuse_to_remove(monkeypatch, aa.ADMIN_BACKUP_DIR)
 
     def run(args: tuple[str, ...], cwd: Path) -> aa.GitResult:
-        return aa.GitResult(1, "", "broke") if broken in args else aa.run_git(args, cwd)
+        return aa.GitResult(1, "", "broke") if "list" in args else aa.run_git(args, cwd)
 
     note = aa.after_restore(setup.wt, run, repo_excluded=_FREE)
-    assert note is not None and said in note and "our copy" in note
-    assert "repaired" not in note
-    assert note.index(said) < note.index("our copy")
+    assert note is not None and "does not list" in note and "our copy stays" in note
+    assert (setup.wt / aa.ADMIN_BACKUP_DIR / "admin" / "index").is_file()
 
 
 def test_a_leftover_of_the_admin_entry_is_out_of_gits_list_and_named(
@@ -1001,7 +987,7 @@ def test_review_a3b_restore_does_not_adopt_a_strangers_admin_dir_at_the_same_pat
     assert setup.wt.is_dir()
     assert (admin / "HEAD").read_bytes() == stranger_head  # nothing written into it
     assert (setup.wt / aa.ADMIN_BACKUP_DIR / "meta.json").is_file()  # our backup is kept
-    assert not (setup.wt / ".git").exists()  # detached: git in here cannot use the stranger's
+    assert aa.is_disconnected(setup.wt)  # git in here cannot use the stranger's
     assert (setup.wt / aa.DETACHED_POINTER).is_file()
 
 
@@ -1018,7 +1004,7 @@ def test_review_a3b_a_refused_restore_detaches_the_pointer_from_the_other_worktr
     restore_batch(
         report.batch_id, manifest_path=setup.manifest, vault_dir=setup.vault, safety=setup.safety
     )
-    assert not (setup.wt / ".git").exists()
+    assert aa.is_disconnected(setup.wt)
     assert (setup.wt / aa.DETACHED_POINTER).is_file()
     assert worktree_listed(setup.repo, newer)
 

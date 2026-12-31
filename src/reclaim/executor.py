@@ -2784,6 +2784,12 @@ def resolve_restorable_entries(
     return vault_entries, direct_delete_entries, recycle_bin_entries
 
 
+def _connect_worktree(restored: Path, safety: SafetyValidator) -> None:
+    note = agent_artifacts.after_restore(restored, repo_excluded=agent_artifacts.repo_guard(safety))
+    if note is not None:
+        logger.warning("executor.agent_worktree_repair_note", path=str(restored), note=note)
+
+
 def restore_batch(
     batch_id: str,
     *,
@@ -2890,6 +2896,11 @@ def restore_batch(
                 last_heartbeat = heartbeat_now
 
             if entry.restored:
+                if (
+                    entry.category == agent_artifacts.CAT_WORKTREE
+                    and agent_artifacts.is_disconnected(entry.original_path)
+                ):  # the files came back then, git could not be connected
+                    _connect_worktree(entry.original_path, safety)
                 items.append(
                     RestoreItemResult(
                         original_path=entry.original_path,
@@ -2977,7 +2988,9 @@ def restore_batch(
             except (OSError, VaultIntegrityError) as exc:
                 error_text = str(exc)
                 if is_worktree:
-                    agent_artifacts.reattach_pointer(entry.vault_path)
+                    # If this fails the next restore finds the pointer all the same.
+                    with contextlib.suppress(OSError):
+                        agent_artifacts.reattach_pointer(entry.vault_path)
                 # Say "safe in the vault" only when the disk shows it: there, and not also at
                 # the old place (a copy from another drive that could not be cleaned up).
                 if (
@@ -3023,15 +3036,7 @@ def restore_batch(
                 ),
             )
             if is_worktree:
-                note = agent_artifacts.after_restore(
-                    entry.original_path, repo_excluded=agent_artifacts.repo_guard(safety)
-                )
-                if note is not None:
-                    logger.warning(
-                        "executor.agent_worktree_repair_note",
-                        path=str(entry.original_path),
-                        note=note,
-                    )
+                _connect_worktree(entry.original_path, safety)
             items.append(
                 RestoreItemResult(
                     original_path=entry.original_path,
