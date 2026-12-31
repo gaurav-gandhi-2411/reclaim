@@ -704,6 +704,36 @@ def test_a_half_removed_admin_entry_is_not_called_untouched(
     assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / "HEAD").read_bytes() == head
 
 
+def test_a_restore_fills_a_half_removed_admin_entry_from_our_copy(setup: Setup) -> None:
+    """A program holds `gitdir` open while the worktree moves into the vault: git's files before it
+    are gone from the entry, `HEAD` too or not. The restore must not throw the full copy away."""
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    (admin / "logs").mkdir(exist_ok=True)
+    (admin / "logs" / "HEAD").write_text("reflog of the worktree", encoding="utf-8")
+    before = {p.relative_to(admin): p.read_bytes() for p in admin.rglob("*") if p.is_file()}
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    with (admin / "logs" / "HEAD").open("rb"), (admin / "HEAD").open("rb"):
+        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert note is not None and "could not be removed completely" in note
+    # The state a lock on `gitdir` leaves: owner and HEAD readable, other files gone.
+    for name in ("gitdir", "HEAD"):
+        (admin / name).write_bytes(before[Path(name)])
+    (admin / "logs" / "HEAD").unlink(missing_ok=True)
+    (admin / "commondir").unlink(missing_ok=True)
+    (admin / "ORIG_HEAD").write_text("newer than our copy", encoding="utf-8")
+    (moved / aa.ADMIN_BACKUP_DIR / "admin" / "ORIG_HEAD").write_text("older", encoding="utf-8")
+    shutil.move(str(moved), str(setup.wt))
+    assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
+    assert (admin / "logs" / "HEAD").read_text(encoding="utf-8") == "reflog of the worktree"
+    assert (admin / "commondir").read_bytes() == before[Path("commondir")]
+    assert (admin / "ORIG_HEAD").read_text(encoding="utf-8") == "newer than our copy"
+    assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "initial"
+    assert not (setup.wt / aa.ADMIN_BACKUP_DIR).exists()
+
+
 def test_survivor_b11_after_restore_says_when_the_repository_is_no_longer_there(
     setup: Setup,
 ) -> None:

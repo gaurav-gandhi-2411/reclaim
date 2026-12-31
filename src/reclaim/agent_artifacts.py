@@ -1522,6 +1522,10 @@ def _same_head(admin: Path, saved: Path) -> bool:
         return False
 
 
+def _copy_if_missing(source: str, target: str) -> str:
+    return target if os.path.lexists(target) else shutil.copy2(source, target)
+
+
 def _detach_pointer(restored: Path) -> str:
     """Rename the restored folder's `.git` pointer so git no longer follows it into an admin dir
     that is not ours; returns a sentence for the note."""
@@ -1604,12 +1608,16 @@ def after_restore(
                 f"(the saved admin data stays in {ADMIN_BACKUP_DIR}\\ for a manual repair)"
                 + _detach_pointer(restored)
             )
+        assert_not_real_profile_under_pytest(admin, operation="restore a worktree admin dir into")
         if not admin.exists():
             admin.parent.mkdir(exist_ok=True)  # `.git/worktrees`, inside a repository we checked
-            assert_not_real_profile_under_pytest(
-                admin, operation="restore a worktree admin dir into"
-            )
             shutil.copytree(backup / "admin", admin)
+        else:
+            # Its removal may have stopped halfway when the worktree was vaulted, and our copy is
+            # about to go: put back what is missing, never over a file that is there.
+            shutil.copytree(
+                backup / "admin", admin, copy_function=_copy_if_missing, dirs_exist_ok=True
+            )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
     left_over = ""
