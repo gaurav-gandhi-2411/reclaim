@@ -256,6 +256,38 @@ def _default_crash_dump_paths() -> list[str]:
     ]
 
 
+def _deny_entry(raw: str) -> str:
+    """One `[safety] deny` entry without what cannot belong to it: space or quotes around it, `RE:`
+    for `re:`. Raises when it can never match: every path is compared in full, so an entry that
+    starts neither with a drive or a share nor with a wildcard protects nothing."""
+    entry = raw.strip()
+    if len(entry) >= 2 and entry[0] == entry[-1] and entry[0] in "\"'":
+        entry = entry[1:-1].strip()
+    if entry[:3].lower() == "re:":
+        entry = "re:" + entry[3:]
+        try:
+            re.compile(entry[3:])
+        except re.error as exc:
+            raise ValueError(f"[safety] deny entry {raw!r} is not a valid pattern: {exc}") from exc
+        if not entry[3:].strip():
+            raise ValueError(f"[safety] deny entry {raw!r} is empty")
+        return entry
+    text = entry.replace("\\", "/")
+    if text.startswith("//?/"):
+        text = text[4:]
+        if text[:4].lower() == "unc/":
+            text = "//" + text[4:]
+    drive = text[1:2] == ":" and text[:1].isalpha() and text[2:3] in ("", "/", "*")
+    share = text.startswith("//") and text[2:3] not in ("", "/", ".", "?")
+    if not (drive or share or text[:1] in ("*", "?", "[")):
+        raise ValueError(
+            f"[safety] deny entry {raw!r} would protect nothing. Write the whole path, like "
+            "'D:/Photos', or '*/Photos/*' for every folder of that name. A path that starts with "
+            "~ or %NAME% has to be written out"
+        )
+    return entry
+
+
 class SafetyConfig(BaseModel):
     model_config = SettingsConfigDict(extra="ignore")  # ADR-0027: see module docstring above
 
@@ -291,6 +323,11 @@ class SafetyConfig(BaseModel):
     # machine's `%LOCALAPPDATA%\npm-cache` (88,864 files, 11,205 dirs) — see
     # `executor._DEFAULT_DIRECT_DELETE_ENTRY_COUNT_GUARD`'s own comment for the full derivation.
     direct_delete_entry_count_guard: int = 87_882
+
+    @field_validator("deny")
+    @classmethod
+    def _deny_entries_can_match(cls, entries: list[str]) -> list[str]:
+        return [_deny_entry(entry) for entry in entries]
 
 
 class PackageCachesConfig(BaseModel):
@@ -873,12 +910,31 @@ def written_exclusion_patterns(config: Config) -> list[str]:
     own, after all written ones: a message names what the user wrote where that matches too."""
     denied = [_without_long_path_prefix(entry) for entry in config.safety.deny]
     names = [f"*{name.lower()}*" for name in config.exclusions.project_names]
+    also = [form for entry in denied for form in _other_readings(entry)]
     contents = [
         entry.rstrip("/\\") + "/*"
-        for entry in denied
+        for entry in (*denied, *also)
         if not entry.startswith("re:") and not entry.endswith("*") and entry.strip(" *?/\\")
     ]
-    return [*denied, *names, *contents]
+    return [*denied, *names, *contents, *also]
+
+
+def _other_readings(entry: str) -> list[str]:
+    """What else the user can have meant with `entry`. Only ever added to it."""
+    if entry.startswith("re:"):
+        return []
+    out: list[str] = []
+    text = entry.replace("\\", "/")
+    if text.endswith("/*.*") and text[:-4].strip(" *?/"):
+        out.append(text[:-2])  # Windows' way to write "everything", also files without a dot
+    if text[1:2] == ":" or text.startswith("//"):
+        # Windows drops dots and spaces at the end of a name: `D:/old.` is the folder `D:/old`.
+        parts = [p if p in (".", "..") else p.rstrip(" .") or p for p in text.split("/")]
+        if (plain := "/".join(parts)) != text:
+            out.append(plain)
+    # `[` is legal in a folder name and special in a pattern: `D:/[old] mine` is meant as written.
+    out += [form.replace("[", "[[]") for form in (text, *out) if "[" in form and "[[]" not in form]
+    return out
 
 
 def _without_long_path_prefix(entry: str) -> str:
