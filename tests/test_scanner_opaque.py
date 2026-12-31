@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -525,3 +526,108 @@ def test_aggregate_tree_refuses_a_reparse_point_root(tmp_path: Path) -> None:
     _make_junction(link, outside)
     assert aggregate_tree(link) is None
     assert aggregate_tree(link, use_listing=False) is None
+
+
+@pytest.mark.parametrize("use_listing", [True, False])
+def test_the_measuring_walk_spells_every_folder_as_a_path_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_listing: bool
+) -> None:
+    """It puts the names together as text. Windows and the exclusion check have to get exactly what
+    `long_path(Path)` and `Path.as_posix()` give, also for names a careless join would change."""
+    root = tmp_path / "node_modules"
+    names = (
+        "Plain",
+        "trailing dot.",
+        "trailing space ",
+        "caf\u00e9",
+        "cafe\u0301",
+        "a b" + "x" * 200,
+    )
+    folders = [root]
+    for name in names:
+        folders += [root / name, root / name / "deep", root / name / "deep" / ("y" * 120)]
+    for folder in folders:
+        Path(scanner_module.long_path(folder)).mkdir(parents=True)
+        Path(scanner_module.long_path(folder) + "\\f.txt").write_bytes(b"12345")
+    listed: list[str] = []
+    asked: list[str] = []
+    real_stat, real_excluded = os.stat, scanner_module._is_excluded_dir
+
+    def stat(path: object, **kwargs: object) -> os.stat_result:
+        listed.append(str(path))
+        return real_stat(path, **kwargs)  # type: ignore[arg-type, call-overload, no-any-return]
+
+    def excluded(posix_path: str, patterns: Sequence[str]) -> bool:
+        asked.append(posix_path)
+        return real_excluded(posix_path, patterns)
+
+    monkeypatch.setattr(scanner_module.os, "stat", stat)
+    monkeypatch.setattr(scanner_module, "_is_excluded_dir", excluded)
+    result = scanner_module.aggregate_tree(
+        root, use_listing=use_listing, excluded_patterns=["*/not-in-here/*"]
+    )
+    monkeypatch.undo()
+
+    assert result is not None
+    assert (result.files, result.bytes) == (len(folders), 5 * len(folders))
+    seen = [path for path in listed if not path.endswith("f.txt")]
+    assert sorted(seen) == sorted(scanner_module.long_path(folder) for folder in folders)
+    assert sorted(asked) == sorted(folder.as_posix() for folder in folders)
+
+
+@pytest.mark.parametrize("root", ["C:\\", "C:\\a", "\\\\srv\\share\\", "\\\\?\\C:\\a", ".", "a"])
+def test_the_measuring_walk_joins_below_any_root_as_a_path_would(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """The two joins at a root that already ends in a separator, and at the current folder. The
+    listing is made up: nothing on a disk is read."""
+    start = Path(root)
+    tree = {start: ["Aa", "b"], start / "Aa": ["C"]}
+    by_long = {scanner_module.long_path(folder): names for folder, names in tree.items()}
+    walked: list[str] = []
+    asked: list[str] = []
+
+    def listing(long_dir: str, _serial: int | None = None) -> tuple[int, list[object]]:
+        walked.append(long_dir)
+        return 1, [(name, 0x10, 0, 0, 0, 1, 0) for name in by_long.get(long_dir, [])]
+
+    def excluded(posix_path: str, _patterns: Sequence[str]) -> bool:
+        asked.append(posix_path)
+        return False
+
+    some_folder = os.lstat(Path(__file__).parent)
+    monkeypatch.setattr(scanner_module, "_list_directory_or_none", listing)
+    monkeypatch.setattr(scanner_module, "_is_excluded_dir", excluded)
+    monkeypatch.setattr(scanner_module.os, "stat", lambda _path, **_kwargs: some_folder)
+    monkeypatch.setattr(scanner_module.os, "lstat", lambda _path: some_folder)
+    result = scanner_module.aggregate_tree(start, excluded_patterns=["x"])
+    monkeypatch.undo()
+
+    folders = [start, start / "Aa", start / "b", start / "Aa" / "C"]
+    assert result is not None and result.entries == 3
+    assert sorted(walked) == sorted(scanner_module.long_path(folder) for folder in folders)
+    assert sorted(asked) == sorted(folder.as_posix() for folder in folders)
+
+
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+def test_a_file_that_cannot_be_measured_makes_the_whole_measurement_void(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    """This walk also measures a folder right before it is deleted: a file left out silently would
+    look like an unchanged, smaller folder."""
+    root = tmp_path / "node_modules"
+    (root / "a").mkdir(parents=True)
+    for rel in ("one.js", "a/two.js"):
+        (root / rel).write_bytes(b"12345")
+    assert aggregate_tree(root, use_listing=False) is not None
+    real = os.stat
+
+    def stat(path: object, **kwargs: object) -> os.stat_result:
+        if str(path).endswith("two.js"):
+            raise error(13, "refused")
+        return real(path, **kwargs)  # type: ignore[call-overload,no-any-return]
+
+    monkeypatch.setattr(scanner_module.os, "stat", stat)
+    result = aggregate_tree(root, use_listing=False)
+    monkeypatch.undo()
+    assert result is None
