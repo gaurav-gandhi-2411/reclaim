@@ -594,6 +594,10 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **#342 merged by the session as `1e4c629`**: six checks green, gate eligible, two reviews, full suite. VERIFIED. #340 was brought up to it; CI runs.
   - **Disk hygiene.** Deleted: the test trees of 13 finished full suites of mine in `D:/reclaim-build/tmp` (25 folders, 1.2 million files, D: 45 GiB more free), logs kept. Checked first, in a separate step: each made by my own recorded command, no link pointing outside, the excluded names in them only pytest's fake folders. 37 finished `ReclaimJob-*` tasks removed from Windows' task list. No excluded project among what was deleted.
   - **Left for later, with reason:** a restore of a vault item whose purge stopped halfway should say what is missing. It changes the record and the dashboard text, so it is not a small fix; #339 makes the case rare.
+- 31 Dec 17:15 checkpoint 52.
+  - **#340 merged by the session as `a7c6247`**: gate eligible, six checks green, main's CI green on `1e4c629` before it. VERIFIED.
+  - **#336 is at `529ac56`**: main plus #323, #327, #332, #335, #339, #341. Its files are the ones the full suite passed on, plus one test (compared, no difference). VERIFIED. CI runs; then it is marked ready.
+  - **#338 (these notes) waits for #336.** Merged first, it would put #336 behind main and cost the owner another 45 minutes.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
