@@ -661,6 +661,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Scratch:** 396 folders deleted, 69 more running, 176 entries (2.41 GiB) without proof of origin listed for GG.
   - **Next:** reviews, full suite on all branches together, release PR, build 22 on 1 January.
 
+- **31 Dec 23:20, checkpoint 62.**
+  - **Exclusion entries (`b9a1db2`):** the recheck found one regression of the branch: Claude project names were no longer recognised for entries with a set such as `my[_]proj`. Fixed; 40,000 random comparisons, 743 hits in build 22, 0 lost. Data-safety pass and second code review on the final commit: safe, 18 of 18 planted faults caught.
+  - **For later (all protect too much or as little as today):** `"D:\t"` in double quotes protects the drive; an undefined `%NAME%`, `$HOME` and curly quotes protect nothing in silence; `A*` as a bare name is a pattern only.
+  - **Full suite** running on the four fixes together (local `integration/run-2027-01-01`, `b3316f6`).
+  - **Worktree restore (`9df46c5`):** first review still running.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
