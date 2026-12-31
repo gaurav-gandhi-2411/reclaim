@@ -117,7 +117,9 @@ def test_nothing_else_becomes_protected(entry: str, path: str) -> None:
     assert not _hit(entry, path)
 
 
-@pytest.mark.parametrize("entry", ["", "  ", ".", "/", "//", "''", "..", "./"])
+@pytest.mark.parametrize(
+    "entry", ["", "  ", ".", "/", "//", "''", "..", "./", "*/", "?/", "*/.", " */ ", "/*/", "*/../"]
+)
 def test_an_entry_that_says_nothing_protects_nothing_and_stops_nothing(entry: str) -> None:
     assert not _hit(entry, "D:/x/a.txt")
 

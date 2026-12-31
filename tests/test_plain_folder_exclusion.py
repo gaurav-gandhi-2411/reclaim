@@ -151,6 +151,7 @@ def test_the_list_holds_the_contents_of_a_plain_folder() -> None:
         *("D:/a", "D:\\b\\", "D:/c/*", "*.bak", "re:/d$", "", " ", "*/", "D:/e", "//s/f"),
         "*no-such-name*",
         *("D:/a/*", "D:\\b/*", "*.bak/*", "D:/e/*", "//s/f/*"),
+        *("D:/b", "D:/b/*"),
     ]
 
 

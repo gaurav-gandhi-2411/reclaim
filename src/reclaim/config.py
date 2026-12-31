@@ -905,8 +905,10 @@ def _other_readings(raw: str) -> list[str]:
     forms += [form[:-2] for form in forms if form.endswith("/*.*") and form[:-4].strip(" *?/")]
     # `[` is legal in a folder name and special in a pattern: `D:/[old] mine` is meant as written.
     forms += [re.sub(r"\[\[\]|\[", "[[]", form) for form in forms if "[" in form]
-    forms = [form for form in dict.fromkeys(forms) if form.strip(" ./")]
-    return [form for form in forms if form not in (raw, raw.replace("\\", "/"))]
+    # Without a name in it (`*/` tidied is `*`) a reading would protect everything.
+    named = [form for form in dict.fromkeys(forms) if form.strip(" ./*?:")]
+    written = _without_long_path_prefix(raw)
+    return [form for form in named if form not in (written, written.replace("\\", "/"))]
 
 
 def _unquoted(text: str) -> str:
