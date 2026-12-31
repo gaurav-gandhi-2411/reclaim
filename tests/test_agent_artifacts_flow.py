@@ -755,17 +755,24 @@ def test_a_brief_hold_on_the_admin_entry_is_waited_out(
     assert not admin.exists()
 
 
-def test_a_restore_does_not_bring_back_a_lock_git_has_finished_with(setup: Setup) -> None:
+@pytest.mark.parametrize("name", ["index.lock", "HEAD.lock"])
+@pytest.mark.parametrize("held", [True, False], ids=["entry kept", "entry removed"])
+def test_a_restore_does_not_bring_back_a_lock_git_has_finished_with(
+    setup: Setup, held: bool, name: str
+) -> None:
     found = _detect(setup)
-    lock = setup.repo / ".git" / "worktrees" / setup.wt.name / "index.lock"
+    lock = setup.repo / ".git" / "worktrees" / setup.wt.name / name
     moved = setup.vault / "manual"
     moved.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(setup.wt), str(moved))
-    with lock.open("wb"):
+    with lock.open("wb") as handle:
+        if not held:
+            handle.close()
         note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
-    assert note is not None and "NOT removed" in note
-    assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / "index.lock").exists()
-    lock.unlink()
+    assert lock.parent.exists() is held
+    assert (note is not None and "NOT removed" in note) if held else note is None
+    assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / name).exists()
+    lock.unlink(missing_ok=True)
     shutil.move(str(moved), str(setup.wt))
     assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
     assert not lock.exists()

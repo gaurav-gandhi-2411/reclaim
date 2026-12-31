@@ -1630,20 +1630,17 @@ def after_restore(
                 "repair)" + _detach_pointer(restored)
             )
         assert_not_real_profile_under_pytest(admin, operation="restore a worktree admin dir into")
-        if not admin.exists():
-            admin.parent.mkdir(exist_ok=True)  # `.git/worktrees`, inside a repository we checked
-            shutil.copytree(backup / "admin", admin)
-        else:
-            # Up to 1.4.0 build 22 its removal could stop halfway when the worktree was vaulted,
-            # and our copy is about to go: put back what is missing, never over a file there. Not
-            # git's lock files: one it has finished with since would block every commit.
-            shutil.copytree(
-                backup / "admin",
-                admin,
-                ignore=shutil.ignore_patterns("*.lock"),
-                copy_function=_copy_if_missing,
-                dirs_exist_ok=True,
-            )
+        admin.parent.mkdir(exist_ok=True)  # `.git/worktrees`, inside a repository we checked
+        # The entry can still be there, and up to 1.4.0 build 22 its removal could stop halfway when
+        # the worktree was vaulted. Our copy is about to go: put back what is missing, never over a
+        # file there. Not git's lock files: one it has finished with since would block every commit.
+        shutil.copytree(
+            backup / "admin",
+            admin,
+            ignore=shutil.ignore_patterns("*.lock"),
+            copy_function=_copy_if_missing,
+            dirs_exist_ok=True,
+        )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
     left_over = ""
