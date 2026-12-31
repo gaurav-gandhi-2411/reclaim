@@ -582,6 +582,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Third reviews of #339, #340, #341: safe to merge.** Points taken up: one test of mine would have been refused by the profile guard in CI; a link found early could be removed through a folder that was replaced later; read-only folders are tested; the gate also sees `rmtree` under another name and in `agent_artifacts`; very deep trees no longer break the candidate list.
   - **Known, not changed, for the hardening list:** when only the removal of the backup of a git admin folder fails after a restore, the message says the folder could not be put back, and `git worktree repair` is skipped; both only in the log.
   - **Running:** the full suite on release branch + main + #339 to #342 (`b6b4c63`), CI, the two reviews of #342.
+- 31 Dec 15:50 checkpoint 50.
+  - **Full suite on release branch + main + #339 to #342 (`46c8372`): 5,760 passed, 0 failed, 52 skipped, 5,812 of 5,812 run.** VERIFIED (job `verify31u`). Main's CI is green on `f82f96d`. VERIFIED.
+  - The run before it (`33e7657`) had one failure, a real one: the new delete in #339 listed folders without asking whether the exclusions are loaded (ADR-0054). It asks now.
+  - **#342 grew after its first review.** The hole was worse than first written: a vault purge and "delete the old copy" deleted content for good. VERIFIED by the reviewer on main. Five more checks asked the list directly and missed plain folders, one of them let git run there, and an entry with the `\\?\` prefix never matched. All closed by adding the `/*` form when the list is built. 28 tests, 16 planted faults, all caught. Left: `re:` patterns that end in `$` still let those checks look inside; deleting is refused.
+  - **My mistake:** #339 lacked one line of the safety gate, which was only in #341, so CI failed on #339. Fixed, and both branches compared file by file with what was tested. Lesson: compare the whole branch with the work folder before a push.
+  - **Correction to checkpoint 48:** the gate does not count tests, so #339 is not too large for it (195 lines). It goes into the release PR all the same, with #341: they change every permanent delete.
+  - **#336 refreshed** (`271c269`): main, #339 and #341 are in, new text.
+  - **Next:** #342, then #340, by the gate; then main into #336 once more.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
