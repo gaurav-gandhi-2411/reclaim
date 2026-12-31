@@ -62,12 +62,13 @@
 
 [CmdletBinding()]
 param(
-    [string]$InstallPath = '',
+    # An empty variable must stop the run: without a path it tests the installed app.
+    [ValidateNotNullOrEmpty()][string]$InstallPath = '',
     [string]$OutDir = (Join-Path $env:TEMP 'reclaim-frozen-smoke-suite'),
     [int]$Port = 18420,
     [switch]$AllowFreshInstall,
     [int]$TaskSlackMinutes = 30,
-    [string]$ProductName = ''
+    [ValidatePattern('^[A-Za-z][A-Za-z0-9]*$')][string]$ProductName = ''
 )
 
 $ErrorActionPreference = 'Stop'

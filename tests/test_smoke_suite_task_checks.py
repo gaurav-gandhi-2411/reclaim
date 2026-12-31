@@ -135,3 +135,19 @@ def test_the_ps1_task_names_match_the_apps_own() -> None:
     assert names["growth_snapshot"] == f"{PRODUCT_NAME} Growth Snapshot (USER)"
     assert "$ProductName Disk Space Check ($env:USERNAME)" in _PS1
     assert "$ProductName Growth Snapshot ($env:USERNAME)" in _PS1
+
+
+def test_the_ps1_takes_the_name_from_the_app() -> None:
+    """The checks above only see `$ProductName`: here is what it stands for."""
+    given = re.findall(r"^ *(?:\[[^\n]*\])?\$ProductName = (.+?),?\r?$", _PS1, re.MULTILINE)
+    assert given == ["''", "$Matches[1]"]
+    pattern = re.search(r"\$branding -notmatch '([^']+)'", _PS1)
+    assert pattern is not None
+    branding = (_ROOT / "src" / "reclaim" / "branding.py").read_text(encoding="utf-8")
+    found = re.search(pattern.group(1), branding)
+    assert found is not None and found.group(1) == PRODUCT_NAME
+
+
+def test_an_empty_path_or_an_odd_name_stops_the_smoke_suite() -> None:
+    assert "[ValidateNotNullOrEmpty()][string]$InstallPath" in _PS1
+    assert "[ValidatePattern('^[A-Za-z][A-Za-z0-9]*$')][string]$ProductName" in _PS1
