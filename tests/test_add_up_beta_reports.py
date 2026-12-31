@@ -23,7 +23,7 @@ _spec.loader.exec_module(add_up)
 
 CREATED = datetime(2026, 12, 27, tzinfo=UTC)  # a Sunday, the end of week 52
 DAY = 86400
-GB = 10**9
+GB = 1 << 30
 SECRET = "zz secret|<b>"  # noqa: S105 -- a marker to look for, not a password
 
 
@@ -89,15 +89,86 @@ def test_the_gates(tmp_path: Path) -> None:
     good = {"useful": True}
     _save(tmp_path, "a", _report(weeks=month, alerts=[good, good, {"useful": None}]))
     _save(tmp_path, "b", _report(weeks=month[:1], alerts=[{"useful": False}]))
-    _save(tmp_path, "c", _report(weekly_clean_enabled=False))
+    _save(
+        tmp_path,
+        "c",
+        _report(weeks=month[:1], alerts=[good, {"useful": False}], weekly_clean_enabled=False),
+    )
+    _save(tmp_path, "young", _report(weeks=month[4:], alerts=[good] * 9))
+    _save(tmp_path, "undated", _report(alerts=[good] * 9))
     text = add_up.summary(*add_up.load(tmp_path))
-    assert "Testers: 3." in text
-    assert "Too few for the gates" in text
+    assert "Testers: 5." in text
+    assert "3 have that much time" in text
     assert "| 40% | 2 of 3 (66%) |" in text
-    assert "2 of 3 (66%), 1 not marked, 2 testers marked any" in text
-    # a: 10 GB and b: 2 GB, each over 34 days (from Monday of week 48); the middle is 6 GB.
-    assert f"| 5 GB | {6 * 30.4375 / 34:.1f} GB, from 2 of 3 testers |" in text
-    assert "0 have less, 1 sent no dated data" in text
+    assert "3 of 5 (60%), 1 not marked; by tester: most useful for 1 of 3 (33%) |" in text
+    # a: 10 GB, b and c: 2 GB, each over 34 days (from Monday of week 48): 2 GB, or 1.79 a month.
+    assert "| 5 GB | 1.7 GB, from 3 testers |" in text
+    assert "1 have less, 1 sent no dated data" in text
+
+
+@pytest.mark.parametrize(("count", "too_few"), [(9, True), (10, False)])
+def test_ten_testers_with_enough_time_are_needed(tmp_path: Path, count: int, too_few: bool) -> None:
+    used = [{"week": "2026-W48", "uses": {"scan": 1}}]
+    for n in range(count):
+        weeks = [{"week": "2026-W48", "bytes_removed": n}]
+        _save(tmp_path, f"t{n}", _report(weeks=weeks, features=used))
+    for n in range(5):  # nothing cleaned, nothing used
+        _save(tmp_path, f"idle{n}", _report(drives=[_drive(40 + n, 0)]))
+    text = add_up.summary(*add_up.load(tmp_path))
+    assert ("Too few for the gates" in text) is too_few
+
+
+def test_freed_is_never_rounded_up_to_the_gate() -> None:
+    assert add_up._gb(4.96 * GB) == "4.9 GB"
+    assert add_up._gb(5 * GB) == "5.0 GB"
+
+
+def test_a_report_of_the_first_schema_is_read(tmp_path: Path) -> None:
+    _save(tmp_path, "a", _report(schema_version=1))
+    assert len(add_up.load(tmp_path)[0]) == 1
+
+
+def test_the_forecast_figures_are_medians_of_the_size_of_the_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _save(tmp_path, "a", _report(drives=[_drive(30, 0)]))
+    pairs = [(0.0, -3.0 * GB), (0.0, 1.0 * GB), (5.0 * GB, 2.0 * GB), (0.0, 90.0 * GB)]
+    monkeypatch.setattr(add_up, "forecast_pairs", lambda *_a: pairs)
+    text = add_up.summary(*add_up.load(tmp_path))
+    assert "Median miss of the forecast: 3.00 GB." in text
+    assert 'Saying "nothing changes" misses by 2.50 GB.' in text
+
+
+def test_snapshots_in_any_order_give_the_newest_in_order(tmp_path: Path) -> None:
+    drive = _drive(400, 0)
+    points = drive["snapshots"]
+    assert isinstance(points, list)
+    newest = points[-1][0]
+    drive["snapshots"] = points[::-1]
+    _save(tmp_path, "a", _report(drives=[drive]))
+    (tester,), _ = add_up.load(tmp_path)
+    times = tester.drives[0].t
+    assert list(times) == sorted(times) and len(times) == add_up.MAX_SNAPSHOTS
+    assert times[-1] == newest
+
+
+def test_the_number_of_forecasts_is_limited_for_a_tester(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """26 drives with a snapshot every 4 hours for 11 months took minutes."""
+    _save(tmp_path, "a", _report(drives=[_drive(330, GB)] * 3))
+    (tester,), _ = add_up.load(tmp_path)
+    fits: list[float] = []
+    real = add_up.gt.fit_without_events
+
+    def counted(history: object) -> object:
+        fits.append(history.t[-1])  # type: ignore[attr-defined]
+        return real(history)
+
+    monkeypatch.setattr(add_up.gt, "fit_without_events", counted)
+    add_up.summary([tester], [])
+    assert len(fits) == add_up.MAX_ASKS
+    assert max(fits) - min(fits) > 250 * DAY, "from the whole time, not only one end"
 
 
 def test_a_median_is_not_a_mean_and_young_reports_do_not_count_in_it(tmp_path: Path) -> None:
@@ -107,7 +178,7 @@ def test_a_median_is_not_a_mean_and_young_reports_do_not_count_in_it(tmp_path: P
         )
     text = add_up.summary(*add_up.load(tmp_path))
     days = (CREATED.date() - datetime(2026, 9, 28, tzinfo=UTC).date()).days
-    assert f"| 5 GB | {4 * 30.4375 / days:.1f} GB, from 3 of 4 testers |" in text
+    assert f"| 5 GB | {add_up._gb(4 * GB * 30.4375 / days)}, from 3 testers |" in text
     assert "1 have less, 0 sent no dated data" in text
 
 

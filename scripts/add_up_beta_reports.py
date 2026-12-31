@@ -17,6 +17,7 @@ import math
 import re
 import statistics
 import sys
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
@@ -32,7 +33,7 @@ from evals.forecast.series import DAY_S, Series
 from reclaim.beta_events import EVENTS
 from reclaim.feature_use import FEATURES
 
-GB = 1e9
+GB = 1 << 30  # what the app and Windows call a GB
 MAX_FILE_BYTES = 5_000_000
 MIN_TESTERS = 10  # roadmap 3c
 AHEAD_DAYS = 7.0
@@ -43,6 +44,7 @@ MAX_SNAPSHOTS = 2000  # what the app sends of a drive
 # The app takes one every 4 hours. The forecaster compares all pairs, so thousands within a few days
 # would keep it busy for hours.
 MIN_APART_S = 3 * 3600
+MAX_ASKS = 60  # forecasts tried per tester, spread over the drives and the time
 FIRST_YEAR, LAST_YEAR = 2026, 2100
 MONTH_WEEKS = 365.25 / 12 / 7
 _BIG = 1 << 60  # more than any drive holds; larger numbers are not sizes
@@ -228,31 +230,46 @@ def _week_of(day: date) -> str:
     return f"{iso.year}-W{iso.week:02d}"
 
 
-def forecast_pairs(series: Series, ahead_days: float = AHEAD_DAYS) -> list[tuple[float, float]]:
-    """(forecast, actual) change in bytes over the next `ahead_days`, asked once a day at a
-    snapshot. The forecaster sees only the snapshots up to that moment; the drive's size is the one
-    of the report. Its rate counts even where it would say "unclear" to a user, as for a drive that
-    empties. Actual is the snapshot nearest to that day, at most 12 hours off, and the forecast is
-    for exactly that long."""
-    pairs, next_ask = [], -math.inf
+def forecast_pairs(series: Series, most: int = MAX_ASKS) -> list[tuple[float, float]]:
+    """(forecast, actual) change in bytes over the next AHEAD_DAYS, asked once a day at a
+    snapshot, or on `most` days spread over the whole time when there are more. The forecaster sees
+    only the snapshots up to that moment; the drive's size is the one of the report. Its rate counts
+    even where it would say "unclear" to a user, as for a drive that empties. Actual is the snapshot
+    nearest to that day, at most 12 hours off, and the forecast is for exactly that long."""
+    asks: list[tuple[int, int]] = []
     for i, asked in enumerate(series.t):
-        if asked < next_ask:
+        if asks and asked < series.t[asks[-1][0]] + DAY_S:
             continue
-        history = series.upto(asked)
-        if isinstance(gt.not_ready(history), Unclear):
+        if isinstance(gt.not_ready(series.upto(asked)), Unclear):
             continue
-        due = asked + ahead_days * DAY_S
-        later = min(range(i, len(series)), key=lambda k: abs(series.t[k] - due))
-        if abs(series.t[later] - due) > DAY_S / 2:
-            continue
-        next_ask = asked + DAY_S
+        due = asked + AHEAD_DAYS * DAY_S
+        at = bisect_left(series.t, due)
+        later = min(
+            range(max(i, at - 1), min(at + 1, len(series))), key=lambda k: abs(series.t[k] - due)
+        )
+        if abs(series.t[later] - due) <= DAY_S / 2:
+            asks.append((i, later))
+    pairs = []
+    for i, later in _spread_out(asks, most):
+        asked = series.t[i]
         pairs.append(
             (
-                gt.fit_without_events(history).slope * (series.t[later] - asked) / DAY_S,
+                gt.fit_without_events(series.upto(asked)).slope * (series.t[later] - asked) / DAY_S,
                 series.used[later] - series.used[i],
             )
         )
     return pairs
+
+
+def _spread_out(asks: list[tuple[int, int]], most: int) -> list[tuple[int, int]]:
+    if len(asks) <= most:
+        return asks
+    return [asks[n * len(asks) // most] for n in range(most)]
+
+
+def _gb(size: float) -> str:
+    """Rounded down: 4.96 must not look like the 5.0 a gate needs."""
+    return f"{math.floor(size / GB * 10) / 10:.1f} GB"
 
 
 def _share(part: int, whole: int) -> str:
@@ -266,39 +283,44 @@ def summary(testers: list[Tester], bad: list[str]) -> str:
     out += [f"- not read: `{name}`" for name in bad]
     if not n:
         return "\n".join(out) + "\n"
-    active = sum(bool(t.weeks or t.features) for t in testers)
+    old_enough = [t for t in testers if (weeks_covered(t) or 0) >= MIN_WEEKS]
+    active = sum(bool(t.weeks or t.features) for t in old_enough)
     if active < MIN_TESTERS:
         out.append(
-            f"**Too few for the gates: they need {MIN_TESTERS} active testers. "
-            f"{active} cleaned or used anything.**"
+            f"**Too few for the gates: they need {MIN_TESTERS} active testers at week {MIN_WEEKS}. "
+            f"{active} have that much time and cleaned or used anything.**"
         )
-    on = sum(t.weekly_clean for t in testers)
-    old_enough = [t for t in testers if (weeks_covered(t) or 0) >= MIN_WEEKS]
+    on = sum(t.weekly_clean for t in old_enough)
     months = [m for t in old_enough if (m := freed_per_month(t)) is not None]
-    marks = [m for t in testers for m in t.alerts]
+    marks = [m for t in old_enough for m in t.alerts]
     marked = [m for m in marks if m is not None]
-    per_tester = Counter(sum(m is not None for m in t.alerts) for t in testers)
-    freed = f"{statistics.median(months) / GB:.1f} GB" if months else "no data"
+    own = [[m for m in t.alerts if m is not None] for t in old_enough]
+    own = [m for m in own if m]
+    mostly = sum(2 * sum(m) > len(m) for m in own)
+    freed = _gb(statistics.median(months)) if months else "no data"
     out += [
         "",
         "| Gate (roadmap 3c) | Needs | Reports say |",
         "|---|---|---|",
-        f"| Weekly clean still on | 40% | {_share(on, n)} |",
-        f"| Freed per tester and month, median | 5 GB | {freed}, "
-        f"from {len(months)} of {n} testers |",
+        f"| Weekly clean still on | 40% | {_share(on, len(old_enough))} |",
+        f"| Freed per tester and month, median | 5 GB | {freed}, from {len(months)} testers |",
         f"| Alerts marked useful | 70% | {_share(sum(marked), len(marked))}, "
-        f"{len(marks) - len(marked)} not marked, {n - per_tester[0]} testers marked any |",
+        f"{len(marks) - len(marked)} not marked; "
+        f"by tester: most useful for {_share(mostly, len(own))} |",
         "| Would pay, with a price | 3 testers | not in the reports: ask |",
         "| Lost data | none | not in the reports: ask |",
     ]
     unknown = sum(t.first_week is None for t in testers)
     out += [
         "",
-        f"The gates count at week {MIN_WEEKS}. What was freed is taken only from testers with "
-        f"that much time: {n - len(old_enough) - unknown} have less, {unknown} sent no dated data.",
+        f"The gates count at week {MIN_WEEKS}, so the first three rows leave out testers with less "
+        f"time: {n - len(old_enough) - unknown} have less, {unknown} sent no dated data.",
+        "One tester with many alerts weighs more in the 70%; compare it with the figure by tester.",
     ]
 
-    by_tester = [[p for s in t.drives for p in forecast_pairs(s)] for t in testers]
+    by_tester = [
+        [p for s in t.drives for p in forecast_pairs(s, MAX_ASKS // len(t.drives))] for t in testers
+    ]
     pairs = [p for own in by_tester for p in own]
     out += ["", f"## Forecast against actual, {AHEAD_DAYS:.0f} days ahead", ""]
     if pairs:
