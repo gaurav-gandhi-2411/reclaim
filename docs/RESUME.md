@@ -503,6 +503,16 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Look:** GG keeps today's look with a light polish. It is applied on the private branch; the before/after page is private too. 70 of 2,168 tests there assume the old name, and the product is right in the cases read so far (BELIEVED for the rest). They have to take the name from the code.
   - **Move to the new name:** the first of the two test builds is still compiling (since 22:43). The second follows by itself.
   - **Order of merges:** #329, #330, #331, #323, #326, #328, one at a time, because main wants each up to date and CI takes 45 minutes.
+- 31 Dec 08:00 checkpoint 40.
+  - **MERGE LOG:** #329 (`522dc0d`), docs. Self-merged, gate passed. Main's CI on `b1317ba` is green (VERIFIED).
+  - **Idle time:** the two test builds ended at 05:26 and nothing ran until 07:14.
+  - **#327** (delete path, `d2caaad`): a fifth independent check found nothing the branch deletes that the version before kept, but three gaps in what may change while the clean runs, and one regression (empty folders `objects` and `head` side by side stayed). All fixed. VERIFIED: 231 tests of the module pass, 15 of 15 planted faults noticed; on 2,500 random trees no file goes that the version before kept.
+  - **Move to the new name, with real packaged builds** (test names, own app ID): the first try failed. Setup stopped with code 5 while an AI assistant was connected, because its helper has no window and Windows cannot close it. Today's app has the same fault. Fixed in **#335**. Then VERIFIED: 92 of 92 checks (upgrade with tray and assistant running, second run, batches of builds 17 to 20 and of the packaged exe restored byte for byte, by command and dashboard, way back, upgrade again, uninstall). The rare setups pass as well: 25 checks, and one that expected an older wording of the log.
+  - **#330, #331, #332:** second independent check done. The worst finding: with a log folder that refuses new files, the dashboard would have stopped answering, because Python tries two billion names. Fixed, now 3 ms. The report script takes 6.5 s for ten testers instead of up to 78 s. All planted faults are noticed.
+  - **#333, #334** (new): the tests, the smoke suite and the dashboard page take the name from one place.
+  - **Running:** the full suite on all ten open branches together (`f6fc218`, no conflicts); independent checks of #327's last commit, #334, #335 and the last commits of #331, #332 and #330.
+  - **#324 leftover, accepted:** a task stays behind when the app is installed again in the same folder typed with another case of a non-English letter. It then points to nothing and does nothing.
+  - **Next:** full suite, merges one at a time, integration branch and release PR, build 21.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
