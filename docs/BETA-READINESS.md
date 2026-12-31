@@ -6,7 +6,7 @@ What must be true before the first public beta under the new name. Written 27 De
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 17 done, 16 open.** Nine of the open ones need a decision or an action by the owner:
+**Today: 16 done, 17 open.** Nine of the open ones need a decision or an action by the owner:
 6, 7, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
 
 ## 1. Name and identity
@@ -15,7 +15,7 @@ registered or posted from this list without the owner.
 |---|---|---|---|---|
 | 1 | The final name is chosen after a knock-out search | DONE | Chosen by the owner on 29 Dec 2026 with its known trademark risks, and searched again the same day. It stays private until the owner says otherwise | |
 | 2 | Domains are bought | OPEN | On purpose, confirmed 29 Dec 2026: not before the validation passes. The beta runs on GitHub Pages | Not for the beta |
-| 3 | A logo and look of its own: app, tray, favicon, header, social picture, landing page | OPEN | Decided 30 Dec 2026: today's mark, colours and layout stay, with a light polish. Applied on a private branch: app, tray with three shapes that differ without colour, favicon, header, installer, social picture and a landing page draft. Missing: a packaged build with it | No |
+| 3 | A logo and look of its own: app, tray, favicon, header, social picture, landing page | OPEN | Decided 30 Dec 2026: today's mark, colours and layout stay, with a light polish. Applied on a private branch: app, tray with three shapes that differ without colour, favicon, header, installer, social picture and a landing page draft. A packaged test build with it was installed beside the app on 31 Dec and checked. It goes live with the rename | No |
 | 4 | The interface takes its name from one place | DONE | Commands, installer and identifiers (#315, #318), messages (#325), and the dashboard page since #334 (`8edfc4e`, 31 Dec). A test fails when a text spells the name out | |
 | 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Written and switched off, on a private branch. Three data-safety reviews are done and their findings fixed. Proven on 29 Dec 2026 with real test installs under made-up names: upgrade, repeat, way back, upgrade again, uninstall (65 checks), and uninstall followed by a new install (10 checks). Cleans made by builds 17, 18, 19 and main restore and purge as before. Missing: the same with two real packaged builds, which are being built since 30 Dec | No |
 | 6 | The GitHub repository has the new name | OPEN | Waits for 1 and 5. GitHub forwards old links | Yes: rename |
@@ -30,7 +30,7 @@ registered or posted from this list without the owner.
 | 10 | An exclusion also covers a folder reached through a junction | DONE | ADR-0058 addendum, #306 in `40efd23`, installed as build 19 | |
 | 11 | Every cleanup records what it deleted, and a deletion is checked afterwards | DONE | ADR-0047 and #259, #255; on build 17 since 20 Dec | |
 | 12 | A vault restore works and leaves no orphans | DONE | #268, measured on build 17: up to 5 GiB and 20,000 files in under 1 s (`RELEASE-1.4.0-BUILD17.md`) | |
-| 13 | No known way to lose data | DONE | Every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | |
+| 13 | No known way to lose data | OPEN | Three were found by 31 Dec 2026, in build 21 and before unless noted. A folder excluded by its plain path, without `/*`, did not protect what is in it (#342). A delete could leave its folder if another program swapped a subfolder for a link at that moment (#339, #341; for the weekly clean #327, already in build 21). Fixes are written and not merged yet. Before that: every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | |
 
 ## 3. It works on other people's PCs
 
