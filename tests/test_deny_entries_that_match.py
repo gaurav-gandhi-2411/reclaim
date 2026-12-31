@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from reclaim.config import Config, SafetyConfig, load_config, written_exclusion_patterns
+from reclaim.config import (
+    Config,
+    ExclusionsConfig,
+    SafetyConfig,
+    load_config,
+    written_exclusion_patterns,
+)
 from reclaim.safety import SafetyValidator, first_matching_pattern, slug_excluded
 
 
@@ -139,6 +145,7 @@ def test_the_pattern_as_written_stays_in_force(entry: str, path: str) -> None:
         ("D:/x/Doe, Jane", "D:/x/Doe/a"),
         ("C*", "D:/x/Cars/a"),
         ("mine", "D:/x/mine2/a"),
+        ("mine", "D:/x/undermine/a"),
         ("mine", "D:/x/mine.txt"),
         ("/x/mine", "D:/y/x/mine/a"),
         ("re:my ", "D:/myth"),
@@ -211,6 +218,16 @@ def test_what_is_written_comes_before_what_it_can_mean() -> None:
     assert written_exclusion_patterns(config) == [
         "D:/a[1]", "D:/b", "D:/a[1]/*", "D:/b/*", "D:/a[[]1]", "D:/a[[]1]/*",
     ]  # fmt: skip
+
+
+def test_every_entry_of_a_list_is_read_and_the_project_names_stay() -> None:
+    config = Config(
+        safety=SafetyConfig(deny=["D:/a", "~/mine", '"D:/b"']),
+        exclusions=ExclusionsConfig(project_names=["Secret"]),
+    )
+    patterns = written_exclusion_patterns(config)
+    for path in ("D:/a/f", f"{Path.home().as_posix()}/mine/f", "D:/b/f", "D:/x/my-secret/f"):
+        assert first_matching_pattern(path, patterns) is not None, path
 
 
 def test_ordinary_entries_get_no_second_reading() -> None:
