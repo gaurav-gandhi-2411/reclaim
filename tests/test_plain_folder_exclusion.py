@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from reclaim.config import Config
+from reclaim.config import Config, exclusion_patterns, written_exclusion_patterns
 from reclaim.detectors import generate_candidates
 from reclaim.executor import SafetyInvariantError, apply_batch
 from reclaim.index import ScanIndex
-from reclaim.safety import SafetyValidator, root_exclusion
+from reclaim.safety import SafetyValidator, root_exclusion, slug_excluded, subtree_exclusion_match
 from reclaim.scanner import scan_tree
 
 OLD = time.time() - 400 * 86400
@@ -45,7 +45,7 @@ def _config(mine: Path, deny: list[str]) -> Config:
     )
 
 
-FORMS = ["{0}", "{0}/", "{0}/*", "{1}", "*/mine", "re:/mine$"]
+FORMS = ["{0}", "{0}/", "{0}/*", "{1}", "*/mine", "re:/mine$", "//?/{0}", "//?/{0}/*"]
 
 
 @pytest.mark.parametrize("form", FORMS)
@@ -79,14 +79,15 @@ def test_every_way_to_ask_says_so(mine: Path, form: str) -> None:
     beside = mine.parent.parent / "other" / "mine2" / "f.txt"
     for _ in range(2):  # the second answer comes from memory
         for path, is_dir in ((mine / FILES[0], False), (mine / "Temp" / "sess", True)):
-            assert safety.exclusion_match(path, is_dir=is_dir) == pattern
-            assert safety.exclusion_match(path, is_dir=is_dir, lexical=True) == pattern
-            assert safety.path_exclusion(path, is_dir=is_dir) == pattern
-            assert safety.text_exclusion(path) == pattern
+            assert safety.exclusion_match(path, is_dir=is_dir) is not None
+            assert safety.exclusion_match(path, is_dir=is_dir, lexical=True) is not None
+            assert safety.path_exclusion(path, is_dir=is_dir) is not None
+            assert safety.text_exclusion(path) is not None
         assert safety.exclusion_match(beside) is None
         assert safety.path_exclusion(beside) is None
         assert safety.text_exclusion(beside) is None
-    assert root_exclusion(mine / "Temp" / "sess", (pattern,))[0] == pattern
+    if not pattern.startswith("//?/"):  # that prefix goes when the list is built
+        assert root_exclusion(mine / "Temp" / "sess", (pattern,))[0] == pattern
     assert root_exclusion(beside.parent, (pattern,))[0] is None
 
 
@@ -99,8 +100,8 @@ def test_reached_through_a_junction(tmp_path: Path, mine: Path) -> None:
     _winapi.CreateJunction(str(mine / "Temp"), str(link))
     pattern = mine.as_posix()
     safety = SafetyValidator(_config(mine, [pattern]))
-    assert safety.exclusion_match(link / "sess", is_dir=True) == pattern
-    assert safety.path_exclusion(link / "sess" / "keep.txt") == pattern
+    assert safety.exclusion_match(link / "sess", is_dir=True) is not None
+    assert safety.path_exclusion(link / "sess" / "keep.txt") is not None
     assert root_exclusion(link / "sess", (pattern,))[0] == pattern
 
 
@@ -112,3 +113,40 @@ def test_a_new_list_is_not_answered_from_the_old_one(
     assert safety.path_exclusion(path) is None
     monkeypatch.setattr(safety._user_exclusions, "recent", lambda: (mine.as_posix(),))
     assert safety.path_exclusion(path) == mine.as_posix()
+
+
+def test_the_list_holds_the_contents_of_a_plain_folder() -> None:
+    config = _config(
+        Path("D:/x"),
+        [
+            "D:/a",
+            "D:\\b\\",
+            "D:/c/*",
+            "*.bak",
+            "re:/d$",
+            "",
+            " ",
+            "*/",
+            "\\\\?\\D:\\e",
+            "//?/UNC/s/f",
+        ],
+    )
+    assert written_exclusion_patterns(config) == [
+        *("D:/a", "D:\\b\\", "D:/c/*", "*.bak", "re:/d$", "", " ", "*/", "D:/e", "//s/f"),
+        "*no-such-name*",
+        *("D:/a/*", "D:\\b/*", "*.bak/*", "D:/e/*", "//s/f/*"),
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows/NTFS only")
+def test_checks_that_ask_the_list_directly_know_it_too(tmp_path: Path, mine: Path) -> None:
+    """A link to a folder in it is not followed; a project below it has an excluded slug."""
+    import _winapi
+
+    patterns = exclusion_patterns(_config(mine, [mine.as_posix()]))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _winapi.CreateJunction(str(mine / "Temp"), str(outside / "link"))
+    assert subtree_exclusion_match(outside, patterns, match_junction_targets=True) is not None
+    slug = "".join(c if c.isalnum() else "-" for c in str(mine / "app"))
+    assert slug_excluded(slug, patterns)
