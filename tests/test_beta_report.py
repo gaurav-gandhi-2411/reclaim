@@ -48,6 +48,7 @@ def _build(tmp_path: Path, rows: list[object], log: list[object] | None = None) 
         audit_log=audit,
         growth_store=tmp_path / "none.sqlite3",
         alerts_dir=tmp_path,
+        features_dir=tmp_path,
         log_path=logfile,
         rules=regenerable.ITEM_KEYS,
         version="1.4.0",
@@ -126,6 +127,7 @@ def test_every_text_in_the_report_has_a_known_shape(tmp_path: Path) -> None:
         "weeks",
         "drives",
         "alerts",
+        "features",
         "problems",
     }  # a new field is a decision about what a tester is asked to send
 
@@ -169,6 +171,7 @@ def test_the_newest_weeks_are_kept_and_an_odd_version_is_not(tmp_path: Path) -> 
         audit_log=tmp_path / "none",
         growth_store=tmp_path / "none",
         alerts_dir=tmp_path,
+        features_dir=tmp_path,
         log_path=tmp_path / "none",
         rules=regenerable.ITEM_KEYS,
         version=f"1.4.0 C:/{SECRET}",

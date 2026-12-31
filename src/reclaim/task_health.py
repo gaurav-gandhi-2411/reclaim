@@ -12,8 +12,7 @@ from __future__ import annotations
 # This module is the pure half (record IO + the stale rules + result-code text); the Windows
 # query, its time-box and cache live in `reclaim.api.service`.
 import json
-import os
-import tempfile
+import secrets
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -162,14 +161,16 @@ def _atomic_write(path: Path, text: str) -> None:
     """Unique temp file in the same directory + replace, so a reader (or a kill mid-write) never
     sees a half-written file and two writers never share a temp name. The temp file is removed
     when anything fails, and the replace is retried briefly (Windows refuses it while a reader
-    has the target open). Raises OSError; callers contain it."""
+    has the target open). Raises OSError; callers contain it.
+
+    Not `tempfile.mkstemp`: on Windows it takes a folder that refuses new files for a name that is
+    taken, and tries two billion others."""
     assert_not_real_profile_under_pytest(path, operation="write a task-health file")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
     replaced = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with tmp.open("x", encoding="utf-8") as fh:
             fh.write(text)
         for attempt in range(_IO_RETRIES):
             try:
