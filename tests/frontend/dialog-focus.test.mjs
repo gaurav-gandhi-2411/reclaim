@@ -72,6 +72,7 @@ test("Escape closes every dialog", async () => {
       assert.equal(id, undefined, "it has nothing to cancel, so it is only hidden");
     } else {
       assert.ok(dialog.contains(document.getElementById(id)), dialog.id);
+      assert.match(id, /-(cancel|close)$/, "Escape must never confirm");
     }
     dialog.hidden = false;
     await settle();
@@ -84,11 +85,35 @@ test("Escape closes every dialog", async () => {
   }
 });
 
+test("with two dialogs open the keys go to the one that covers the other", async () => {
+  // The Move dialog opens when its check is done, also below "How this works" opened meanwhile.
+  const [below, above] = ["relocate-dialog", "how-it-works-dialog"]
+    .map((id) => document.getElementById(id))
+    .sort((a, b) => (a.compareDocumentPosition(b) & 4 ? -1 : 1));
+  above.hidden = false;
+  await settle();
+  below.hidden = false;
+  await settle();
+  press("Tab");
+  assert.ok(above.contains(document.activeElement), document.activeElement.id);
+  let closed = null;
+  for (const d of [above, below]) {
+    d.querySelector('[id$="-cancel"], [id$="-close"]').addEventListener("click", () => (closed ??= d), { once: true });
+  }
+  press("Escape");
+  assert.equal(closed, above);
+  above.hidden = below.hidden = true;
+  await settle();
+});
+
 test("the Move dialog gives focus back to the button that opened it", () => {
   const script = readFileSync(new URL("../../src/reclaim/api/static/app.js", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const body = script.slice(script.indexOf("async function planRelocate("));
   const steps = ["button.disabled = false;", "button.focus();", "openRelocateDialog(plan);"].map((s) => body.indexOf(s));
   assert.ok(steps[0] > 0 && steps[0] < steps[1] && steps[1] < steps[2], String(steps));
+  const back = "button.disabled = false;\n    if (document.activeElement === document.body) button.focus();";
+  const plan = body.slice(0, body.indexOf("\n}\n"));
+  assert.equal(plan.split(back).length, 3, "also when the check is refused");
 });
 
 test("no opener moves the focus itself: the way back would be lost", () => {

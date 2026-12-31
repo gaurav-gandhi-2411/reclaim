@@ -2008,8 +2008,10 @@ function initSimpleMode() {
 // alone gets none of Tab-trapping, initial-focus-move, or Esc-to-close for free from the browser,
 // so this one global listener covers all six by watching for whichever dialog is currently open,
 // instead of threading the same fix through every open()/close() pair above.
+// Two can be open: the Move dialog waits for a check, and "How this works" may be opened meanwhile.
+// The later one in the page covers the other, and only what the user sees may take the keys.
 function openDialogEl() {
-  return document.querySelector('.rc-overlay[role="dialog"]:not([hidden])');
+  return [...document.querySelectorAll('.rc-overlay[role="dialog"]:not([hidden])')].at(-1) ?? null;
 }
 
 function focusableElements(container) {
@@ -4105,6 +4107,8 @@ async function planRelocate(source, button) {
     openRelocateDialog(plan);
   } catch (err) {
     showRelocateResult("error", "Could not check this move", err.message);
+    button.disabled = false;
+    if (document.activeElement === document.body) button.focus();
   } finally {
     button.disabled = false;
     button.textContent = original;
