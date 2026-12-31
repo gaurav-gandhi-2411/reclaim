@@ -25,6 +25,7 @@ file (`git lfs` among them) runs during `status`, as in any `git status` (ADR-00
 # ruff: noqa: TRY301 -- `_Refusal` is deliberate control flow: each rule check raises, one handler reports
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import ipaddress
 import json
@@ -36,7 +37,8 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
-from collections.abc import Callable, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -751,6 +753,7 @@ def _nested_git_excluded(env: PatternView, entry: Path) -> bool:
         return True
     if entry.is_dir():
         return _gitdir_excluded(env, entry)
+    entry = _pointer_of(entry.parent) or entry  # a restored worktree can have it put aside
     try:
         admin = _resolve_gitdir(
             entry.read_text(encoding="utf-8", errors="replace").strip(), entry.parent
@@ -1389,11 +1392,15 @@ def _root_commits(run: GitRunner, repo: Path) -> list[str]:
 
 
 def _admin_owned_by(admin: Path, worktree: Path) -> bool:
-    """The admin dir's `gitdir` file names `worktree` (its `.git` pointer). Unreadable: False."""
+    """The admin dir's `gitdir` file names `worktree` (its `.git` pointer); a relative path in it
+    counts from the admin dir. Unreadable: False."""
     try:
-        owner = Path((admin / "gitdir").read_text(encoding="utf-8", errors="replace").strip())
+        text = (admin / "gitdir").read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return False
+    if not text:
+        return False
+    owner = Path(os.path.normpath(admin / text))
     return _posix_eq(owner.parent if owner.name.lower() == ".git" else owner, worktree)
 
 
@@ -1487,13 +1494,39 @@ def after_vault_move(
         assert_not_real_profile_under_pytest(
             admin, operation="remove one worktree admin entry from"
         )
-        _remove_tree(admin)
+        # Out of git's list in one step: Windows refuses the rename while any file in it is open.
+        # Deleted in place, such a file left half an entry that a restore took for someone else's.
+        doomed = repo / ".git" / f"reclaim-removed-{uuid.uuid4().hex[:12]}"
+        _rename_patiently(admin, doomed)
     except (OSError, ValueError) as exc:
         return f"could not keep or remove the git admin dir ({exc}); the entry was NOT removed"
+    try:
+        _remove_tree(doomed)
+    except (OSError, ValueError) as exc:
+        return (
+            f"the worktree's admin entry was removed, but part of it stays in {doomed} ({exc}); "
+            f"a full copy is in {ADMIN_BACKUP_DIR}\\ in the vaulted folder"
+        )
     listed = _list_worktrees(run, repo)
     if listed is None or any(_posix_eq(w.path, original) for w in listed):
         return "git still lists the worktree after its admin entry was removed"
     return None
+
+
+# A scanner that looks into the folder at this very moment lets go within a second.
+_RENAME_WAITS_S = (0.05, 0.2, 0.5)
+
+
+def _rename_patiently(source: Path, target: Path, *, replace: bool = False) -> None:
+    assert_not_real_profile_under_pytest(source, operation="rename the git admin dir")
+    for wait in _RENAME_WAITS_S:
+        try:
+            source.replace(target) if replace else source.rename(target)
+        except PermissionError:
+            time.sleep(wait)
+        else:
+            return
+    source.replace(target) if replace else source.rename(target)
 
 
 def _remove_tree(folder: Path) -> None:
@@ -1515,33 +1548,157 @@ def _same_head(admin: Path, saved: Path) -> bool:
         return False
 
 
-def _detach_pointer(restored: Path) -> str:
-    """Rename the restored folder's `.git` pointer so git no longer follows it into an admin dir
-    that is not ours; returns a sentence for the note."""
-    assert_not_real_profile_under_pytest(restored, operation="detach the git pointer of")
+def _copy_if_missing(source: str, target: str) -> str:
+    """Never over a file there, and on the disk before the copy it came from may go."""
+    assert_not_real_profile_under_pytest(target, operation="restore a git admin file to")
+    if os.path.lexists(target):
+        return target
+    with Path(source).open("rb") as reader, Path(target).open("xb") as writer:
+        shutil.copyfileobj(reader, writer)
+        writer.flush()
+        os.fsync(writer.fileno())
+    shutil.copystat(source, target)
+    return target
+
+
+def _detached_names(folder: Path) -> Iterator[Path]:
+    yield folder / DETACHED_POINTER
+    for number in range(2, 100):
+        yield folder / f"{DETACHED_POINTER}-{number}"
+
+
+# In the place of a pointer that must not be used: it names something below itself, a file, so it
+# can never exist. Git stops at it. Without any `.git`, git in a worktree that lies inside its
+# repository would go on to that repository's own checkout, and `git worktree prune` would drop
+# the entry of the folder.
+_NO_POINTER = "gitdir: .git/disconnected-by-reclaim\n"
+
+
+def _there(path: Path) -> bool:
+    return os.path.lexists(_extended(path))
+
+
+def _extended(path: Path) -> Path:
+    from reclaim.fsverify import to_extended  # here, not above: see `_remove_tree`
+
+    return Path(to_extended(path))
+
+
+def is_disconnected(folder: Path) -> bool:
+    """`folder` holds our placeholder where a worktree has its git pointer."""
     try:
-        (restored / ".git").rename(restored / DETACHED_POINTER)
-    except OSError as exc:
-        return f". Its .git pointer could NOT be renamed ({exc}): do not run git in it"
-    return f". Its .git pointer was renamed to {DETACHED_POINTER} so git does not use it"
+        with _extended(folder / ".git").open("rb") as handle:
+            return handle.read(100) == _NO_POINTER.encode()
+    except OSError:
+        return False
+
+
+def _pointer_of(folder: Path) -> Path | None:
+    """The worktree's pointer file: `.git`, or the name `detach_pointer` gave it last."""
+    pointer = folder / ".git"
+    if _there(pointer) and not is_disconnected(folder):
+        return pointer if _extended(pointer).is_file() else None
+    found = None
+    for name in _detached_names(folder):
+        if not _there(name):
+            break
+        found = name
+    return found if found is not None and _extended(found).is_file() else None
+
+
+def detach_pointer(folder: Path) -> bool:
+    """Give a worktree's `.git` pointer another name and leave a placeholder, so that git run in the
+    folder cannot follow it into an admin entry that is another worktree's by now. False when that
+    did not work; never raises for it: the files matter more than the pointer."""
+    assert_not_real_profile_under_pytest(folder, operation="detach the git pointer of")
+    if is_disconnected(folder):
+        return True
+    root = _extended(folder)
+    pointer, placeholder = root / ".git", root / ".git.reclaim-new"
+    if _pointer_of(folder) is None:
+        return not _there(pointer)
+    try:
+        placeholder.write_text(_NO_POINTER, encoding="utf-8", newline="\n")
+        if _there(pointer):  # not after a cut-off run
+            _rename_patiently(pointer, next(n for n in _detached_names(root) if not _there(n)))
+        _rename_patiently(placeholder, pointer)
+    except (OSError, StopIteration):
+        with contextlib.suppress(OSError):
+            placeholder.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def reattach_pointer(folder: Path) -> None:
+    """The pointer over the placeholder, in one step."""
+    pointer = _pointer_of(folder)
+    if pointer is not None and pointer.name != ".git":
+        _rename_patiently(_extended(pointer), _extended(folder / ".git"), replace=True)
+
+
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    """The admin entry a restored worktree needs, and our saved copy of it (None: the entry was
+    never taken out of the repository)."""
+
+    repo: Path
+    admin: Path
+    saved: Path | None
+
+    def is_of(self, restored: Path) -> bool:
+        return _admin_owned_by(self.admin, restored) and (
+            self.saved is None or _same_head(self.admin, self.saved)
+        )
 
 
 def after_restore(
     restored: Path, run: GitRunner = run_git, *, repo_excluded: Callable[[Path], bool]
 ) -> str | None:
-    """A vaulted worktree is back at its original path: put its git admin dir back, drop our
-    backup folder and run `git worktree repair`. None on success. If the repository is no longer
-    where it was, or a DIFFERENT repository now sits at that path, nothing is written into it and
-    the saved admin data stays in the restored directory for a manual `git worktree repair`.
-    `repo_excluded` (see `repo_guard`) is required: no git runs in, and nothing is written into, a
-    repository that is or holds an excluded project (`meta.json` is untrusted input)."""
+    """A vaulted worktree is back at its original path, its git pointer put aside by
+    `detach_pointer`: put its git admin entry back, and the pointer as the last step, once the
+    entry is proven to be this worktree's. None on success. Otherwise the files are back, git does
+    not use the folder, our saved copy stays in it, and the note says why; another call tries
+    again. `repo_excluded` (see `repo_guard`) is required: no git runs in, and nothing is written
+    into, a repository that is or holds an excluded project (`meta.json` is untrusted input)."""
     assert_not_real_profile_under_pytest(restored, operation="restore git admin data into")
-    backup = restored / ADMIN_BACKUP_DIR
-    meta_file = backup / "meta.json"
-    if not meta_file.is_file():
+    if _pointer_of(restored) is None and not (restored / ADMIN_BACKUP_DIR).is_dir():
         return None
+    detach_pointer(restored)
     try:
-        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        return _connect(restored, _entry_of(restored, run, repo_excluded), run)
+    except _NotConnectedError as exc:
+        note = str(exc)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        note = f"restored, but the git admin dir could not be put back ({exc})"
+    if (restored / ADMIN_BACKUP_DIR).is_dir():
+        note += f"; the saved admin data stays in {ADMIN_BACKUP_DIR}\\"
+    if not detach_pointer(restored):
+        return f"{note}. Its .git pointer could NOT be renamed: do not run git in it"
+    pointer = _pointer_of(restored)
+    if pointer is None:
+        return note
+    return (
+        f"{note}. Its .git pointer is now named {pointer.name}, and .git names nothing, so git "
+        "does not use the folder. Restoring the batch again tries again"
+    )
+
+
+class _NotConnectedError(Exception):
+    pass
+
+
+def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bool]) -> _Entry:
+    """Which entry the folder needs, from its pointer and our saved copy. Writes nothing."""
+    pointer = _pointer_of(restored)
+    named = None
+    if pointer is not None:
+        text = _extended(pointer).read_text(encoding="utf-8", errors="replace").strip()
+        named = _resolve_gitdir(text, restored)
+    backup = restored / ADMIN_BACKUP_DIR
+    saved: Path | None = None
+    roots: list[str] = []
+    if (backup / "meta.json").is_file():
+        meta = json.loads((backup / "meta.json").read_text(encoding="utf-8"))
         # `meta.json` is untrusted: a non-object, or a field of the wrong type, is treated like an
         # unreadable one (no git, a log note) instead of a TypeError that would abort the batch.
         if not isinstance(meta, dict):
@@ -1552,74 +1709,112 @@ def after_restore(
             raise TypeError("meta.json repo_root/admin are not strings")
         if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
             raise TypeError("meta.json root_commits is not a list of strings")
-        repo = Path(repo_text)
-        admin = Path(admin_text)
-        saved_roots = set(roots)
-        if not (repo / ".git").exists():  # first: a moved-away repo gets its own, true message
-            return (
-                f"restored, but the repository is no longer at {repo}; the saved admin data stays "
-                f"in {ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
-            )
-        if repo_excluded(repo):
-            return (
-                f"restored, but {_REPO_EXCLUDED_NOTE}; the saved admin data stays in "
-                f"{ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
-            )
-        if repo_excluded(restored):  # `repair <restored>` makes git touch the worktree itself too
-            return (
-                "restored, but the restored worktree is, is inside or holds an excluded project, "
-                "so git was not run and nothing was changed in the repository; the saved admin "
-                f"data stays in {ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
-            )
-        if not (repo / ".git").is_dir():
-            return (
-                f"restored, but the repository is no longer at {repo}; the saved admin data stays "
-                f"in {ADMIN_BACKUP_DIR}\\ for a manual `git worktree repair`"
-            )
-        if saved_roots and not saved_roots & set(_root_commits(run, repo)):
-            return (
-                f"restored, but a different repository is now at {repo}; nothing was written "
-                f"into it (the saved admin data stays in {ADMIN_BACKUP_DIR}\\)"
-                + _detach_pointer(restored)
-            )
-        if not _posix_eq(admin.parent.parent, repo / ".git"):
-            return "restored, but the saved admin path is not inside that repository"
-        if admin.exists() and not (
-            _admin_owned_by(admin, restored) and _same_head(admin, backup / "admin")
-        ):
-            # Not the entry we removed: `git worktree add` reused the freed admin name for
-            # ANOTHER worktree (A3 review, F2), or another worktree was added at this very path
-            # and later deleted, leaving its own HEAD and index here (A3b review, N6). Repairing
-            # would mix the two. Write nothing, keep our backup, and detach our pointer so git
-            # run in this folder cannot read or write that other worktree's index and HEAD.
-            return (
-                f"restored, but {admin} now belongs to another worktree; nothing was written "
-                f"(the saved admin data stays in {ADMIN_BACKUP_DIR}\\ for a manual repair)"
-                + _detach_pointer(restored)
-            )
-        if not admin.exists():
-            admin.parent.mkdir(exist_ok=True)  # `.git/worktrees`, inside a repository we checked
-            assert_not_real_profile_under_pytest(
-                admin, operation="restore a worktree admin dir into"
-            )
-            shutil.copytree(backup / "admin", admin)
-        _remove_tree(backup)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"restored, but the git admin dir could not be put back ({exc})"
-    # `repair` rewrites EVERY linked worktree of the repository into the configured path style:
-    # with `worktree.useRelativePaths=true` it rewrote another worktree's `.git` file and admin
-    # `gitdir` (A4 review, F3). With the setting forced off it only fixes links that are broken.
-    result = run(
-        ("-c", "worktree.useRelativePaths=false", "worktree", "repair", str(restored)), repo
-    )
-    if result.rc != 0:
-        return (
-            f"restored, but git worktree repair failed (rc {result.rc}): {result.err.strip()[:160]}"
+        repo, admin = Path(repo_text), Path(admin_text)
+        saved = backup / "admin"
+    elif named is None or [p.name.lower() for p in list(named.parents)[:2]] != [
+        "worktrees",
+        ".git",
+    ]:
+        raise _NotConnectedError("restored, but its .git pointer does not name a worktree entry")
+    else:
+        repo, admin = named.parents[2], named
+    if not (repo / ".git").exists():  # first: a moved-away repo gets its own, true message
+        raise _NotConnectedError(f"restored, but the repository is no longer at {repo}")
+    if repo_excluded(repo):
+        raise _NotConnectedError(f"restored, but {_REPO_EXCLUDED_NOTE}")
+    if repo_excluded(restored):  # `repair <restored>` makes git touch the worktree itself too
+        raise _NotConnectedError(
+            "restored, but the restored worktree is, is inside or holds an excluded project, so "
+            "git was not run and nothing was changed in the repository"
         )
-    listed = _list_worktrees(run, repo)
+    if not (repo / ".git").is_dir():
+        raise _NotConnectedError(f"restored, but the repository is no longer at {repo}")
+    if roots:
+        asked = run(("rev-list", "--max-parents=0", "--all"), repo)
+        if asked.rc != 0:
+            raise _NotConnectedError(
+                f"restored, but git could not say whether {repo} is still the same repository "
+                f"(rc {asked.rc}); nothing was written into it"
+            )
+        if not set(roots) & {line.strip() for line in asked.out.splitlines()}:
+            raise _NotConnectedError(
+                f"restored, but a different repository is now at {repo}; nothing was written "
+                f"into it"
+            )
+    if not _posix_eq(admin.parent, repo / ".git" / "worktrees"):
+        raise _NotConnectedError("restored, but the saved admin path is not inside that repository")
+    if named is None or not _posix_eq(named, admin):
+        raise _NotConnectedError("restored, but its .git pointer does not name its saved entry")
+    return _Entry(repo, admin, saved)
+
+
+def _connect(restored: Path, entry: _Entry, run: GitRunner) -> str | None:
+    """Put the entry back, then the pointer. From the moment it is there git keeps the entry: the
+    folder has a `.git`, the placeholder."""
+    admin = entry.admin
+    taken = _NotConnectedError(
+        f"restored, but {admin} is incomplete or now belongs to another worktree; nothing was "
+        "written into it"
+    )
+    if not os.path.lexists(admin):
+        if entry.saved is None:
+            raise _NotConnectedError(f"restored, but git has removed its entry {admin} meanwhile")
+        _build_entry(entry, entry.saved)
+    elif not entry.is_of(restored):
+        # Not the entry we removed: `git worktree add` reused the freed admin name for ANOTHER
+        # worktree (A3 review, F2), or another worktree was added at this very path and later
+        # deleted, leaving its own HEAD and index here (A3b review, N6).
+        raise taken
+    elif entry.saved is not None:
+        # Up to 1.4.0 build 22 the removal could stop halfway when the worktree was vaulted.
+        _copy_entry(entry.saved, admin)
+    if not entry.is_of(restored):
+        raise taken
+    reattach_pointer(restored)
+    listed = _list_worktrees(run, entry.repo)
+    if not entry.is_of(restored):  # only somebody's own hand gets here
+        raise taken
     if listed is None or not any(_posix_eq(w.path, restored) for w in listed):
-        return "restored, but git does not list the worktree after repair"
+        return "restored, but git does not list the worktree" + (
+            f"; our copy stays in {ADMIN_BACKUP_DIR}\\" if entry.saved is not None else ""
+        )
+    if entry.saved is None:
+        return None
+    try:
+        _remove_tree(restored / ADMIN_BACKUP_DIR)
+    except (OSError, ValueError) as exc:
+        return (
+            f"restored and connected, but our copy in {ADMIN_BACKUP_DIR}\\ could not be removed "
+            f"completely ({exc})"
+        )
     return None
+
+
+def _copy_entry(saved: Path, target: Path) -> None:
+    assert_not_real_profile_under_pytest(target, operation="restore a worktree admin dir into")
+    # Not git's lock files: one it has finished with since would block every commit.
+    shutil.copytree(
+        _extended(saved),
+        _extended(target),
+        ignore=shutil.ignore_patterns("*.lock"),
+        copy_function=_copy_if_missing,
+        dirs_exist_ok=True,
+    )
+
+
+def _build_entry(entry: _Entry, saved: Path) -> None:
+    """The entry appears whole in one step, or not at all: Windows refuses the rename when the name
+    was taken meanwhile."""
+    assert_not_real_profile_under_pytest(entry.repo, operation="build a git admin entry in")
+    building = entry.repo / ".git" / f"reclaim-{uuid.uuid4().hex[:8]}"
+    try:
+        _copy_entry(saved, building)
+        entry.admin.parent.mkdir(exist_ok=True)  # inside a repository we checked
+        _rename_patiently(_extended(building), _extended(entry.admin))
+    except OSError:
+        with contextlib.suppress(OSError, ValueError):
+            _remove_tree(building)
+        raise
 
 
 def is_agent_candidate(category_group: str, category: str) -> bool:

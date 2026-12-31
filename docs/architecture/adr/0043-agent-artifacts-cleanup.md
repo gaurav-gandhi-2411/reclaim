@@ -254,3 +254,34 @@ A tenth, very narrow review of the addendum-9 regex change, checked against real
 - **Several headers before a key.** Git honours `[core][core] worktree = <path>` and a `]` inside a quoted subsection name (`[remote "a]b"] url = ...`). The key prefix allowed only one header without quotes, so such a value naming an excluded project was missed. Only a hand edit produces either form.
 - **Linear value capture.** The lazy value capture was quadratic on a long run of blanks inside a value (32,000 spaces took 10 s). The capture is now greedy, up to the last non-blank character.
 - **Review stops here.** These lines got targeted mutants and the full verify, but no eleventh review. Ten independent reviews have run. Three of the last four passed for data safety, and the fourth (A8) failed on a robustness crash in a fix, with no data at risk. The changes since are small, read-only exclusion matching, each pinned by a test that fails on the head before it.
+
+## Addendum (2026-12-31): the pointer is connected last
+
+Until now a restored worktree came back with its `.git` pointer in place, and its git entry was put back afterwards. If another worktree had been given the same entry name meanwhile, git run in the folder used the other one's index and HEAD until the pointer was renamed, and for good when Reclaim was ended in between.
+
+**Decision.** The files always come back; git is connected only when it is proven safe. In this order:
+
+1. In the vault, `.git` is renamed to `.git.reclaim-detached`, and a placeholder takes its place: a pointer to a path below itself, which can never exist. A move that fails puts the pointer back.
+2. The folder moves back.
+3. The saved entry is built under another name inside `.git`, flushed to the disk and renamed into place in one step, which Windows refuses when the name is taken.
+4. The entry's path and HEAD are compared with ours. Then the pointer replaces the placeholder in one step.
+5. `git worktree list` and a second comparison check the result. Then our copy goes.
+
+Whatever fails, the placeholder stays or comes back, our copy stays in the folder and the log says why. Restoring the batch again tries again. Only when the pointer itself cannot be renamed it stays as it is; the log then says not to run git in the folder.
+
+**Why a placeholder and not simply no `.git`.** A worktree often lies inside its repository (`.claude/worktrees/x`). Without any `.git`, git goes on to the repository around it: `git reset --hard` in the folder threw away uncommitted work of the main checkout. And git counts an entry as dead when its folder has no `.git`, so `git worktree prune` dropped it. With the placeholder git refuses to work in the folder and keeps the entry.
+
+**Consequences.**
+
+- `git worktree repair` is not run any more. The pointer and the entry are put back byte for byte at the same places, and `repair` could change other worktrees.
+- A worktree with relative links (`worktree.useRelativePaths`) is recognised as the owner of its entry. Before, its entry was never saved.
+- A folder whose repository is away (a drive that is not connected) comes back disconnected. Restoring the batch again, once the repository is there, connects it.
+- If Reclaim is ended between steps 2 and 4, the files are back and disconnected. Restoring the batch again finishes the job; a folder `.git/reclaim-<8 characters>` can stay behind and may be deleted.
+- The note is in the log only, as before; the restore reports success, because the files are back.
+- Without a saved copy (the entry was kept because it held a commit that is on no remote), only the entry's path can be compared, not its HEAD.
+- Somebody who deletes the entry by hand and gives its name to another worktree within the milliseconds between steps 4 and 5 is noticed only after the pointer is back; it is then put aside again.
+
+**Rejected.**
+
+- *Entry first, then the folder, else it stays in the vault.* An entry whose folder is missing counts as dead for git, so `git worktree prune` or `git gc` during a slow move deleted it, and with it the last copy of the index. A lasting failure (no write access to `.git`) kept the folder in the vault until the retention period deleted it. Undoing the entry could remove one that another program had made at the same path.
+- *Git's own `locked` file in the entry, and no `.git` in the folder.* It protected the entry, but not the main checkout around the folder, and not an entry without a saved copy.
