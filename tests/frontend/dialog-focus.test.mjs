@@ -47,15 +47,55 @@ for (const dialog of dialogs) {
     }
     assert.equal(press("Tab", true), true, "backwards it must not leave the dialog");
     assert.ok(dialog.contains(document.activeElement) && document.activeElement !== title);
+    const last = document.activeElement;
+    assert.equal(press("Tab"), true, "nor forwards from the last control");
+    const first = document.activeElement;
+    assert.ok(dialog.contains(first) && (first !== last || dialog.querySelectorAll("button").length === 1));
+    for (const backwards of [false, true]) {
+      document.activeElement.blur(); // what a click on plain text does
+      assert.equal(press("Tab", backwards), true);
+      assert.equal(document.activeElement, backwards ? last : first);
+    }
     dialog.hidden = true;
     await settle();
     assert.equal(document.activeElement, opener);
   });
 }
 
+test("Escape closes every dialog", async () => {
+  // The buttons' own handlers are wired by the page's start, which does not run here.
+  const script = readFileSync(new URL("../../src/reclaim/api/static/app.js", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const list = script.slice(script.indexOf("const DIALOG_ESCAPE_CLOSE_BUTTON_IDS"));
+  for (const dialog of dialogs) {
+    const id = list.slice(0, list.indexOf("};")).match(new RegExp(`"${dialog.id}": "([^"]+)"`))?.[1];
+    if (dialog.id === "first-run-overlay") {
+      assert.equal(id, undefined, "it has nothing to cancel, so it is only hidden");
+    } else {
+      assert.ok(dialog.contains(document.getElementById(id)), dialog.id);
+    }
+    dialog.hidden = false;
+    await settle();
+    let clicked = null;
+    if (id) document.getElementById(id).addEventListener("click", () => (clicked = id), { once: true });
+    press("Escape");
+    assert.equal(id ? clicked : dialog.hidden, id ?? true, dialog.id);
+    dialog.hidden = true;
+    await settle();
+  }
+});
+
+test("the Move dialog gives focus back to the button that opened it", () => {
+  const script = readFileSync(new URL("../../src/reclaim/api/static/app.js", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const body = script.slice(script.indexOf("async function planRelocate("));
+  const steps = ["button.disabled = false;", "button.focus();", "openRelocateDialog(plan);"].map((s) => body.indexOf(s));
+  assert.ok(steps[0] > 0 && steps[0] < steps[1] && steps[1] < steps[2], String(steps));
+});
+
 test("no opener moves the focus itself: the way back would be lost", () => {
-  const script = readFileSync(new URL("../../src/reclaim/api/static/app.js", import.meta.url), "utf8");
-  for (const name of ["openPowerModeDialog", "openRelocateDialog", "openRelocateDeleteDialog"]) {
+  const script = readFileSync(new URL("../../src/reclaim/api/static/app.js", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const openers = [...script.matchAll(/^(?:async )?function (\w*(?:open\w*Dialog|Confirm\w*Dialog)\w*)\(/gm)].map((m) => m[1]);
+  assert.ok(openers.length >= 4, openers.join());
+  for (const name of openers.filter((n) => !/^(close|initDialog)/.test(n))) {
     const at = script.indexOf(`function ${name}(`);
     assert.ok(at > 0, name);
     assert.ok(!script.slice(at, script.indexOf("\n}\n", at)).includes(".focus("), name);

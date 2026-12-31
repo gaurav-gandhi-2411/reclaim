@@ -2054,10 +2054,12 @@ function initDialogKeyboardBehavior() {
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const atStart = [first, document.getElementById(dialog.getAttribute("aria-labelledby"))];
-      if (event.shiftKey && atStart.includes(document.activeElement)) {
+      // A click on plain text takes focus out of the dialog without a sign of it.
+      const outside = !dialog.contains(document.activeElement);
+      if (event.shiftKey && (outside || atStart.includes(document.activeElement))) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && (outside || document.activeElement === last)) {
         event.preventDefault();
         first.focus();
       }
@@ -4097,6 +4099,9 @@ async function planRelocate(source, button) {
       method: "POST",
       body: JSON.stringify({ source }),
     });
+    // A disabled button loses focus: give it back, so that the dialog knows where to return to.
+    button.disabled = false;
+    if (document.activeElement === document.body) button.focus();
     openRelocateDialog(plan);
   } catch (err) {
     showRelocateResult("error", "Could not check this move", err.message);
