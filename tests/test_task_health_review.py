@@ -203,19 +203,33 @@ def test_the_retry_budget_is_bounded_and_the_tmp_file_is_removed_on_failure(
 
 def test_concurrent_writers_never_share_a_tmp_name(tmp_path: Path) -> None:
     seen: set[str] = set()
-    real = task_health.tempfile.mkstemp
+    real = Path.replace
 
-    def spy(*a: object, **k: object) -> tuple[int, str]:
-        fd, name = real(*a, **k)  # type: ignore[arg-type]
-        seen.add(name)
-        return fd, name
+    def spy(self: Path, target: Path) -> Path:
+        seen.add(self.name)
+        return real(self, target)
 
     import unittest.mock as mock
 
-    with mock.patch.object(task_health.tempfile, "mkstemp", spy):
+    with mock.patch.object(Path, "replace", spy):
         task_health.record_run("disk_check", "ok", ok=True, directory=tmp_path)
         task_health.record_run("disk_check", "ok", ok=True, directory=tmp_path)
     assert len(seen) == 2
+
+
+def test_a_folder_that_refuses_new_files_is_asked_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`tempfile.mkstemp` would go on for hours, and whoever waits for the write with it."""
+    asked: list[str] = []
+
+    def refuse(self: Path, mode: str = "r", *_a: object, **_k: object) -> object:
+        asked.append(f"{self.name} {mode}")
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(Path, "open", refuse)
+    assert not task_health.record_run("disk_check", "ok", ok=True, directory=tmp_path)
+    assert len(asked) == 1 and asked[0].endswith(".tmp x")
 
 
 def test_read_retries_a_transient_permission_error(

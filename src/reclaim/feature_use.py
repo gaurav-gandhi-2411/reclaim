@@ -35,6 +35,7 @@ _BY_ROUTE = {
     ("POST", "/api/mcp/approvals/{approval_id}/approve"): "assistant",
 }
 FEATURES = frozenset(_BY_ROUTE.values())
+_STARTS_WORK = frozenset({"/api/clean/regenerable", "/api/ai/analyze"})  # 202 when they do
 
 _lock = threading.Lock()  # one dashboard per PC writes this file, from several threads
 
@@ -44,8 +45,8 @@ def of_request(method: str, route: str, status: int, *, preview: bool = False) -
     preview, which the page wants before every real run."""
     if preview or not 200 <= status < 300:
         return None
-    if route == "/api/clean/regenerable" and status != 202:
-        return None  # 200 is the preview, which the page asks for by itself
+    if method == "POST" and status == 200 and route in _STARTS_WORK:
+        return None  # nothing was started: a preview, or the AI parts are not installed
     return _BY_ROUTE.get((method, route))
 
 

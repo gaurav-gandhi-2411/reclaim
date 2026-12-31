@@ -6,10 +6,10 @@ from pathlib import Path
 
 import structlog
 from fastapi import FastAPI, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -177,8 +177,11 @@ def create_app(
             request.method, route, response.status_code, preview=preview
         )
         if feature is not None:
-            # Beside the log: `data/logs` in an installed app, a test's own folder in a test.
-            await run_in_threadpool(feature_use.record, resolved_log_path.parent, feature)
+            # After the answer is out, so a slow disk never keeps the user waiting. Beside the log:
+            # `data/logs` in an installed app, a test's own folder in a test.
+            response.background = BackgroundTask(
+                feature_use.record, resolved_log_path.parent, feature
+            )
         return response
 
     policy = LocalOriginPolicy(host=host, port=port)
@@ -197,6 +200,12 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index(request: Request) -> HTMLResponse:
+        # Another website can load this address as a picture, and a browser can fetch it ahead.
+        # Neither is the user opening it.
+        request.state.preview = (
+            request.headers.get("sec-fetch-dest", "document") != "document"
+            or "sec-purpose" in request.headers
+        )
         return _templates.TemplateResponse(
             request,
             "index.html",
