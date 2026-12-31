@@ -1724,7 +1724,11 @@ def after_restore(
     again. `repo_excluded` (see `repo_guard`) is required: no git runs in, and nothing is written
     into, a repository that is or holds an excluded project (`meta.json` is untrusted input)."""
     assert_not_real_profile_under_pytest(restored, operation="restore git admin data into")
-    if _pointer_of(restored) is None and not (restored / ADMIN_BACKUP_DIR).is_dir():
+    if (
+        _pointer_of(restored) is None
+        and not (restored / ADMIN_BACKUP_DIR).is_dir()
+        and not is_disconnected(restored)
+    ):
         return None
     detach_pointer(restored)
     try:

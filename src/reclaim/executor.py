@@ -2785,7 +2785,12 @@ def resolve_restorable_entries(
 
 
 def _connect_worktree(restored: Path, safety: SafetyValidator) -> None:
-    note = agent_artifacts.after_restore(restored, repo_excluded=agent_artifacts.repo_guard(safety))
+    try:
+        note = agent_artifacts.after_restore(
+            restored, repo_excluded=agent_artifacts.repo_guard(safety)
+        )
+    except Exception as exc:  # the files are back, and the rest of the batch must follow
+        note = f"restored, but git could not be connected ({type(exc).__name__})"
     if note is not None:
         logger.warning("executor.agent_worktree_repair_note", path=str(restored), note=note)
 

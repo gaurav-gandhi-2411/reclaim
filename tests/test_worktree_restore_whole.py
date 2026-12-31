@@ -648,3 +648,28 @@ def test_a_forged_note_and_pointer_never_write_into_another_repository(
     assert list((victim / ".git" / "worktrees").iterdir()) == []
     assert {f: f.read_bytes() for f in victim.rglob("*") if f.is_file()} == before
     _back_without_git(setup)
+
+
+def test_a_note_that_cannot_be_parsed_never_stops_the_rest_of_the_batch(
+    setup: Setup,  # noqa: F811
+) -> None:
+    """Such a note raises a `RecursionError`. It ended the restore at the worktree, each time."""
+    found = _detect(setup)
+    batch = _apply(setup, [found[aa.CAT_WORKTREE], found[aa.CAT_CLONE]])
+    vaulted = next(i.vault_path for i in batch.items if i.category == aa.CAT_WORKTREE)
+    assert vaulted is not None and not setup.clone.exists()
+    (vaulted / aa.ADMIN_BACKUP_DIR / "meta.json").write_text("[" * 200_000, encoding="utf-8")
+    for _ in range(2):
+        assert _restore(setup, batch.batch_id).files_failed == 0
+        assert (setup.clone / ".git").is_dir()
+        assert (setup.wt / "README.md").is_file() and aa.is_disconnected(setup.wt)
+
+
+def test_a_folder_that_lost_its_pointer_is_not_called_connected(
+    setup: Setup,  # noqa: F811
+) -> None:
+    _batch, vaulted, _admin = _vaulted(setup)
+    assert aa.detach_pointer(vaulted)
+    (vaulted / aa.DETACHED_POINTER).unlink()
+    shutil.rmtree(vaulted / aa.ADMIN_BACKUP_DIR)
+    assert "does not name" in str(aa.after_restore(vaulted, repo_excluded=lambda _p: False))

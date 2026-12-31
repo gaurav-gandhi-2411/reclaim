@@ -281,6 +281,9 @@ Whatever fails, the placeholder stays or comes back, our copy stays in the folde
 - Without a saved copy (the entry was kept because it held a commit that is on no remote), only the entry's path can be compared, not its HEAD. The same goes for a copy whose note was cut off. An entry that another worktree made at the very same path would then be taken for ours; nothing is written into it, and our copy stays.
 - A disk that is full from the first moment leaves the pointer in place. The files are back and our copy stays, but a second restore does not try git again; before this change none ever did.
 - Ended right after step 4, a folder `.git.reclaim-none` can stay in the worktree. It may be deleted.
+- A worktree whose entry was kept in the repository, and whose repository is excluded before the restore, comes back disconnected. Before, git went on working there. It stays so until the exclusion is gone and the batch is restored again.
+- When only `git worktree list` fails in step 5, the folder stays connected and our copy stays in it; a second restore leaves both as they are.
+- `git worktree repair` in the main checkout connects such a folder as well. `.git.reclaim-detached` and `.git.reclaim-none` then stay and may be deleted.
 - Somebody who deletes the entry by hand and gives its name to another worktree within the milliseconds between steps 4 and 5 is noticed only after the pointer is back; it is then put aside again. After step 5 it is not noticed.
 
 **Rejected.**
