@@ -732,6 +732,47 @@ def test_an_admin_entry_with_an_open_file_stays_whole(setup: Setup, held: str) -
     assert content() == before
 
 
+def test_a_brief_hold_on_the_admin_entry_is_waited_out(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    scanner = (admin / "HEAD").open("rb")
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            scanner.close()
+
+    monkeypatch.setattr(aa.time, "sleep", sleep)
+    with scanner:
+        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert note is None and waits == [0.05, 0.2]
+    assert not admin.exists()
+
+
+def test_a_restore_does_not_bring_back_a_lock_git_has_finished_with(setup: Setup) -> None:
+    found = _detect(setup)
+    lock = setup.repo / ".git" / "worktrees" / setup.wt.name / "index.lock"
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    with lock.open("wb"):
+        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert note is not None and "NOT removed" in note
+    assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / "index.lock").exists()
+    lock.unlink()
+    shutil.move(str(moved), str(setup.wt))
+    assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
+    assert not lock.exists()
+    commit_file(setup.wt, "after.txt", "x", "after")
+    assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "after"
+
+
 def test_a_restore_fills_a_half_removed_admin_entry_from_our_copy(setup: Setup) -> None:
     """Up to 1.4.0 build 22 a program holding `gitdir` open left half an entry with a readable
     owner and HEAD. The restore must not throw the full copy away."""
@@ -739,6 +780,11 @@ def test_a_restore_fills_a_half_removed_admin_entry_from_our_copy(setup: Setup) 
     admin = setup.repo / ".git" / "worktrees" / setup.wt.name
     (admin / "logs").mkdir(exist_ok=True)
     (admin / "logs" / "HEAD").write_text("reflog of the worktree", encoding="utf-8")
+    kept_ref = Path("refs", "worktree", "keep")
+    (admin / kept_ref).parent.mkdir(parents=True)
+    (admin / kept_ref).write_bytes(
+        (git(setup.wt, "rev-parse", "HEAD").stdout.strip() + "\n").encode()
+    )
     before = {p.relative_to(admin): p.read_bytes() for p in admin.rglob("*") if p.is_file()}
     moved = setup.vault / "manual"
     moved.parent.mkdir(parents=True, exist_ok=True)
@@ -747,12 +793,14 @@ def test_a_restore_fills_a_half_removed_admin_entry_from_our_copy(setup: Setup) 
         aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
     (admin / "logs" / "HEAD").unlink()
     (admin / "commondir").unlink()
+    shutil.rmtree(admin / "refs")
     (admin / "ORIG_HEAD").write_text("newer than our copy", encoding="utf-8")
     (moved / aa.ADMIN_BACKUP_DIR / "admin" / "ORIG_HEAD").write_text("older", encoding="utf-8")
     shutil.move(str(moved), str(setup.wt))
     assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
     assert (admin / "logs" / "HEAD").read_text(encoding="utf-8") == "reflog of the worktree"
     assert (admin / "commondir").read_bytes() == before[Path("commondir")]
+    assert (admin / kept_ref).read_bytes() == before[kept_ref]
     assert (admin / "ORIG_HEAD").read_text(encoding="utf-8") == "newer than our copy"
     assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "initial"
     assert not (setup.wt / aa.ADMIN_BACKUP_DIR).exists()

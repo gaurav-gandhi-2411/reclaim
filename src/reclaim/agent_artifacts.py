@@ -1491,7 +1491,7 @@ def after_vault_move(
         # Out of git's list in one step: Windows refuses the rename while any file in it is open.
         # Deleted in place, such a file left half an entry that a restore took for someone else's.
         doomed = repo / ".git" / f"reclaim-removed-{uuid.uuid4().hex[:12]}"
-        admin.rename(doomed)
+        _rename_patiently(admin, doomed)
     except (OSError, ValueError) as exc:
         return f"could not keep or remove the git admin dir ({exc}); the entry was NOT removed"
     try:
@@ -1505,6 +1505,21 @@ def after_vault_move(
     if listed is None or any(_posix_eq(w.path, original) for w in listed):
         return "git still lists the worktree after its admin entry was removed"
     return None
+
+
+# A scanner that looks into the folder at this very moment lets go within a second.
+_RENAME_WAITS_S = (0.05, 0.2, 0.5)
+
+
+def _rename_patiently(source: Path, target: Path) -> None:
+    for wait in _RENAME_WAITS_S:
+        try:
+            source.rename(target)
+        except PermissionError:
+            time.sleep(wait)
+        else:
+            return
+    source.rename(target)
 
 
 def _remove_tree(folder: Path) -> None:
@@ -1608,9 +1623,9 @@ def after_restore(
             # would mix the two. Write nothing, keep our backup, and detach our pointer so git
             # run in this folder cannot read or write that other worktree's index and HEAD.
             return (
-                f"restored, but {admin} now belongs to another worktree; nothing was written "
-                f"(the saved admin data stays in {ADMIN_BACKUP_DIR}\\ for a manual repair)"
-                + _detach_pointer(restored)
+                f"restored, but {admin} is incomplete or now belongs to another worktree; nothing "
+                f"was written (the saved admin data stays in {ADMIN_BACKUP_DIR}\\ for a manual "
+                "repair)" + _detach_pointer(restored)
             )
         assert_not_real_profile_under_pytest(admin, operation="restore a worktree admin dir into")
         if not admin.exists():
@@ -1618,9 +1633,14 @@ def after_restore(
             shutil.copytree(backup / "admin", admin)
         else:
             # Up to 1.4.0 build 22 its removal could stop halfway when the worktree was vaulted,
-            # and our copy is about to go: put back what is missing, never over a file there.
+            # and our copy is about to go: put back what is missing, never over a file there. Not
+            # git's lock files: one it has finished with since would block every commit.
             shutil.copytree(
-                backup / "admin", admin, copy_function=_copy_if_missing, dirs_exist_ok=True
+                backup / "admin",
+                admin,
+                ignore=shutil.ignore_patterns("*.lock"),
+                copy_function=_copy_if_missing,
+                dirs_exist_ok=True,
             )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
