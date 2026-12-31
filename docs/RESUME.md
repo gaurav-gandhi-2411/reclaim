@@ -610,6 +610,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
 - 31 Dec 18:30 checkpoint 55.
   - **Hardening: `fix/worktree-repair-despite-leftover` (`d08941f`), local, in review.** After the restore of a git worktree, a copy of ours that could not be removed made the app skip `git worktree repair` and say the admin folder was not back. The repair runs now. After a vault move, a half-removed admin folder is no longer called "NOT removed". 93 tests in both files pass, four new tests fail with the old code, five of five planted faults are caught. VERIFIED.
   - It is built on the release branch and stays out of #336, so #336 keeps its green checks. Its PR is opened after #336 is merged. The full suite has not run on it yet.
+- 31 Dec 19:30 checkpoint 56.
+  - **`fix/worktree-repair-despite-leftover` is at `6d70ad7`, pushed, no PR yet.** Two review rounds, both reviewers: safe to merge. They found two older faults, both reproduced and fixed:
+    - A program holding a file open in git's admin folder left half of it behind when a worktree was vaulted. A restore could then lose the reflog, or take the rest for another worktree's and detach the folder from git. The folder is now renamed aside in one step, which Windows refuses while a file in it is open, and deleted after that. A brief hold is waited out for up to 0.75 s.
+    - A restore that finds half an entry fills in what is missing from our copy, never over a file that is there and without git's lock files.
+  - The full suite on the version before (`947cc6d`) had **1 failure** and 5,773 passes: a new helper wrote files without the profile guard that tests require. Fixed. The suite runs again on `6d70ad7`; the result follows.
+  - Known limit: half an entry from build 22 or older without `HEAD` or `gitdir` is still refused. The full copy is kept.
+  - Build 22 does not have these fixes. They only matter for git worktrees moved into the vault.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
