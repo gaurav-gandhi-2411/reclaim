@@ -653,6 +653,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **For test installers:** Setup closes any window of the class `DiskSpaceTrayWindow`, also the tray of the real app. A test installer needs its own class name; `tools\\unintest_build.py` does that.
   - **Next:** findings, full suite on the four together, release PR, build 22 on 1 January.
 
+- **31 Dec 22:20, checkpoint 61.**
+  - **Worktree restore, new design (`fix/worktree-connected-last`, `9df46c5`, on #343):** the review of `fix/worktree-restored-whole` found three ways to lose data (entry pruned during the move and the backup deleted after it; the undo removing a newer worktree's entry; lasting errors keeping the folder in the vault until the purge). That branch is dropped, not pushed. Now: pointer renamed in the vault, files always back, entry in place under git's `locked` file, pointer last. 24 new and 104 existing tests pass. First review running.
+  - **Exclusion entries (`8ef7c51`):** the review found `./re:(old` raising an error, `/*` protecting every drive, two quoted folders protecting neither. One final check for every added reading; split first, then read. 171 tests pass. Recheck and data-safety pass running.
+  - **Uninstaller (`30797f1`):** review and data-safety pass: safe. The whole script is pinned now; seven faults that got past the pins by name are caught. Older points for later: tasks are removed after the kill, so one can start in those seconds; the kill also ends another copy's processes.
+  - **`test/checks-that-could-stop` (`f2a35c6`):** two test gaps from the audit closed.
+  - **Scratch:** 396 folders deleted, 69 more running, 176 entries (2.41 GiB) without proof of origin listed for GG.
+  - **Next:** reviews, full suite on all branches together, release PR, build 22 on 1 January.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
