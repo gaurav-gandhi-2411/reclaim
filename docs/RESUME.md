@@ -565,6 +565,15 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Both fixes proved with real installs of the test copy** (upgrade, uninstall, install again: 17 of 17 checks). An earlier attempt failed 2 checks because the first faulty Setup had already registered the data files with the uninstaller; repeated from a clean state. VERIFIED.
   - **Reading of "one install per day":** it is counted for the real app (build 21, 09:34). The separate test copy was installed several times today and is not counted. It will be removed before Sunday 3 January, 10:00.
   - **Running:** the full suite on the private branch with the picture and the guard; two reviews of #339 and #340.
+- 31 Dec 14:25. Checked the first-run text "dev-environment folders stay off by default" against the settings: `dev_artifacts` is enabled in the file, but safe mode, the default, forces it off. The text is right, nothing to change. VERIFIED by reading the code.
+- 31 Dec 14:55 checkpoint 48.
+  - **#337 merged by the session as `f82f96d`** (gate passed, all checks green, main's CI green on `75e3113` before it). VERIFIED.
+  - **Full suite on the private branch with the notification picture and the installer guard: 5,846 passed, 0 failed, 52 skipped, 5,898 of 5,898 run.** VERIFIED (job `verify31s`).
+  - **#339, the delete that could leave its folder: rebuilt after two reviews, which both said not to merge the first version.** It removed a folder's own files before its subfolders, so a delete that stopped halfway lost more than before, and a later restore from the vault said it was complete. Now the whole tree is held open before anything goes, and subfolders go before their parent. In the second round both said safe to merge. VERIFIED by the reviewer's stress test, with another process swapping folders for links: files lost outside on main 16 (renames, 12 s) and 573 (in place, 12 s), with the change 0 and 0 (25 s each). 23 planted faults, all caught. Cost: 18,000 files in 9,051 folders 5.1 s instead of 4.2 to 4.4 s. Over the gate's 400 lines, so it goes into the release PR.
+  - **#340, exclusions during the second look at old temp folders:** the reviews found single files, a Temp folder behind a junction, and exclusions written without `/*`. All closed. 8 planted faults, all caught.
+  - **#341, new, on top of #339:** the cleanup of a failed move and two removals of a git admin folder use the same walk. The weekly cleaner had the weakness as well; #327 already guards it, checked with three tests, so nothing was added there.
+  - **An older weakness, noted, not changed:** if the purge of a vault item stops halfway and the user restores the item, the restore reports the full size although files are missing. #339 makes it rarer. It belongs on the hardening list.
+  - **Running:** the full suite on release branch + main + #339, #340, #341 (`33e7657`); a last look by both reviewers at the final commits; CI.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
