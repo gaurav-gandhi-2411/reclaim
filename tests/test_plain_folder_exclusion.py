@@ -105,6 +105,22 @@ def test_reached_through_a_junction(tmp_path: Path, mine: Path) -> None:
     assert root_exclusion(link / "sess", (pattern,))[0] == pattern
 
 
+@pytest.mark.parametrize("form", FORMS)
+def test_something_in_it_is_not_looked_at(
+    monkeypatch: pytest.MonkeyPatch, mine: Path, form: str
+) -> None:
+    """The text decides: asking for the real path would already touch the excluded folder."""
+    pattern = form.format(mine.as_posix(), mine.parent.as_posix())
+    safety = SafetyValidator(_config(mine, [pattern]))
+    looked: list[Path] = []
+    monkeypatch.setattr("reclaim.safety._canonical_path", lambda p: looked.append(p) or p)
+    monkeypatch.setattr("reclaim.safety._also_resolved", lambda p: looked.append(p))
+    for path in (mine / FILES[0], mine / "Temp" / "sess"):
+        assert safety.path_exclusion(path) is not None
+        assert safety.exclusion_match(path) is not None
+    assert looked == []
+
+
 def test_a_new_list_is_not_answered_from_the_old_one(
     monkeypatch: pytest.MonkeyPatch, mine: Path
 ) -> None:
@@ -128,7 +144,7 @@ def test_the_list_holds_the_contents_of_a_plain_folder() -> None:
             " ",
             "*/",
             "\\\\?\\D:\\e",
-            "//?/UNC/s/f",
+            "//?/unc/s/f",
         ],
     )
     assert written_exclusion_patterns(config) == [
