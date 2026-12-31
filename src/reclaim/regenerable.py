@@ -1418,6 +1418,7 @@ def _surely_guards(entry: os.DirEntry[str], patterns: Sequence[str]) -> bool:
         return False
     if not _is_plain_dir(entry):
         return True
+    require_exclusions(patterns, "look into a temp folder")
     stack = [entry.path]  # straight down first: that is where the nearest file is
     looked = 0
     while stack and looked < (1 if name == ".git" else _FIRST_LOOK_FOLDERS):
