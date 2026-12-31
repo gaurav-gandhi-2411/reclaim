@@ -61,7 +61,10 @@ def test_the_script_as_a_whole_is_the_one_that_was_proved() -> None:
     After a change that the parts above do not need new installs for, only renew this value."""
     script = (Path(__file__).parent.parent / "packaging" / "reclaim.iss").read_text("utf-8")
     lines = [ln.strip() for ln in script.splitlines()]
-    kept = [ln for ln in lines if ln and not ln.startswith(("//", ";", "#define MyAppVersion "))]
+    version = re.compile(r'#define MyAppVersion "[\d.]+"')  # more on that line can add a section
+    kept = [
+        ln for ln in lines if ln and ln[0] != ";" and ln[:2] != "//" if not version.fullmatch(ln)
+    ]
     now = hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()[:16]
     assert now == "06d6cc780d1f8082", f"the installer script changed: {now!r}"
 
@@ -75,6 +78,15 @@ def test_the_app_is_ended_only_after_the_user_has_confirmed() -> None:
     assert code.count("EndRunningApp();") == 2  # its own line and this one
     assert step.index("= usUninstall then") < step.index("EndRunningApp();")
     assert step.index("EndRunningApp();") < step.index("UnregisterDiskSpaceTask();")
+
+
+def test_the_data_goes_only_after_a_yes_that_is_not_the_default() -> None:
+    """Says so without a pinned value, which somebody could simply renew."""
+    code = "\n".join(line.split("//")[0] for line in installer_script().splitlines())
+    assert code.count("DelTree(") == 1
+    step = _part("CurUninstallStepChanged")
+    silent, question = step.index("UninstallSilent"), step.index("MB_DEFBUTTON2")
+    assert silent < question < step.index("IDYES") < step.index("DelTree(")
 
 
 def test_no_task_is_deleted_without_an_owner() -> None:
