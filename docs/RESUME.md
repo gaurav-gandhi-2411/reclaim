@@ -634,6 +634,16 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **The owner's list of names is narrower than the written rule:** `fr en ...`, `intent router` with a space, and names that end in `fr-en` are not covered. The index has no such name (0 of 2,133,422 rows). VERIFIED. An optional step for the owner; the installed settings were not changed.
   - **Follow-up for the restore race: `fix/worktree-restored-whole` (`841a95b`), local, in review.** The git entry goes back first, in one rename; if it cannot, the folder stays in the vault and is reported as not restored. Two of my first attempts were wrong and caught by tests: the exclusion check could not look at a folder that was not back yet and called every worktree excluded. The full suite has not run on it.
   - **Scratch:** 395 folders of mine (114.6 GiB by the inventory) are being deleted from a list checked in a separate step.
+- **31 Dec 21:30, checkpoint 59 (GG's seven reviewer notes of 21:03).** Answers in section 00 of the review pack, incident note at its top.
+  - **Rule since 21:03:** the session merges nothing that touches deleting, exclusions, the uninstaller or the migration, whatever the gate allows.
+  - **Rows inside excluded folders, 27 Dec:** 36,485 in 969 folders, split per project; the parts add up. VERIFIED.
+  - **Reads in the siblings:** git did not run there, duplicate reads possible, nothing written; "last opened" dates cannot be ruled out.
+  - **Exclusion list as build 22 sees it:** covers all 1,799 recorded paths and `D:\\shipdoc`. VERIFIED.
+  - **Smoke 1d and 1e pass** on the packaged test copy; only the visible notification is left for GG.
+  - **Audit of 15 own merges:** missing steps on #324 done (sound at `529ac56`; three older uninstaller weaknesses become a PR); #337, #325, #334, #333, #328, #322, #317, #316 running.
+  - **Main's CI on `3d8b698` is green.**
+  - **New branches, not pushed:** `fix/worktree-restored-whole` (`841a95b`), `fix/deny-entries-that-match` (`b6642b9`); both in review, both for the next release PR.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
