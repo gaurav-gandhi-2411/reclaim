@@ -682,6 +682,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **For later:** the dashboard cannot restore a batch a second time once its files are back.
   - **Next:** commit, last look by both reviewers, full suite, #344 ready.
 
+- **1 Jan 01:20, checkpoint 65.**
+  - **Release state `4a88b39` (#344, draft): full suite 5,996 passed, 52 skipped, 0 failed**, 6,048 of 6,048 run; seven of seven CI checks green.
+  - **Worktree restore `41324ef`: the repeated data-safety pass says safe.** Three small points for later, none loses anything: no second try when the disk stayed full from the start (main: the same); two leftover pointer files with our names can make it choose the wrong one (only made by hand); a kill right after connecting leaves `.git.reclaim-none`. Not changed now, since each change needs both reviews and the suite again.
+  - **Build 22:** second scan 524 s; **0 of 2,203,914 rows inside an excluded folder**; frozen suite 12 passed, 3 blocked, 0 failed; warm-up 1,005 s, peak 661 MB, with reviews beside it. Two-hour soak running.
+  - **Scratch:** 14 more folders of mine deleted, checked before, verified gone.
+  - **Next:** last code review, then #344 ready for GG; soak; renamed test copy removed before 3 January, 10:00.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
