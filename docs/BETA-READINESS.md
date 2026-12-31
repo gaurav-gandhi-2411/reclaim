@@ -6,7 +6,7 @@ What must be true before the first public beta under the new name. Written 27 De
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 16 done, 17 open.** Nine of the open ones need a decision or an action by the owner:
+**Today: 17 done, 16 open.** Nine of the open ones need a decision or an action by the owner:
 6, 7, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
 
 ## 1. Name and identity
@@ -41,7 +41,7 @@ registered or posted from this list without the owner.
 | 16 | It was tried on a second PC with other hardware | OPEN | Never done. All measurements are from one PC with 32 GB and SSDs. A PC with 8 GB or a hard disk could behave differently: one candidate run peaked at 1,010 MB. **Known limit (27 Dec 2026): there is no second test PC.** The clean-profile install on this PC (row 15) is the only install test before the beta, so the first testers are the first other hardware | No |
 | 17 | The weekly clean ends well inside its time limit | OPEN | Build 17 took 2,437 s of 2,700 s. #298 stops at 38 minutes and reads far less. The weekly task is on again since build 19; its run on 3 Jan 2027 is the measurement | No |
 | 18 | A growth snapshot on a busy PC is not lost | DONE | ADR-0046 addendum, #306 in `40efd23`, installed as build 19 | |
-| 19 | The tray uses little memory and starts at sign-in | OPEN | It starts at sign-in. Its own memory stays at 19 MB over 8 hours, so nothing leaks; what grew was memory shared with Windows. Since #317 (`b1317ba`) the limit is on its own memory (25 MB). Missing: a build with it, measured for two hours | No |
+| 19 | The tray uses little memory and starts at sign-in | DONE | It starts at sign-in. Installed build 21, 31 Dec, 120 samples over two hours: its own memory 18.9 to 19.5 MB (limit 25, on its own memory since #317), 0.2 s of processor time in all, no more handles at the end than at the start | |
 | 20 | The dashboard is usable in a narrow window | DONE | Below 657 px the header made the page wider than the window, and the first-run screen opened at its end. #330 (`f48d0d1`, 31 Dec) fixes both, measured down to 320 px | |
 | 32 | The weekly clean really empties old Temp folders | OPEN | Found 30 Dec 2026: Windows' own cleaner leaves the folders of old test repositories, and the weekly clean then took each for a repository and kept it. One PC had 6,929, the oldest from 9 October. #327 fixes it and goes into the next weekly release PR. An intact old repository in Temp still stays, on purpose | No |
 
@@ -76,7 +76,7 @@ registered or posted from this list without the owner.
 
 ## Order
 
-1. Merge 10, 13 and 18, build again, finish 14, 17, 19.
+1. Finish 17: the weekly clean of 3 January is the measurement.
 2. While the name is open: 22 and 29.
 3. With the name: 3 and 5 side by side, then 28, 6, 7.
 4. The renamed beta build: 14 again, then 15. 16 stays a known limit until the first testers.

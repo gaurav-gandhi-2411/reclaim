@@ -540,6 +540,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **#326, second independent review:** safe. 23,801 comparisons of old and new code; no difference a caller can reach. One planted fault went unnoticed, in older code: a file that cannot be measured must void the whole measurement before a deletion. The app does that; there is a test now (`06a5621`).
   - **Known, not new:** a folder that is swapped for a junction while it is being measured is followed for the measurement. The deletion has its own checks. Kept as a hardening item.
   - **Running:** the two-hour soak (until about 12:55) and two hours of tray memory. Then the test build under the new name.
+- 31 Dec 12:10 checkpoint 45.
+  - **MERGE LOG: #333 `866d6b3`** (31 Dec, by the session: gate eligible, all seven checks green on `b2fe40e`; main green on `8edfc4e` before). Next: #328, then #326, #337.
+  - **Tray of build 21, two hours:** private memory 18.9 to 19.5 MB in 120 samples (limit 25), 0.2 s of processor time in all. VERIFIED (`evidence/build21/tray-2h.csv`). Beta row 19 is DONE; 17 done, 16 open.
+  - **Disk hygiene on D::** a read-only inventory of `D:\reclaim-build\tmp` came first (526 entries, 167.1 GiB, no link pointing outside). Then, as a separate command, the generated trees of seven finished full-suite runs were deleted (v29d to v29g, v30a, v30b, v31a), each named in its own job log: 696,820 files, 26.9 GiB, 10,312 links removed as links and not entered. Their result files stay. They held fake folders with the excluded projects' names, made by the tests (GG's rule of 28 December). No excluded project was among anything deleted.
+  - **Left alone:** eight similar trees without a job log, `tempfix` (30 GiB, until #336 is merged), and three trees with locked parts.
+  - **Running:** the two-hour soak (until about 12:55). Then the test build under the new name.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
