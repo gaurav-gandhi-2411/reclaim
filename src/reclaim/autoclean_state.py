@@ -111,7 +111,7 @@ def write_state(state: AutoCleanState, path: Path | None = None) -> None:
     """Atomic: temp file in the same directory + `Path.replace` (os.replace), so a crash or a
     concurrent reader sees either the old or the new file, never a torn one. Not
     `tempfile.mkstemp`: on Windows it takes a folder that refuses new files for a name that is
-    taken and tries two billion others, so the weekly clean would never end."""
+    taken and tries two billion others, until Windows ends the weekly clean at its time limit."""
     state_path = path if path is not None else default_state_path()
     assert_not_real_profile_under_pytest(state_path, operation="write the auto-clean state")
     state_path.parent.mkdir(parents=True, exist_ok=True)
