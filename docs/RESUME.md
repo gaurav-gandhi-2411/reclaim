@@ -620,6 +620,20 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
 - 31 Dec 20:00 checkpoint 57.
   - **`fix/worktree-repair-despite-leftover` is ready at `971b13a`.** Full suite: 5,782 passed, 0 failed, 52 skipped, 5,834 of 5,834 run. VERIFIED (job `verify31y`). The last review look found one more gap, closed since: a git lock file came back when the admin folder had been removed whole. The reviewer has not seen that last commit; its new tests fail without it.
   - Its PR is opened after #336 is merged: it is built on #336, and a merge before that would put #336 behind main. It then goes to the owner or through the gate, as the gate decides.
+- 31 Dec 21:00 checkpoint 58.
+  - **#336 merged by the owner** (20:19, `3d8b698`), with #323, #327, #332, #335, #339, #341. Its files are the same as build 22's source (`529ac56`, empty diff). VERIFIED. Main's CI: eval and scale-nightly green, `ci` still running.
+  - **Correction to checkpoint 57:** "ready at `971b13a`" was wrong. The last commit had not been reviewed. The review then found a fault in it (an entry that appears between the check and the copy was merged with ours); fixed in `7eab1c3`. **Rule from now on: nothing is called ready before both the review and the full suite are done on the final commit.**
+  - **#343 (draft)** is that branch: reviewed at `7eab1c3`, full suite there 5,783 passed, 0 failed, 52 skipped, 5,835 of 5,835 run. VERIFIED (job `verify31z`). Brought up to main since (`1f9c371`, no change in content); CI runs.
+  - **The owner's six reviewer notes** are answered in `docs/REVIEW-2027-01-01.md`, section 0. Two things found while answering:
+    - **#342 and #340 were merged with two reviews but without the separate third data-safety pass** that exclusion changes need. Made up for now, on `529ac56`: **both hold, no regression, safe to install.** 12,000 random comparisons, 0 less protected; 22 faults planted, 17 caught, 1 equivalent, 4 show missing tests (real location of a link with a `re:...$` pattern, paths over 240 characters, the detectors' list).
+    - **Excluded folders were listed until 27 December.** Known since ADR-0058, but no report to the owner had said so plainly for this PC.
+  - **Older faults the third pass found, next hardening task.** All need an entry in `[safety] deny`; the owner's list is empty.
+    - `[ ]` in a folder's name is read as a pattern, so the entry protects nothing, without a warning.
+    - `folder/*.*` misses files without a dot.
+    - Relative paths, `%VAR%`, `~`, quotes and stray spaces match nothing, without a warning.
+  - **The owner's list of names is narrower than the written rule:** `fr en ...`, `intent router` with a space, and names that end in `fr-en` are not covered. The index has no such name (0 of 2,133,422 rows). VERIFIED. An optional step for the owner; the installed settings were not changed.
+  - **Follow-up for the restore race: `fix/worktree-restored-whole` (`841a95b`), local, in review.** The git entry goes back first, in one rename; if it cannot, the folder stays in the vault and is reported as not restored. Two of my first attempts were wrong and caught by tests: the exclusion check could not look at a folder that was not back yet and called every worktree excluded. The full suite has not run on it.
+  - **Scratch:** 395 folders of mine (114.6 GiB by the inventory) are being deleted from a list checked in a separate step.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
@@ -1082,7 +1096,8 @@ VERIFIED = command run this session; BELIEVED = inferred.
 
 ### WHEN GG HAS TIME (top of list, per 2026-10-08 steering)
 1. **Excluded projects' transient scratch is the main disk consumer -- decide whether CC may clear finished sessions' scratch for those projects.**
-   Sizes (VERIFIED, first sampler pass 10:50-10:59 IST, `%TEMP%eclaim_soak6-10-08-attrib\sizes.csv`): `%TEMP%\claude\` fr-en-transformer 10.21 GB,
+   Sizes (VERIFIED, first sampler pass 10:50-10:59 IST, `%TEMP%
+eclaim_soak6-10-08-attrib\sizes.csv`): `%TEMP%\claude\` fr-en-transformer 10.21 GB,
    shipdoc-extract 6.52 GB, intent-router 6.18 GB = **22.9 GB**. For comparison NON-excluded: gold-rate-tracker 17.39 GB, review-iq 8.47 GB, gg-portfolio 6.12 GB,
    triage-iq 5.92 GB. I touched none of them (observation only; hard exclusion stands until you decide).
 2. **GG MERGE BATCH** (block below, unchanged: #140, #143, #145, #144, #142, #138, #151, #150, in that order, with retargeting steps).
@@ -1097,12 +1112,15 @@ VERIFIED = command run this session; BELIEVED = inferred.
 alternated pass/fail on identical code (main pass/fail, integration fail/pass) -> load noise, BELIEVED; NOT yet seen passing on a quiet machine.
 
 ### Disk plan (replaces "25 GB or no build")
-- Volume D: has 1,767 GB free (VERIFIED `Get-PSDrive`). The Nuitka build dir is now on D: (`reclaim-wt-intnext\packaginguild` is a junction to `D:eclaim-builduild`,
-  holding the build venv, `.build`, `.dist`), and `NUITKA_CACHE_DIR=D:eclaim-build
+- Volume D: has 1,767 GB free (VERIFIED `Get-PSDrive`). The Nuitka build dir is now on D: (`reclaim-wt-intnext\packaginguild` is a junction to `D:
+eclaim-builduild`,
+  holding the build venv, `.build`, `.dist`), and `NUITKA_CACHE_DIR=D:
+eclaim-build
 uitka-cache` (copy of the 1.4 GB C: cache; the C: copy is left in place). Only the installer
   output and the install land on C:. Note: ccache keys may miss because the build path changed (BELIEVED) -> possibly a cold build (the last cold one took 292 min).
 - Start rule (steering): free C: >= 2x measured peak (~12 GB) with a watchdog, abort < 4 GB. Free was 10.0 GB at start; with the build on D: the C: footprint is the
-  installer + temp, so I started at 10.0 GB and let the watchdog (`D:eclaim-build\watchdog.csv`, 30 s samples, aborts and removes its own partial output below 4 GB)
+  installer + temp, so I started at 10.0 GB and let the watchdog (`D:
+eclaim-build\watchdog.csv`, 30 s samples, aborts and removes its own partial output below 4 GB)
   protect C:. Actual peak footprint is recorded there and will be reported at the end.
 - `uv cache prune` poller (15 min, 24 h): it got the lock on the first try: removed 5,335 files, 229.3 MiB (free 9.93 -> 9.98 GB). Poller finished.
 - Attribution sampler (5 min target, 24 h): first pass took 572 s (the profile walk is slow), so the real period is ~10 min. Top consumers so far (VERIFIED): .cache 186.6 GB,

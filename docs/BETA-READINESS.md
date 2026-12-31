@@ -30,7 +30,7 @@ registered or posted from this list without the owner.
 | 10 | An exclusion also covers a folder reached through a junction | DONE | ADR-0058 addendum, #306 in `40efd23`, installed as build 19 | |
 | 11 | Every cleanup records what it deleted, and a deletion is checked afterwards | DONE | ADR-0047 and #259, #255; on build 17 since 20 Dec | |
 | 12 | A vault restore works and leaves no orphans | DONE | #268, measured on build 17: up to 5 GiB and 20,000 files in under 1 s (`RELEASE-1.4.0-BUILD17.md`) | |
-| 13 | No known way to lose data | OPEN | Three were found by 31 Dec 2026, in build 21 and before unless noted. A folder excluded by its plain path, without `/*`, did not protect what is in it (#342). A delete could leave its folder if another program swapped a subfolder for a link at that moment (#339, #341; for the weekly clean #327, already in build 21). Fixes are written and not merged yet. Before that: every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | |
+| 13 | No known way to lose data | OPEN | Three were found by 31 Dec 2026, in build 21 and before unless noted. A folder excluded by its plain path, without `/*`, did not protect what is in it (#342). A delete could leave its folder if another program swapped a subfolder for a link at that moment (#339, #341; for the weekly clean #327, already in build 21). All are merged (`3d8b698`) and in build 22, which is not installed yet. Still open, found 31 Dec: an entry in `[safety] deny` with `[ ]` in the name, a relative path or `folder/*.*` protects less than it says, without a warning. Before that: every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | |
 
 ## 3. It works on other people's PCs
 
@@ -43,14 +43,14 @@ registered or posted from this list without the owner.
 | 18 | A growth snapshot on a busy PC is not lost | DONE | ADR-0046 addendum, #306 in `40efd23`, installed as build 19 | |
 | 19 | The tray uses little memory and starts at sign-in | DONE | It starts at sign-in. Installed build 21, 31 Dec, 120 samples over two hours: its own memory 18.9 to 19.5 MB (limit 25, on its own memory since #317), 0.2 s of processor time in all, no more handles at the end than at the start | |
 | 20 | The dashboard is usable in a narrow window | DONE | Below 657 px the header made the page wider than the window, and the first-run screen opened at its end. #330 (`f48d0d1`, 31 Dec) fixes both, measured down to 320 px | |
-| 32 | The weekly clean really empties old Temp folders | OPEN | Found 30 Dec 2026: Windows' own cleaner leaves the folders of old test repositories, and the weekly clean then took each for a repository and kept it. One PC had 6,929, the oldest from 9 October. #327 fixes it and goes into the next weekly release PR. An intact old repository in Temp still stays, on purpose | No |
+| 32 | The weekly clean really empties old Temp folders | OPEN | Found 30 Dec 2026: Windows' own cleaner leaves the folders of old test repositories, and the weekly clean then took each for a repository and kept it. One PC had 6,929, the oldest from 9 October. #327 fixes it: merged on 31 Dec (`3d8b698`), in build 22, not installed yet. An intact old repository in Temp still stays, on purpose | No |
 
 ## 4. What testers see and send
 
 | # | Must be true | State | Evidence, or what is missing | Owner needed |
 |---|---|---|---|---|
 | 21 | A beta report the tester reads, saves and sends; nothing leaves by itself | DONE | ADR-0057, #300 in `0e45843`. No paths or file names | |
-| 22 | The report can answer every gate | OPEN | Weekly clean on, space freed and useful alerts are in it. Features used are in it since #331 (`231a7f6`). Forecast against actual needs no field: it is computed from the snapshots in the report (#332). #332 is in the release PR | No |
+| 22 | The report can answer every gate | DONE | Weekly clean on, space freed and useful alerts are in it. Features used are in it since #331 (`231a7f6`). Forecast against actual needs no field: it is computed from the snapshots in the report (#332). #332 is merged (`3d8b698`) | No |
 | 23 | Every feature is unlocked, with no license needed | DONE | `BETA_ALL_UNLOCKED`, ADR-0051. No module reads a license | |
 | 24 | The forecast is shown only if it passes its own test | DONE | It does not pass on every kind of PC, so it is hidden (ADR-0056). The beta does not need it | |
 | 25 | Whether the growth alert is on by default is decided | OPEN | Its four weeks end on 15 Jan 2027. It is off until then | Yes: decide on the numbers |
@@ -58,7 +58,7 @@ registered or posted from this list without the owner.
 | 33 | A tester can exclude a folder without editing a file | OPEN | Found 31 Dec 2026 while writing the guide: the list is only in `config.toml`. The app has no page for it. It works, but it is the most important safety setting, and a typing mistake there stops the app from cleaning at all | Say whether it must be in before the beta |
 | 27 | The license is clear | DONE | Apache-2.0, ADR-0049, #283 | |
 | 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link. Decided 27 Dec 2026: the text says plainly that Windows will warn, and why. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
-| 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | The script is #332, not merged yet. The guide and the form are drafts for the owner's approval. The repository has bug and feature forms only | Yes: approve the text |
+| 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | The script is merged (#332, `3d8b698`). The guide and the form are drafts for the owner's approval. The repository has bug and feature forms only | Yes: approve the text |
 | 30 | Recruitment texts | OPEN | Not drafted, on purpose | Yes: approve each text, and post it |
 
 ## 5. Around the code
