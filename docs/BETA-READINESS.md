@@ -1,13 +1,13 @@
 # Beta readiness
 
 What must be true before the first public beta under the new name. Written 27 Dec 2026 against main
-`0e45843`, brought up to date on 31 Dec with build 20 (`cac8399`) installed. Update the row when its state changes; a row is DONE only with evidence next to it.
+`0e45843`, brought up to date on 1 Jan 2027 with build 22 (`529ac56`) installed. Update the row when its state changes; a row is DONE only with evidence next to it.
 
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 16 done, 17 open.** Nine of the open ones need a decision or an action by the owner:
-6, 7, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
+**Today: 17 done, 16 open.** Eleven of the open ones need a decision or an action by the owner:
+5, 6, 7, 13, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
 
 ## 1. Name and identity
 
@@ -17,7 +17,7 @@ registered or posted from this list without the owner.
 | 2 | Domains are bought | OPEN | On purpose, confirmed 29 Dec 2026: not before the validation passes. The beta runs on GitHub Pages | Not for the beta |
 | 3 | A logo and look of its own: app, tray, favicon, header, social picture, landing page | OPEN | Decided 30 Dec 2026: today's mark, colours and layout stay, with a light polish. Applied on a private branch: app, tray with three shapes that differ without colour, favicon, header, installer, social picture and a landing page draft. A packaged test build with it was installed beside the app on 31 Dec and checked. It goes live with the rename | No |
 | 4 | The interface takes its name from one place | DONE | Commands, installer and identifiers (#315, #318), messages (#325), and the dashboard page since #334 (`8edfc4e`, 31 Dec). A test fails when a text spells the name out | |
-| 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Written and switched off, on a private branch. Three data-safety reviews are done and their findings fixed. Proven on 29 Dec 2026 with real test installs under made-up names: upgrade, repeat, way back, upgrade again, uninstall (65 checks), and uninstall followed by a new install (10 checks). Cleans made by builds 17, 18, 19 and main restore and purge as before. Missing: the same with two real packaged builds, which are being built since 30 Dec | No |
+| 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Written and switched off, on a private branch. Three data-safety reviews are done and their findings fixed. Proven on 29 Dec 2026 with real test installs under made-up names: upgrade, repeat, way back, upgrade again, uninstall (65 checks), and uninstall followed by a new install (10 checks). Cleans made by builds 17, 18, 19 and main restore and purge as before. The same with real packaged builds on 31 Dec: 106 of 106 checks, and 26 of 26 for rare setups. Missing: a start that is really elevated (one click by the owner), the fixes of #344 on that branch, and the merge once the name is public | Yes: one click |
 | 6 | The GitHub repository has the new name | OPEN | Waits for 1 and 5. GitHub forwards old links | Yes: rename |
 | 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Decided 27 Dec 2026: it stays, with an "outdated" note in its text. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
 
@@ -30,7 +30,7 @@ registered or posted from this list without the owner.
 | 10 | An exclusion also covers a folder reached through a junction | DONE | ADR-0058 addendum, #306 in `40efd23`, installed as build 19 | |
 | 11 | Every cleanup records what it deleted, and a deletion is checked afterwards | DONE | ADR-0047 and #259, #255; on build 17 since 20 Dec | |
 | 12 | A vault restore works and leaves no orphans | DONE | #268, measured on build 17: up to 5 GiB and 20,000 files in under 1 s (`RELEASE-1.4.0-BUILD17.md`) | |
-| 13 | No known way to lose data | OPEN | Three were found by 31 Dec 2026, in build 21 and before unless noted. A folder excluded by its plain path, without `/*`, did not protect what is in it (#342). A delete could leave its folder if another program swapped a subfolder for a link at that moment (#339, #341; for the weekly clean #327, already in build 21). All are merged (`3d8b698`) and in build 22, which is not installed yet. Still open, found 31 Dec: an entry in `[safety] deny` with `[ ]` in the name, a relative path or `folder/*.*` protects less than it says, without a warning. Before that: every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | |
+| 13 | No known way to lose data | OPEN | Three were found by 31 Dec 2026, in build 21 and before unless noted. A folder excluded by its plain path, without `/*`, did not protect what is in it (#342). A delete could leave its folder if another program swapped a subfolder for a link at that moment (#339, #341; for the weekly clean #327, already in build 21). All are merged (`3d8b698`) and in build 22, installed on 1 Jan 2027. Still open, found 31 Dec: an entry in `[safety] deny` with `[ ]` in the name, a relative path or `folder/*.*` protects less than it says, without a warning. Fixed in the release PR #344, which waits for the owner's merge. Before that: every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | Yes: merge #344 |
 
 ## 3. It works on other people's PCs
 
@@ -43,7 +43,7 @@ registered or posted from this list without the owner.
 | 18 | A growth snapshot on a busy PC is not lost | DONE | ADR-0046 addendum, #306 in `40efd23`, installed as build 19 | |
 | 19 | The tray uses little memory and starts at sign-in | DONE | It starts at sign-in. Installed build 21, 31 Dec, 120 samples over two hours: its own memory 18.9 to 19.5 MB (limit 25, on its own memory since #317), 0.2 s of processor time in all, no more handles at the end than at the start | |
 | 20 | The dashboard is usable in a narrow window | DONE | Below 657 px the header made the page wider than the window, and the first-run screen opened at its end. #330 (`f48d0d1`, 31 Dec) fixes both, measured down to 320 px | |
-| 32 | The weekly clean really empties old Temp folders | OPEN | Found 30 Dec 2026: Windows' own cleaner leaves the folders of old test repositories, and the weekly clean then took each for a repository and kept it. One PC had 6,929, the oldest from 9 October. #327 fixes it: merged on 31 Dec (`3d8b698`), in build 22, not installed yet. An intact old repository in Temp still stays, on purpose | No |
+| 32 | The weekly clean really empties old Temp folders | OPEN | Found 30 Dec 2026: Windows' own cleaner leaves the folders of old test repositories, and the weekly clean then took each for a repository and kept it. One PC had 6,929, the oldest from 9 October. #327 fixes it: merged on 31 Dec (`3d8b698`), in build 22, installed on 1 Jan 2027. The weekly clean of 3 Jan is the first with it and will show it. An intact old repository in Temp still stays, on purpose | No |
 
 ## 4. What testers see and send
 
