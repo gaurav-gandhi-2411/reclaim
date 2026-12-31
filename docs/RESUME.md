@@ -701,6 +701,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **For later:** the log note for an unexpected error does not say what state the folder is in.
   - **Next:** hardening that touches no delete path; the renamed test copy removed before 3 January, 10:00; #338 at the end of the run.
 
+- **1 Jan 04:31, checkpoint 68.**
+  - **The separate test copy is uninstalled** (04:02, exit code 0) and its leftover folder deleted after a look. No task, uninstall entry, sign-in entry, link, sender or shortcut of it is left. The real app is unchanged: 294 of 294 names in its install log present, nothing added, no program file changed since the install, settings the same, tray running. VERIFIED.
+  - **Correction of my own check:** the first comparison was empty (the script lacked its output file and compared one error line with itself), and the second covers only the program file and the settings. The statement above rests on a third check against the install log.
+  - **Scratch:** trees of five full runs (about 19 GiB, 1,523 links in each, none pointing outside), five review folders and six Temp folders deleted and verified gone. D: in use 579 to 559 GiB.
+  - **C: free 222 GiB**, about 5 less than at midnight; cause not measured.
+  - **#344 waits for the owner**, green at `2f22edd`.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
