@@ -93,7 +93,9 @@ def long_path(path: Path) -> str:
     a path already carrying the prefix is returned unchanged. UNC paths get the `\\?\UNC\` form;
     drive-letter paths get a plain `\\?\` prefix.
     """
-    raw = str(Path(path).absolute())
+    # Not `Path(path)` for one that is a Path already: that parses the text again, and a scan asks
+    # this for every folder.
+    raw = str((path if isinstance(path, Path) else Path(path)).absolute())
     if raw.startswith(_LONG_PATH_PREFIX):
         return raw
     if raw.startswith("\\\\"):  # UNC: \\server\share\... -> \\?\UNC\server\share\...
@@ -1270,12 +1272,16 @@ def aggregate_tree(
     newest: float | None = None
     newest_dir: float | None = None
     seen_ids: set[int] = set()
-    stack = [root]
+    # Each folder as plain text in two spellings, for Windows and for the exclusions. With a Path
+    # per folder and the parsing above, a scan took about a fifth longer.
+    # `Path(".") / "x"` is `x`, not `./x`: an exclusion must not miss it.
+    stack = [(long_path(root), root.as_posix() if root.parts else "")]
     while stack:
         if cancel_event is not None and cancel_event.is_set():
             return None
-        current = stack.pop()
-        long_dir = long_path(current)
+        long_dir, posix_dir = stack.pop()
+        long_prefix = long_dir if long_dir.endswith("\\") else long_dir + "\\"
+        posix_prefix = posix_dir if posix_dir.endswith("/") or not posix_dir else posix_dir + "/"
         before = entries
         try:
             # A directory's own mtime is read from the directory itself (not from the entry its
@@ -1300,10 +1306,10 @@ def aggregate_tree(
                 if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
                     files += 1
                 elif attributes & _ATTRIBUTE_DIRECTORY:
-                    below = current / name
-                    if excluded_patterns and _is_excluded_dir(below.as_posix(), excluded_patterns):
+                    below = posix_prefix + name
+                    if excluded_patterns and _is_excluded_dir(below, excluded_patterns):
                         return None
-                    stack.append(below)
+                    stack.append((long_prefix + name, below))
                 else:
                     files += 1
                     total_bytes += size
@@ -1341,10 +1347,10 @@ def aggregate_tree(
                 if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
                     files += 1
                 elif attributes & _ATTRIBUTE_DIRECTORY:
-                    below = current / entry.name
-                    if excluded_patterns and _is_excluded_dir(below.as_posix(), excluded_patterns):
+                    below = posix_prefix + entry.name
+                    if excluded_patterns and _is_excluded_dir(below, excluded_patterns):
                         return None
-                    stack.append(below)
+                    stack.append((long_prefix + entry.name, below))
                 else:
                     files += 1
                     total_bytes += st.st_size
