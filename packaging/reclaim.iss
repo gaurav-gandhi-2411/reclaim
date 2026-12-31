@@ -529,11 +529,40 @@ begin
 end;
 
 var
-  TrayStopped: Boolean;
+  TrayStopped, FilesInstalled: Boolean;
 
 function TrayWasStopped(): Boolean;
 begin
   Result := TrayStopped;
+end;
+
+// An AI assistant keeps `mcp-serve` running and with it the program's files. It has no window, so
+// Windows cannot ask it to close, and Setup stopped with "unable to automatically close all
+// applications". It only answers the assistant and holds nothing of its own; the assistant starts it
+// again. Any other running copy, which may be cleaning right now, is left to Windows' own question.
+procedure EndAssistantHelpers(const Here: String);
+var
+  Service, Found, Process: Variant;
+  I: Integer;
+begin
+  try
+    Service := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Service.ConnectServer('.', 'root\CIMV2');
+    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE CommandLine LIKE ''% mcp-serve%''');
+    for I := 0 to Found.Count - 1 do
+    begin
+      Process := Found.ItemIndex(I);
+      if VarIsNull(Process.ExecutablePath) then
+        continue;
+      if CompareText(ExtractFileDir(Process.ExecutablePath), Here) <> 0 then
+        continue;
+      Log(Format('Ending the assistant helper, process %d', [Integer(Process.ProcessId)]));
+      Process.Terminate();
+      Sleep(500);  // it frees its files a moment later
+    end;
+  except
+    Log('Could not look for an assistant helper: ' + GetExceptionMessage);
+  end;
 end;
 
 // The tray keeps {app}'s files open for the whole session, so an upgrade has to end it first. It is
@@ -555,6 +584,7 @@ begin
     Log('Stopped: ' + Result);
     exit;
   end;
+  EndAssistantHelpers(Here);
   Wnd := FindWindowByClassName('DiskSpaceTrayWindow');
   if Wnd = 0 then
     exit;
@@ -567,6 +597,15 @@ begin
     Sleep(100);
   end;
   Sleep(500);  // the process ends, and frees its files, a moment after its window
+end;
+
+// Setup was cancelled or failed after it had closed the tray: the installed copy gets it back.
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+begin
+  if TrayStopped and not FilesInstalled then
+    Exec(ExpandConstant('{app}\{#MyAppExeName}'), 'tray', '', SW_HIDE, ewNoWait, Code);
 end;
 
 // When the app last wrote File, if that is later than Last.
@@ -675,6 +714,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
 begin
+  if CurStep = ssPostInstall then
+    FilesInstalled := True;
   // BE1: best-effort cleanup of a pre-BE1 install's task under the old shared fixed name. It does
   // nothing when there is none or another account owns it.
   if CurStep = ssPostInstall then

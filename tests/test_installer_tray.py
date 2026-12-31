@@ -36,3 +36,25 @@ def test_the_tray_is_started_again_only_after_an_upgrade_that_stopped_it() -> No
 def test_the_exe_opens_no_console_window() -> None:
     build = Path(__file__).parent.parent / "packaging" / "build_installer.ps1"
     assert '"--windows-console-mode=attach"' in build.read_text(encoding="utf-8")
+
+
+def test_an_upgrade_ends_only_the_assistants_helper_of_this_copy() -> None:
+    """Anything else that runs may be cleaning: Windows asks the user about that."""
+    body = _procedure("EndAssistantHelpers")
+    assert "CommandLine LIKE ''% mcp-serve%''" in body
+    check = "CompareText(ExtractFileDir(Process.ExecutablePath), Here) <> 0"
+    assert body.index(check) < body.index("Process.Terminate()")
+    assert body.count("Terminate(") == 1 and "taskkill" not in body
+    assert "EndAssistantHelpers(Here);" in _procedure("PrepareToInstall")
+
+
+def test_a_setup_that_gives_up_starts_the_tray_it_closed() -> None:
+    body = _procedure("DeinitializeSetup")
+    assert "if TrayStopped and not FilesInstalled then" in body and "'tray'" in body
+    assert "FilesInstalled := True;" in _procedure("CurStepChanged")
+
+
+def _procedure(name: str) -> str:
+    found = re.search(rf"^(?:procedure|function) {name}\(.*?^end;$", _ISS, re.MULTILINE | re.DOTALL)
+    assert found, name
+    return found.group(0)
