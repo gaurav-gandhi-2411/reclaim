@@ -866,9 +866,27 @@ def exclusion_patterns(config: Config) -> list[str]:
 
 
 def written_exclusion_patterns(config: Config) -> list[str]:
-    """The list exactly as the user wrote it. Only for code that keeps its own up-to-date real
-    locations (`SafetyValidator`): anything else would miss a folder behind a junction."""
-    return [*config.safety.deny, *(f"*{name.lower()}*" for name in config.exclusions.project_names)]
+    """The list as the user wrote it, without real locations. Only for code that keeps its own
+    up-to-date ones (`SafetyValidator`): anything else would miss a folder behind a junction.
+
+    A folder written without `/*` matches itself only, so its contents follow as an entry of their
+    own, after all written ones: a message names what the user wrote where that matches too."""
+    denied = [_without_long_path_prefix(entry) for entry in config.safety.deny]
+    names = [f"*{name.lower()}*" for name in config.exclusions.project_names]
+    contents = [
+        entry.rstrip("/\\") + "/*"
+        for entry in denied
+        if not entry.startswith("re:") and not entry.endswith("*") and entry.strip(" *?/\\")
+    ]
+    return [*denied, *names, *contents]
+
+
+def _without_long_path_prefix(entry: str) -> str:
+    r"""`\\?\D:\x` as `D:/x`: paths are compared without that prefix, so the entry never matched."""
+    text = entry.replace("\\", "/")
+    if text.lower().startswith("//?/unc/"):
+        return "//" + text[len("//?/unc/") :]
+    return text.removeprefix("//?/") if text.startswith("//?/") else entry
 
 
 def load_config(path: Path | None) -> Config:
