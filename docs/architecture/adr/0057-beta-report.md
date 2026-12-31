@@ -44,8 +44,8 @@ telemetry. The numbers have to come from testers who choose to send them.
 - A feature count says a request was accepted, not that the work succeeded. Time spent looking at a page
   is not counted at all, and loading the page again counts as opening it again. The Overview's quick clean
   counts as a clean from a list. Moving a folder back, and deleting the original after a move, are not counted.
-- A count that cannot be written is lost; it never delays or fails what the user asked for by more than the
-  half second the retries take.
+- The count is written after the answer has gone out. One that cannot be written is lost; it never delays or
+  fails what the user asked for.
 - Errors are counted in the current log file only, which is replaced at 5 MB. They are recent errors, not
   a total.
 - Numbers are not checked for sense. Someone who edits the local files first can put odd numbers in

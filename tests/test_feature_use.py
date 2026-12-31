@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 # ADR-0057 item 6: which features were used how often per week, by name and number only.
+import asyncio
+import inspect
 import json
 import re
 import threading
@@ -8,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 from test_api import _config, _make_app
 
 from reclaim import feature_use
@@ -99,6 +103,12 @@ def test_only_what_the_user_started_and_the_app_accepted_counts() -> None:
     assert of("GET", "/api/summary", 200) is None
     assert of("POST", "/api/clean/regenerable", 202) == "one_click_clean"
     assert of("POST", "/api/clean/regenerable", 200) is None, "the preview"
+    assert of("POST", "/api/ai/analyze", 202) == "ai_suggestions"
+    assert of("POST", "/api/ai/analyze", 200) is None, "the AI parts are not installed"
+    assert of("POST", "/api/scan/my-files", 202) == "scan"
+    assert of("POST", "/api/scan/full-drive", 202) == "scan"
+    assert of("POST", "/api/restore/{batch_id}", 202) == "restore"
+    assert of("POST", "/api/relocate/move", 202) == "move_to_another_drive"
     assert of("POST", "/api/apply", 202) == "clean_from_list"
     assert of("POST", "/api/apply", 202, preview=True) is None
     assert of("GET", "/api/scan/status", 200) is None, "asked for every second"
@@ -122,6 +132,60 @@ def test_the_dashboard_counts_and_the_report_shows_it(
     assert client.get("/api/summary").status_code < 500
     (week,) = json.loads(client.get("/api/beta-report").json()["text"])["features"]
     assert week["uses"] == {"dashboard_opened": 1, "scan": 1}
+
+
+@pytest.mark.parametrize(
+    ("headers", "counted"),
+    [
+        ({"Sec-Fetch-Dest": "document"}, True),
+        ({"Sec-Fetch-Dest": "image"}, False),
+        ({"Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch;prerender"}, False),
+    ],
+)
+def test_only_the_user_opening_the_page_counts(
+    tmp_path: Path, headers: dict[str, str], counted: bool
+) -> None:
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    assert client.get("/", headers=headers).status_code == 200
+    report = json.loads(client.get("/api/beta-report").json()["text"])
+    assert bool(report["features"]) is counted
+
+
+def test_the_answer_does_not_wait_for_the_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer is complete before the count starts, and the count is off the event loop."""
+    client = _make_app(tmp_path, config=_config(tmp_path / "tree"))
+    order: list[str] = []
+
+    def count(*_a: object) -> None:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        order.append("count")
+
+    async def watched(scope: Scope, receive: Receive, send: Send) -> None:
+        async def note(message: Message) -> None:
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                order.append("answered")
+            await send(message)
+
+        await client.app(scope, receive, note)
+
+    monkeypatch.setattr(feature_use, "record", count)
+    assert TestClient(watched, base_url=str(client.base_url)).get("/").status_code == 200
+    assert order == ["answered", "count"]
+
+
+def test_a_clock_that_makes_no_sense_does_not_raise(tmp_path: Path) -> None:
+    for now in (1e18, -1e18, float("nan"), float("inf")):
+        feature_use.record(tmp_path, "scan", now=now)
+    assert feature_use.load(tmp_path) == {}
+
+
+def test_a_week_is_the_same_wherever_the_user_lives() -> None:
+    assert feature_use.week_of(1_798_416_000.0 - 1) == "2026-W52"  # Sunday 23:59:59 UTC
+    assert feature_use.week_of(1_798_416_000.0) == "2026-W53"
+    assert "UTC" in inspect.getsource(feature_use.week_of), "a PC on UTC shows no difference"
 
 
 def test_a_request_from_another_page_is_not_counted(tmp_path: Path) -> None:
