@@ -521,6 +521,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Other findings fixed:** with two dialogs open, Enter could start a folder move in the one that was covered (#330); after an update the browser went on with the old script beside the new page (#334); somebody who never cleaned fell out of the gate figures, which flattered them (#332); two new tests of #327 passed with the fault planted and were rewritten.
   - **My mistakes:** I took a failed compile for a good one and ran a proof with the old Setup; and I started a compile while a proof used its output, which ended the proof and left the owner's tray off for four minutes.
   - **Running:** build 21 from `95e1da3`; the last data-safety check of the rename branch; CI of #330.
+- 31 Dec 09:20 checkpoint 42.
+  - **MERGE LOG: #330 `f48d0d1`** (31 Dec, by the session: gate eligible, all six checks green on `e887af9`). Next: #331, then #334, #333, #328, #326 and #337.
+  - **#337 (new, draft):** the weekly clean could hang when its data folder refuses new files. Two reviews; one reproduced the fault with a folder that denies new files. Of 18 planted faults 4 went unnoticed; two tests were added for them. The full local suite is still to run.
+  - **Rename branch, fourth data-safety review: safe with notes.** VERIFIED with fakes: a power cut between two steps could bring back a sign-in start the user had switched off. Fixed. Seven planted faults went unnoticed; all are caught now. Two small limits are accepted and written down. Not proved: a really elevated start.
+  - **Test build under the new name** is prepared with an app ID and folder of its own.
+  - **Build 21** (`95e1da3`) has compiled and is being packed.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
