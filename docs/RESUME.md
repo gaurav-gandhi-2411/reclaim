@@ -513,6 +513,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Running:** the full suite on all ten open branches together (`f6fc218`, no conflicts); independent checks of #327's last commit, #334, #335 and the last commits of #331, #332 and #330.
   - **#324 leftover, accepted:** a task stays behind when the app is installed again in the same folder typed with another case of a non-English letter. It then points to nothing and does nothing.
   - **Next:** full suite, merges one at a time, integration branch and release PR, build 21.
+- 31 Dec 09:00 checkpoint 41.
+  - **Release PR #336** is open: `integration/run-2026-12-30` at `95e1da3`, main plus all ten open branches. For the owner in it: #327, #323, #335, #332. The other six merge one by one and then leave its diff.
+  - **Full local suite** on the combined commit `4d6a3eb`: 5,656 passed, 0 failed, 52 skipped (VERIFIED, job `verify31b`). The run before it, on `f6fc218`, had 5 failures: a new script without the exclusion guard, a new function that listed a folder without asking for the exclusion list itself, and two proof marks of the installer. All fixed. After the green run only one search text of #335 and two test marks changed.
+  - **#335 changed its mind.** The first version ended the assistant's program during an upgrade, because it "holds nothing of its own". The independent check proved that wrong: approved deletes and folder moves run inside that program, and ended in the middle of a move the user's folder is missing from its place until the recovery is run. Setup now stops before it touches anything and says what to do.
+  - **Move to the new name:** proved again with the final Setup and real packaged builds. VERIFIED: 106 of 106 checks of the whole way, 26 of 26 for the rare setups, and the tray comes back when Setup gives up.
+  - **Other findings fixed:** with two dialogs open, Enter could start a folder move in the one that was covered (#330); after an update the browser went on with the old script beside the new page (#334); somebody who never cleaned fell out of the gate figures, which flattered them (#332); two new tests of #327 passed with the fault planted and were rewritten.
+  - **My mistakes:** I took a failed compile for a good one and ran a proof with the old Setup; and I started a compile while a proof used its output, which ended the proof and left the owner's tray off for four minutes.
+  - **Running:** build 21 from `95e1da3`; the last data-safety check of the rename branch; CI of #330.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
