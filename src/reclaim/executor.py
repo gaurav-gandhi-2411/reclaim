@@ -732,12 +732,13 @@ class _HeldFolder(NamedTuple):
     others: list[str]  # files and links
 
 
-def _hold_tree(top: str, held: list[_HeldFolder], links: list[str]) -> None:
+def _hold_tree(top: str, held: list[_HeldFolder]) -> None:
     """Opens and lists `top` and every folder below it, into `held`, parents first. Nothing is
-    deleted here. A folder that turns out to be a link goes to `links` and is not listed."""
-    todo = [top]
+    deleted here. A folder that turns out to be a link is not listed: it counts as an entry of
+    the folder it is in. `held` stays empty if `top` itself is one."""
+    todo: list[tuple[str, _HeldFolder | None]] = [(top, None)]
     while todo:
-        path = todo.pop()
+        path, parent = todo.pop()
         handle = _hold_folder_patiently(path)
         try:
             place = held_location(handle, path)
@@ -745,8 +746,9 @@ def _hold_tree(top: str, held: list[_HeldFolder], links: list[str]) -> None:
             # below it that is found elsewhere: one above it was a link for a moment.
             _stop_unless(not held or place == path, path)
             if held_is_link(handle, path):
-                links.append(path)
                 release_folder(handle)
+                if parent is not None:
+                    parent.others.append(path)
                 continue
             path = place
             folder = _HeldFolder(path, handle, [])
@@ -756,7 +758,7 @@ def _hold_tree(top: str, held: list[_HeldFolder], links: list[str]) -> None:
                     if stat.S_ISDIR(st.st_mode) and not is_link(
                         st.st_file_attributes, st.st_reparse_tag
                     ):
-                        todo.append(entry.path)
+                        todo.append((entry.path, folder))
                     else:
                         folder.others.append(entry.path)
         except BaseException:
@@ -772,11 +774,10 @@ def _remove_held_tree(top: str) -> None:
     in it from then on, and a folder that cannot be held ends the delete while everything is still
     there. Then the deepest folders go first, so what a file in use leaves behind is the top."""
     held: list[_HeldFolder] = []
-    links: list[str] = []
     try:
-        _hold_tree(top, held, links)
-        for link in links:
-            _rmdir_clear_readonly(link)
+        _hold_tree(top, held)
+        if not held:
+            _rmdir_clear_readonly(top)
         while held:
             path, handle, others = held[-1]
             for other in others:
