@@ -708,6 +708,10 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **C: free 222 GiB**, about 5 less than at midnight; cause not measured.
   - **#344 waits for the owner**, green at `2f22edd`.
 
+- **1 Jan 05:23, checkpoint 69.**
+  - **Nothing is merged into main before #344.** Main needs up-to-date branches: another merge, #338 included, would put #344 behind and block the owner's merge button. Changes the earlier plan to merge #338 at the end of the run.
+  - **#345, draft** (`test/tray-budget-script`, `a1a0db7`): six tests for the script that decides the tray budget, 12 of 12 planted faults caught; one invalid escape in a docstring fixed, lint rule `W605` added. **Missing: one review and the full suite, after it is brought up to date with #344.**
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
