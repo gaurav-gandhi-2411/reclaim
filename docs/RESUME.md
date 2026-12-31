@@ -644,6 +644,15 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Main's CI on `3d8b698` is green.**
   - **New branches, not pushed:** `fix/worktree-restored-whole` (`841a95b`), `fix/deny-entries-that-match` (`b6642b9`); both in review, both for the next release PR.
 
+- **31 Dec 21:45, checkpoint 60.**
+  - **Audit of the 15 own merges finished:** every missing review and third pass done, all sound at `529ac56`. Table in the review pack.
+  - **#343:** all six checks green on `1f9c371`, full suite 5,783 passed on the same content. Waits for the release PR.
+  - **`fix/deny-entries-that-match` (`2d86c80`):** the first version refused entries; a review showed that this stops the installed app without a visible message and drops some working entries. Now nothing is refused, further readings are added. Two reviews running.
+  - **`fix/uninstall-asks-first` (`a20e895`, new):** the uninstaller ended the app before the question. Proved with real installs of a made-up app, old against new. Review running.
+  - **`fix/worktree-restored-whole` (`f86c46b`):** 18 planted faults, 2 missed, two tests added. Two reviews running.
+  - **For test installers:** Setup closes any window of the class `DiskSpaceTrayWindow`, also the tray of the real app. A test installer needs its own class name; `tools\\unintest_build.py` does that.
+  - **Next:** findings, full suite on the four together, release PR, build 22 on 1 January.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
