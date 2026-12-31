@@ -1487,9 +1487,16 @@ def after_vault_move(
         assert_not_real_profile_under_pytest(
             admin, operation="remove one worktree admin entry from"
         )
-        _remove_tree(admin)
     except (OSError, ValueError) as exc:
         return f"could not keep or remove the git admin dir ({exc}); the entry was NOT removed"
+    try:
+        _remove_tree(admin)
+    except (OSError, ValueError) as exc:
+        # Part of it may be gone by now, so "NOT removed" would be a guess.
+        return (
+            f"the git admin dir could not be removed completely ({exc}); a full copy is in "
+            f"{ADMIN_BACKUP_DIR}\\ in the vaulted folder"
+        )
     listed = _list_worktrees(run, repo)
     if listed is None or any(_posix_eq(w.path, original) for w in listed):
         return "git still lists the worktree after its admin entry was removed"
@@ -1603,9 +1610,14 @@ def after_restore(
                 admin, operation="restore a worktree admin dir into"
             )
             shutil.copytree(backup / "admin", admin)
-        _remove_tree(backup)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
+    left_over = ""
+    try:
+        _remove_tree(backup)
+    except (OSError, ValueError) as exc:
+        # The admin dir IS back: git still has to repair its links, so only note the leftover.
+        left_over = f"our copy in {ADMIN_BACKUP_DIR}\\ could not be removed completely ({exc})"
     # `repair` rewrites EVERY linked worktree of the repository into the configured path style:
     # with `worktree.useRelativePaths=true` it rewrote another worktree's `.git` file and admin
     # `gitdir` (A4 review, F3). With the setting forced off it only fixes links that are broken.
@@ -1615,11 +1627,14 @@ def after_restore(
     if result.rc != 0:
         return (
             f"restored, but git worktree repair failed (rc {result.rc}): {result.err.strip()[:160]}"
+            + (f"; {left_over}" if left_over else "")
         )
     listed = _list_worktrees(run, repo)
     if listed is None or not any(_posix_eq(w.path, restored) for w in listed):
-        return "restored, but git does not list the worktree after repair"
-    return None
+        return "restored, but git does not list the worktree after repair" + (
+            f"; {left_over}" if left_over else ""
+        )
+    return f"restored and repaired, but {left_over}" if left_over else None
 
 
 def is_agent_candidate(category_group: str, category: str) -> bool:

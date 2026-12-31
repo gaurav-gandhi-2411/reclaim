@@ -632,6 +632,78 @@ def test_review_a_the_move_note_names_what_happened_when_prune_is_not_needed(set
     assert not worktree_listed(setup.repo, setup.wt)
 
 
+def _refuse_to_remove(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Removing the folder called `name` stops after its HEAD, as when a file in it is in use."""
+    real = aa._remove_tree
+
+    def remove(folder: Path) -> None:
+        if folder.name != name:
+            return real(folder)
+        (folder / "HEAD").unlink(missing_ok=True)
+        raise PermissionError(f"in use: {folder.name}")
+
+    monkeypatch.setattr(aa, "_remove_tree", remove)
+
+
+def _worktree_put_back_by_hand(s: Setup) -> None:
+    report = _apply(s, [_detect(s)[aa.CAT_WORKTREE]])
+    vaulted = next(i.vault_path for i in report.items if i.category == aa.CAT_WORKTREE)
+    assert vaulted is not None
+    shutil.move(str(vaulted), str(s.wt))
+
+
+def test_a_copy_that_cannot_be_removed_does_not_stop_the_repair(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _worktree_put_back_by_hand(setup)
+    _refuse_to_remove(monkeypatch, aa.ADMIN_BACKUP_DIR)
+    ran: list[tuple[str, ...]] = []
+
+    def run(args: tuple[str, ...], cwd: Path) -> aa.GitResult:
+        ran.append(tuple(args))
+        return aa.run_git(args, cwd)
+
+    note = aa.after_restore(setup.wt, run, repo_excluded=_FREE)
+    assert any("repair" in args for args in ran)
+    assert worktree_listed(setup.repo, setup.wt)
+    assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "initial"
+    assert note is not None and note.startswith("restored and repaired, but our copy")
+    assert "put back" not in note
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"), [("repair", "worktree repair failed"), ("list", "does not list")]
+)
+def test_a_failed_repair_is_named_before_the_copy_that_stayed(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, broken: str, said: str
+) -> None:
+    _worktree_put_back_by_hand(setup)
+    _refuse_to_remove(monkeypatch, aa.ADMIN_BACKUP_DIR)
+
+    def run(args: tuple[str, ...], cwd: Path) -> aa.GitResult:
+        return aa.GitResult(1, "", "broke") if broken in args else aa.run_git(args, cwd)
+
+    note = aa.after_restore(setup.wt, run, repo_excluded=_FREE)
+    assert note is not None and said in note and "our copy" in note
+    assert "repaired" not in note
+
+
+def test_a_half_removed_admin_entry_is_not_called_untouched(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    head = (admin / "HEAD").read_bytes()
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    _refuse_to_remove(monkeypatch, admin.name)
+    note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert note is not None and "could not be removed completely" in note
+    assert "NOT removed" not in note
+    assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / "HEAD").read_bytes() == head
+
+
 def test_survivor_b11_after_restore_says_when_the_repository_is_no_longer_there(
     setup: Setup,
 ) -> None:
