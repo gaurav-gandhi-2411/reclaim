@@ -552,6 +552,19 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **C: gained 13.8 GB at 12:25 within 15 seconds, not through this session or the app** (no task of the app ran then, its deletion record is unchanged since 26 December). Who did it is not known.
   - **Test states prepared (local only):** release branch + main + #328, #326, #337 without conflicts (differs from the release branch by #337 and one test); the private rename branch brought to the same state (130 affected tests pass there).
   - **Running:** the test build under the new name. Then the full suite on both states, one after the other.
+- 31 Dec 14:20 checkpoint 47.
+  - **Merged by the session, gate passed, all checks green:** #328 `62526b2`, #326 `75e3113`. #326 had two reviews and a separate third data-safety pass. #337 waits only for CI. VERIFIED.
+  - **Full suite on release branch + main + #328, #326, #337 (`53ff876`): 5,664 passed, 0 failed, 52 skipped, 5,716 of 5,716 run.** VERIFIED.
+  - **The third pass of #326 found two faults in older code, which main and build 21 also have.** Both are fixed on branches, in review, not merged:
+    - #339: a permanent delete could reach files outside its folder if another program replaced a subfolder by a junction at that very moment. Reproduced on purpose; no sign that it ever happened by itself. Now every folder is held open while it is emptied. With the old call put back, 2 of the 7 new tests fail. 12 faults planted, 11 caught, the twelfth changes nothing. Speed the same (9,000 files: 1.08 to 1.14 s before, 1.07 to 1.17 s after). VERIFIED. A smaller gap stays and is named in the PR.
+    - #340: a folder put on the exclusion list after the last scan could be listed once more when old temp folders were measured again. Nothing in it was offered or deleted. VERIFIED.
+  - **Decision, recorded as a known limit:** a `[safety] protected_roots` pattern that matches only something *inside* a candidate does not stop the delete; `[safety] deny` and the exclusion list do. Not changed in this run, since it would change what the setting means.
+  - **The renamed test build is built and installed as a separate test copy** (own app ID, own folder, own data). Packaged safe mode 14 of 14, serve 13 of 13, frozen smoke suite 0 failures, 10 passes, 5 blocked (two need the first scheduled run, one needs a person, two are never run here). The installed Reclaim is unchanged (compared before and after). VERIFIED.
+  - **Found with it:** notifications show a grey placeholder instead of the app's picture. The installed build 21 registers no picture either. Fixed on the private branch.
+  - **Found with it:** a Setup compiled from a build folder in which the program had been tried out also packs the `data` folder those trials wrote. Installed over an existing copy, it replaced that copy's settings history; `config.toml` stayed as it was. The Setup of build 21 does not contain such files (checked). A guard is on the private branch; the public installer script still needs the same guard. Rule until then: compile the Setup before trying the program, never after.
+  - **Both fixes proved with real installs of the test copy** (upgrade, uninstall, install again: 17 of 17 checks). An earlier attempt failed 2 checks because the first faulty Setup had already registered the data files with the uninstaller; repeated from a clean state. VERIFIED.
+  - **Reading of "one install per day":** it is counted for the real app (build 21, 09:34). The separate test copy was installed several times today and is not counted. It will be removed before Sunday 3 January, 10:00.
+  - **Running:** the full suite on the private branch with the picture and the guard; two reviews of #339 and #340.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
