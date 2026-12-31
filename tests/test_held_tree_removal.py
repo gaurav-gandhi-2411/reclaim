@@ -210,7 +210,7 @@ def test_what_a_file_in_use_leaves_behind_is_the_top(tree: Path) -> None:
 def test_links_deep_names_and_read_only_entries_all_go(tree: Path, outside: Path) -> None:
     _winapi.CreateJunction(str(outside), str(tree / "a" / "link"))
     deep = tree
-    for _ in range(12):
+    for _ in range(20):
         deep = deep / ("d" * 30)
         Path(long_path(deep)).mkdir()
     for folder in (deep, tree / "a"):
@@ -344,3 +344,75 @@ def test_a_failed_listing_lets_go_and_other_errors_are_not_waited_for(
     with pytest.raises(FileNotFoundError):
         executor.rmtree_reparse_point_safe(long_path(tree))
     assert slept == []
+
+
+def test_a_link_outside_is_not_taken_for_one_of_the_tree(
+    monkeypatch: pytest.MonkeyPatch, tree: Path, outside: Path, tmp_path: Path
+) -> None:
+    """A folder is a link for a moment, and its target has a link where the tree had a folder."""
+    shutil.rmtree(outside / "sub")
+    (tmp_path / "far").mkdir()
+    _winapi.CreateJunction(str(tmp_path / "far"), str(outside / "b"))
+    victim = tree / "a"
+
+    def swap() -> None:
+        for entry in list(victim.iterdir()):
+            entry.rename(tmp_path / f"aside-{entry.name}")
+        _turn_into_link(victim, outside)
+
+    _after_listing(monkeypatch, victim, swap)
+    with pytest.raises(OSError, match="replaced"):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+    monkeypatch.undo()
+    assert (outside / "b").exists()
+
+
+def test_a_file_that_is_gone_already_does_not_stop_the_delete(
+    monkeypatch: pytest.MonkeyPatch, tree: Path
+) -> None:
+    _after_listing(monkeypatch, tree / "a", (tree / "a" / "two.js").unlink)
+    executor.rmtree_reparse_point_safe(long_path(tree))
+    monkeypatch.undo()
+    assert not tree.exists()
+
+
+def test_the_top_folder_turned_into_a_link_does_not_lead_outside(
+    monkeypatch: pytest.MonkeyPatch, tree: Path, outside: Path, tmp_path: Path
+) -> None:
+    (outside / "a").mkdir()
+    (outside / "a" / "two.js").write_bytes(b"mine")
+
+    def swap() -> None:
+        for entry in list(tree.iterdir()):
+            entry.rename(tmp_path / f"aside-{entry.name}")
+        _turn_into_link(tree, outside)
+
+    _after_listing(monkeypatch, tree, swap)
+    with pytest.raises(OSError, match="replaced"):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+    monkeypatch.undo()
+    assert (outside / "a" / "two.js").exists()
+    assert (outside / "precious.txt").exists()
+
+
+def test_a_drive_without_a_letter_can_be_cleaned(
+    monkeypatch: pytest.MonkeyPatch, tree: Path
+) -> None:
+    """Some RAM disks have no path with a drive letter to give."""
+    k32 = dirlist._kernel32()
+
+    class NoLetter:
+        def __getattr__(self, name: str) -> object:
+            return getattr(k32, name)
+
+        def GetFinalPathNameByHandleW(self, *args: int) -> int:
+            if not args[3] & 2:
+                ctypes.set_last_error(1)
+                return 0
+            return k32.GetFinalPathNameByHandleW(*args)
+
+    no_letter = NoLetter()
+    monkeypatch.setattr(dirlist, "_kernel32", lambda: no_letter)
+    executor.rmtree_reparse_point_safe(long_path(tree))
+    monkeypatch.undo()
+    assert not tree.exists()

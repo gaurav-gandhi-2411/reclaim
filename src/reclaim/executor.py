@@ -711,11 +711,14 @@ def _hold_folder_patiently(path: str) -> int:
     return hold_folder(path)
 
 
-def _remove_entry(remove: Callable[[str], None], path: str) -> None:
+def _rmdir_clear_readonly(path: str) -> None:
+    """An empty folder, or a link to a folder: never what is in it."""
+    assert_not_real_profile_under_pytest(path, operation="remove the folder", link_itself=True)
     try:
-        remove(path)
-    except PermissionError as exc:
-        rmtree_clear_readonly(remove, path, exc)
+        os.rmdir(path)  # noqa: PTH106 -- \\?\ str, not Path; see module note above
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)  # noqa: PTH101
+        os.rmdir(path)  # noqa: PTH106
 
 
 def _stop_unless(in_place: bool, path: str) -> None:
@@ -738,13 +741,13 @@ def _hold_tree(top: str, held: list[_HeldFolder], links: list[str]) -> None:
         handle = _hold_folder_patiently(path)
         try:
             place = held_location(handle, path)
+            # From here on without the links above `top`, which can be pointed elsewhere. A folder
+            # below it that is found elsewhere: one above it was a link for a moment.
+            _stop_unless(not held or place == path, path)
             if held_is_link(handle, path):
                 links.append(path)
                 release_folder(handle)
                 continue
-            # From here on without the links above `top`, which can be pointed elsewhere. A folder
-            # below it that is found elsewhere: one above it was a link for a moment.
-            _stop_unless(not held or place == path, path)
             path = place
             folder = _HeldFolder(path, handle, [])
             with os.scandir(path) as entries:
@@ -773,17 +776,18 @@ def _remove_held_tree(top: str) -> None:
     try:
         _hold_tree(top, held, links)
         for link in links:
-            _remove_entry(os.rmdir, link)
+            _rmdir_clear_readonly(link)
         while held:
             path, handle, others = held[-1]
             for other in others:
                 # Only an empty folder can be turned into a link while it is held: another program
                 # must have taken the files out first. Then these names are the target's.
                 _stop_unless(not held_is_link(handle, path), path)
-                _remove_entry(os.unlink, other)
+                with contextlib.suppress(FileNotFoundError):  # gone already
+                    unlink_clear_readonly(other)
             held.pop()
             release_folder(handle)
-            _remove_entry(os.rmdir, path)
+            _rmdir_clear_readonly(path)
     finally:
         for folder in held:
             release_folder(folder.handle)
@@ -810,11 +814,7 @@ def rmtree_reparse_point_safe(path: str) -> None:
     assert_not_real_profile_under_pytest(path, operation="remove the tree")
     path = to_extended(path)  # idempotent; keeps a trailing dot/space (ADR-0047)
     if _is_reparse_point(path):
-        try:
-            os.rmdir(path)  # noqa: PTH106 -- \\?\ str, not Path; see module note above
-        except PermissionError:
-            os.chmod(path, stat.S_IWRITE)  # noqa: PTH101
-            os.rmdir(path)  # noqa: PTH106
+        _rmdir_clear_readonly(path)
         return
     _remove_held_tree(path)
 

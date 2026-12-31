@@ -41,6 +41,7 @@ _NAME_SURROGATE = 0x20000000  # winnt.h, IsReparseTagNameSurrogate
 
 # FILE_INFO_BY_HANDLE_CLASS values (winbase.h)
 _NAME_AS_OPENED = 0x8  # FILE_NAME_OPENED, with the drive letter
+_BY_DEVICE = 0x2  # VOLUME_NAME_NT
 _ERROR_INVALID_PARAMETER = 87
 _FILE_ATTRIBUTE_TAG_INFO = 9
 _FILE_ID_INFO = 18
@@ -225,15 +226,19 @@ def held_is_link(handle: int, path: str) -> bool:
 def held_location(handle: int, path: str) -> str:
     r"""The `\\?\` path of the held folder without any link on the way. It stays right while the
     folder is held: nobody can move the folders above it either."""
-    size = 512
+    size, form, prefix = 512, _NAME_AS_OPENED, ""
     while True:
         buffer = ctypes.create_unicode_buffer(size)
-        needed = _kernel32().GetFinalPathNameByHandleW(handle, buffer, size, _NAME_AS_OPENED)
+        needed = _kernel32().GetFinalPathNameByHandleW(handle, buffer, size, form)
         if needed == 0:
-            _raise_last_error(path, ctypes.get_last_error())
-        if needed < size:
-            return buffer.value
-        size = needed + 1
+            if prefix:
+                _raise_last_error(path, ctypes.get_last_error())
+            # No drive letter to give, as on some RAM disks: name the device instead.
+            form, prefix = _NAME_AS_OPENED | _BY_DEVICE, r"\\?\GLOBALROOT"
+        elif needed < size:
+            return prefix + buffer.value
+        else:
+            size = needed + 1
 
 
 def release_folder(handle: int) -> None:
