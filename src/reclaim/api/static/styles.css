@@ -127,6 +127,26 @@ a:active {
   flex: 1;
 }
 
+/* One row of the header needs 681 px, and up to about 800 px its tagline is squeezed into many lines.
+   Below that it wraps instead of widening the whole page, and scrolls away, because several sticky
+   rows would cover much of a small window. */
+@media (max-width: 800px) {
+  .rc-header {
+    flex-wrap: wrap;
+    position: static;
+    padding: var(--rc-space-3);
+  }
+
+  .rc-tagline {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  .rc-header-spacer {
+    display: none;
+  }
+}
+
 .rc-theme-toggle {
   background: var(--rc-surface-alt);
   border: 1px solid var(--rc-border);
@@ -1258,6 +1278,11 @@ a:active {
 
 .rc-overlay-panel h2 {
   margin-top: 0;
+}
+
+/* A dialog opens with focus on its title, which nobody can operate: no ring around it. */
+.rc-overlay-panel h2:focus {
+  outline: none;
 }
 
 .rc-overlay-panel ul {
