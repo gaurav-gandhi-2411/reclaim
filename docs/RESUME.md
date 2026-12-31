@@ -598,6 +598,11 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **#340 merged by the session as `a7c6247`**: gate eligible, six checks green, main's CI green on `1e4c629` before it. VERIFIED.
   - **#336 is at `529ac56`**: main plus #323, #327, #332, #335, #339, #341. Its files are the ones the full suite passed on, plus one test (compared, no difference). VERIFIED. CI runs; then it is marked ready.
   - **#338 (these notes) waits for #336.** Merged first, it would put #336 behind main and cost the owner another 45 minutes.
+- 31 Dec 18:00 checkpoint 53.
+  - **#336 is marked ready for the owner** at `529ac56`: seven of seven checks green, merge state clean. The gate leaves it to the owner (branch name, 1,300 lines), as intended. Main's CI is green on `a7c6247`. VERIFIED.
+  - **The private branch has all of it** and passed the full suite: 5,950 passed, 0 failed, 52 skipped, 6,002 of 6,002 run. VERIFIED (job `verify31v`).
+  - **Build 22 is being made from `529ac56`**, the commit in #336.
+  - **Decision: install it on 1 January**, as that day's one install, if rows 1 to 12 pass. Reason: the weekly clean of 3 January then runs with the delete and exclusion fixes of today. It is from the integration branch after the full bar, which the owner's rules allow. The installer of build 21 stays for the way back.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
