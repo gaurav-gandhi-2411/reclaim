@@ -624,3 +624,27 @@ def test_somebody_elses_folder_of_our_name_is_not_written_into(tmp_path: Path) -
     assert not aa.detach_pointer(folder)
     assert (folder / ".git.reclaim-none" / "config").read_text(encoding="utf-8") == "mine"
     assert not aa.is_disconnected(folder)
+
+
+def test_a_forged_note_and_pointer_never_write_into_another_repository(
+    setup: Setup,  # noqa: F811
+) -> None:
+    """The note names a harmless repository, which is all the exclusion guard looks at; the entry
+    and the pointer lead into another one."""
+    batch, vaulted, _admin = _vaulted(setup)
+    victim = setup.root / "victim"
+    victim.mkdir()
+    git(victim, "init", "-q", "-b", "main")
+    commit_file(victim, "a.txt", "a")
+    (victim / ".git" / "worktrees").mkdir()
+    before = {f: f.read_bytes() for f in victim.rglob("*") if f.is_file()}
+    entry = victim / ".git" / "worktrees" / setup.wt.name
+    meta_file = vaulted / aa.ADMIN_BACKUP_DIR / "meta.json"
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    meta_file.write_text(json.dumps(meta | {"admin": str(entry)}), encoding="utf-8")
+    (vaulted / ".git").unlink()  # hidden: Windows does not open it for writing
+    (vaulted / ".git").write_text(f"gitdir: {entry.as_posix()}\n", encoding="utf-8")
+    assert _restore(setup, batch).files_succeeded == 1
+    assert list((victim / ".git" / "worktrees").iterdir()) == []
+    assert {f: f.read_bytes() for f in victim.rglob("*") if f.is_file()} == before
+    _back_without_git(setup)

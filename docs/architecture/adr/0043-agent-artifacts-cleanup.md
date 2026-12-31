@@ -278,8 +278,10 @@ Whatever fails, the placeholder stays or comes back, our copy stays in the folde
 - A folder whose repository is away (a drive that is not connected) comes back disconnected. Restoring the batch again, once the repository is there, connects it.
 - If Reclaim is ended between steps 2 and 4, the files are back and disconnected. Restoring the batch again finishes the job; a folder `.git/reclaim-<8 characters>` can stay behind and may be deleted.
 - The note is in the log only, as before; the restore reports success, because the files are back.
-- Without a saved copy (the entry was kept because it held a commit that is on no remote), only the entry's path can be compared, not its HEAD.
-- Somebody who deletes the entry by hand and gives its name to another worktree within the milliseconds between steps 4 and 5 is noticed only after the pointer is back; it is then put aside again.
+- Without a saved copy (the entry was kept because it held a commit that is on no remote), only the entry's path can be compared, not its HEAD. The same goes for a copy whose note was cut off. An entry that another worktree made at the very same path would then be taken for ours; nothing is written into it, and our copy stays.
+- A disk that is full from the first moment leaves the pointer in place. The files are back and our copy stays, but a second restore does not try git again; before this change none ever did.
+- Ended right after step 4, a folder `.git.reclaim-none` can stay in the worktree. It may be deleted.
+- Somebody who deletes the entry by hand and gives its name to another worktree within the milliseconds between steps 4 and 5 is noticed only after the pointer is back; it is then put aside again. After step 5 it is not noticed.
 
 **Rejected.**
 
