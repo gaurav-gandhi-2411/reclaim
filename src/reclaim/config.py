@@ -256,38 +256,6 @@ def _default_crash_dump_paths() -> list[str]:
     ]
 
 
-def _deny_entry(raw: str) -> str:
-    """One `[safety] deny` entry without what cannot belong to it: space or quotes around it, `RE:`
-    for `re:`. Raises when it can never match: every path is compared in full, so an entry that
-    starts neither with a drive or a share nor with a wildcard protects nothing."""
-    entry = raw.strip()
-    if len(entry) >= 2 and entry[0] == entry[-1] and entry[0] in "\"'":
-        entry = entry[1:-1].strip()
-    if entry[:3].lower() == "re:":
-        entry = "re:" + entry[3:]
-        try:
-            re.compile(entry[3:])
-        except re.error as exc:
-            raise ValueError(f"[safety] deny entry {raw!r} is not a valid pattern: {exc}") from exc
-        if not entry[3:].strip():
-            raise ValueError(f"[safety] deny entry {raw!r} is empty")
-        return entry
-    text = entry.replace("\\", "/")
-    if text.startswith("//?/"):
-        text = text[4:]
-        if text[:4].lower() == "unc/":
-            text = "//" + text[4:]
-    drive = text[1:2] == ":" and text[:1].isalpha() and text[2:3] in ("", "/", "*")
-    share = text.startswith("//") and text[2:3] not in ("", "/", ".", "?")
-    if not (drive or share or text[:1] in ("*", "?", "[")):
-        raise ValueError(
-            f"[safety] deny entry {raw!r} would protect nothing. Write the whole path, like "
-            "'D:/Photos', or '*/Photos/*' for every folder of that name. A path that starts with "
-            "~ or %NAME% has to be written out"
-        )
-    return entry
-
-
 class SafetyConfig(BaseModel):
     model_config = SettingsConfigDict(extra="ignore")  # ADR-0027: see module docstring above
 
@@ -323,11 +291,6 @@ class SafetyConfig(BaseModel):
     # machine's `%LOCALAPPDATA%\npm-cache` (88,864 files, 11,205 dirs) — see
     # `executor._DEFAULT_DIRECT_DELETE_ENTRY_COUNT_GUARD`'s own comment for the full derivation.
     direct_delete_entry_count_guard: int = 87_882
-
-    @field_validator("deny")
-    @classmethod
-    def _deny_entries_can_match(cls, entries: list[str]) -> list[str]:
-        return [_deny_entry(entry) for entry in entries]
 
 
 class PackageCachesConfig(BaseModel):
@@ -907,34 +870,96 @@ def written_exclusion_patterns(config: Config) -> list[str]:
     up-to-date ones (`SafetyValidator`): anything else would miss a folder behind a junction.
 
     A folder written without `/*` matches itself only, so its contents follow as an entry of their
-    own, after all written ones: a message names what the user wrote where that matches too."""
+    own, after all written ones: a message names what the user wrote where that matches too. What
+    else an entry can mean comes last."""
     denied = [_without_long_path_prefix(entry) for entry in config.safety.deny]
     names = [f"*{name.lower()}*" for name in config.exclusions.project_names]
-    also = [form for entry in denied for form in _other_readings(entry)]
-    contents = [
+    also = [form for entry in config.safety.deny for form in _other_readings(entry)]
+    return [*denied, *names, *_contents(denied), *also, *_contents(also)]
+
+
+def _contents(entries: list[str]) -> list[str]:
+    return [
         entry.rstrip("/\\") + "/*"
-        for entry in (*denied, *also)
+        for entry in entries
         if not entry.startswith("re:") and not entry.endswith("*") and entry.strip(" *?/\\")
     ]
-    return [*denied, *names, *contents, *also]
 
 
-def _other_readings(entry: str) -> list[str]:
-    """What else the user can have meant with `entry`. Only ever added to it."""
-    if entry.startswith("re:"):
-        return []
-    out: list[str] = []
-    text = entry.replace("\\", "/")
-    if text.endswith("/*.*") and text[:-4].strip(" *?/"):
-        out.append(text[:-2])  # Windows' way to write "everything", also files without a dot
-    if text[1:2] == ":" or text.startswith("//"):
-        # Windows drops dots and spaces at the end of a name: `D:/old.` is the folder `D:/old`.
-        parts = [p if p in (".", "..") else p.rstrip(" .") or p for p in text.split("/")]
-        if (plain := "/".join(parts)) != text:
-            out.append(plain)
+def _other_readings(raw: str) -> list[str]:
+    """What the user can have meant with a deny entry besides what it says as a pattern. Only ever
+    added to it: the pattern stays in force as written, and nothing is refused, because an entry
+    nobody can read would otherwise either protect nothing in silence or stop the app."""
+    entry = _unquoted(raw)
+    if entry[:3].lower() == "re:":
+        return _other_regexes(raw, entry)
+    text = _without_long_path_prefix(entry).replace("\\", "/").removeprefix("file:///")
+    # Two folders in one entry: `D:/a; D:/b`.
+    forms = [_unquoted(part) for part in re.split(r"[;,](?=[\s\"']*[A-Za-z]:/)", text)]
+    if len(forms) > 1:
+        forms.insert(0, text)
+    forms = [_expanded(form) for form in forms]
+    forms = [other for form in forms for other in (form, _tidied(form))]
+    forms += [form.replace("/**/", "/") for form in forms if "/**/" in form]
+    # Windows' way to write "everything", also files without a dot
+    forms += [form[:-2] for form in forms if form.endswith("/*.*") and form[:-4].strip(" *?/")]
     # `[` is legal in a folder name and special in a pattern: `D:/[old] mine` is meant as written.
-    out += [form.replace("[", "[[]") for form in (text, *out) if "[" in form and "[[]" not in form]
+    forms += [re.sub(r"\[\[\]|\[", "[[]", form) for form in forms if "[" in form]
+    forms = [form for form in dict.fromkeys(forms) if form.strip(" ./")]
+    return [form for form in forms if form not in (raw, raw.replace("\\", "/"))]
+
+
+def _unquoted(text: str) -> str:
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    return text
+
+
+def _other_regexes(raw: str, entry: str) -> list[str]:
+    """`RE:` or a space before `re:`, and `\\\\` for the separator, which is always `/` here."""
+    written = raw.startswith("re:")
+    body = raw[3:] if written else entry[3:]
+    bodies = [body.replace("\\\\", "/")] if "\\\\" in body else []
+    if not written:
+        bodies.insert(0, body)
+    out = []
+    for each in bodies:
+        try:
+            if not re.search(each, ""):  # one that matches everything was not meant
+                out.append("re:" + each)
+        except (re.error, OverflowError, RecursionError):
+            continue
     return out
+
+
+def _expanded(text: str) -> str:
+    if "%" in text:
+        text = os.path.expandvars(text).replace("\\", "/")
+    if text == "~" or text.startswith("~/"):
+        text = os.path.expanduser(text).replace("\\", "/")  # noqa: PTH111 -- a pattern, not a path
+    return text
+
+
+def _tidied(text: str) -> str:
+    """The entry as a whole path: without doubled slashes, `.`, `..` and the dots and spaces that
+    Windows drops at the end of a name; one that names no drive counts for every folder."""
+    lead = "//" if text.startswith("//") else "/" if text.startswith("/") else ""
+    parts: list[str] = []
+    for part in text.split("/"):
+        if part == ".." and len(parts) > 1 and not set(parts[-1]) & set("*?["):
+            parts.pop()
+        elif part not in ("", ".", ".."):
+            parts.append(part if set(part) & set("*?") else part.rstrip(" .") or part)
+    if not parts:
+        return ""
+    if lead == "/":
+        lead = "?:/"
+    elif not lead and re.match(r"[A-Za-z]:[^*?\[]", parts[0]):
+        parts[0] = parts[0][:2] + "/" + parts[0][2:]  # `D:mine`
+    elif not lead and not set(parts[0]) & set("*?:"):
+        lead = "*/"
+    return lead + "/".join(parts)
 
 
 def _without_long_path_prefix(entry: str) -> str:

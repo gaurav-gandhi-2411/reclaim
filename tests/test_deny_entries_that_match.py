@@ -1,13 +1,13 @@
-"""A `[safety] deny` entry protects what it seems to say, or is refused with a clear message."""
+"""A `[safety] deny` entry protects what it says as a pattern, and what a person means by it."""
 
 from __future__ import annotations
 
 import _winapi
 import os
+import random
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from reclaim.config import Config, SafetyConfig, load_config, written_exclusion_patterns
 from reclaim.safety import SafetyValidator, first_matching_pattern
@@ -24,28 +24,75 @@ def _hit(entry: str, path: str) -> bool:
         ("D:/w/[old] mine", "D:/w/[old] mine"),
         ("D:/w/[old] mine", "D:/w/[old] mine/a.txt"),
         ("D:/w/[old] mine/*", "D:/w/[old] mine/a/b.txt"),
-        ("D:/w/[old] mine/", "D:/w/[old] mine/a.txt"),
+        ("D:/w/[old] mine/", "D:/w/[old] mine"),
         ("*/[old] mine/*", "D:/x/[old] mine/a.txt"),
+        ("[old] mine", "D:/x/[old] mine/a.txt"),
+        ("D:/w/[[]a] [b]", "D:/w/[a] [b]/f"),
         ("D:/w/proj[1]", "D:/w/proj[1]/LICENSE"),
         ("D:\\w\\proj[1]\\*.*", "D:/w/proj[1]/LICENSE"),
         ("D:/x/mine/*.*", "D:/x/mine/LICENSE"),
         ("D:/x/mine/*.*", "D:/x/mine/deep/LICENSE"),
+        ("D:/x/mine./*.*", "D:/x/mine/LICENSE"),
         ("*/mine/*.*", "D:/x/mine/LICENSE"),
         ("  D:/x/mine ", "D:/x/mine/a.txt"),
         ('"D:/x/mine"', "D:/x/mine/a.txt"),
         ("D:/x/mine.", "D:/x/mine/a.txt"),
         ("D:/x/mine. /*", "D:/x/mine/a.txt"),
-        ("RE:/mine/", "D:/x/mine/a.txt"),
-        (" re:/mine/", "D:/x/mine/a.txt"),
+        ("*/mine.", "D:/x/mine/a.txt"),
+        ("D:/x/**/raw", "D:/x/raw/a"),
+        ("D:\\\\x\\\\mine", "D:/x/mine/a"),
+        ("D:/x/./mine", "D:/x/mine/a"),
+        ("D:/x/y/../mine", "D:/x/mine/a"),
+        ("D:/x/a/*; D:/x/b", "D:/x/a/f"),
+        ("D:/x/a/*; D:/x/b", "D:/x/b/f"),
+        ('D:/x/a, "D:/x/b"', "D:/x/b/f"),
+        ("mine", "D:/x/mine/a.txt"),
+        ("mine/*", "D:/x/mine/a.txt"),
+        ("./work/mine", "D:/x/work/mine/a.txt"),
+        ("/x/mine", "D:/x/mine/a.txt"),
+        ("D:mine", "D:/mine/a.txt"),
+        ("file:///D:/x/mine", "D:/x/mine/a.txt"),
         ("D:", "D:/a.txt"),
-        ("//server/share/mine", "//server/share/mine/a.txt"),
+        ("//server/share/mine.", "//server/share/mine/a.txt"),
         ("\\\\?\\UNC\\server\\share\\mine", "//server/share/mine/a.txt"),
         ("\\\\?\\D:\\x\\[a] b", "D:/x/[a] b/c"),
-        ("[CD]:/mine/*", "D:/mine/a.txt"),
-        ("D:/w/[ab]x/*", "D:/w/ax/f"),  # the reading as a pattern stays
+        ("RE:/mine/", "D:/x/mine/a.txt"),
+        (" re:/mine/", "D:/x/mine/a.txt"),
+        (r"re:D:\\x\\mine", "D:/x/mine/a.txt"),
     ],
 )
-def test_the_entry_protects_what_it_says(entry: str, path: str) -> None:
+def test_the_entry_protects_what_a_person_means(entry: str, path: str) -> None:
+    assert _hit(entry, path)
+
+
+@pytest.mark.parametrize(
+    "entry", ["~/mine", "%USERPROFILE%/mine", "%USERPROFILE%\\mine", '"~/mine"']
+)
+def test_the_home_folder_can_be_written_short(entry: str) -> None:
+    assert _hit(entry, f"{Path.home().as_posix()}/mine/a.txt")
+    assert not _hit(entry, "D:/somebody/else/a.txt")
+
+
+@pytest.mark.parametrize(
+    ("entry", "path"),
+    [
+        ("C*Photos*", "C:/Users/me/Photos/a"),
+        ("D*/mine/*", "D:/x/mine/a"),
+        ("D?/mine/*", "D:/mine/a"),
+        ("D[:]/mine/*", "D:/mine/a"),
+        ("[CD]:/mine/*", "D:/mine/a.txt"),
+        ("?:/mine/*", "D:/mine/a"),
+        ("D:*", "D:/a"),
+        ("//?erver/share/mine/*", "//server/share/mine/a"),
+        ("/*/mine/*", "//server/share/mine/a"),
+        ("D:/w/[ab]x/*", "D:/w/ax/f"),
+        ("D:/x/mine ", "D:/x/mine "),  # such a name can exist
+        ("D:/x/mine ", "D:/x/mine /a"),
+        ("C--Users-me-secret*", "C--Users-me-secret-x"),
+        ("re:mine\\ ", "D:/mine /a"),
+    ],
+)
+def test_the_pattern_as_written_stays_in_force(entry: str, path: str) -> None:
     assert _hit(entry, path)
 
 
@@ -55,37 +102,66 @@ def test_the_entry_protects_what_it_says(entry: str, path: str) -> None:
         ("D:/w/proj[1]", "D:/w/proj2/a"),
         ("D:/x/mine/*.*", "D:/x/mine2/LICENSE"),
         ("D:/x/mine.", "D:/x/mine2"),
+        ("D:/x/*.", "D:/x/a.txt"),  # files without an extension, not everything
+        ("D:/x/a*.", "D:/x/a1.jpg"),
         ("*/*.*", "D:/x/LICENSE"),  # not "everything everywhere"
+        ("mine", "D:/x/mine2/a"),
+        ("mine", "D:/x/mine.txt"),
+        ("/x/mine", "D:/y/x/mine/a"),
+        ("re:my ", "D:/myth"),
+        ("re:foo| ", "D:/x"),
+        (" re:foo|", "D:/x"),
     ],
 )
 def test_nothing_else_becomes_protected(entry: str, path: str) -> None:
     assert not _hit(entry, path)
 
 
-@pytest.mark.parametrize(
-    "entry",
-    [
-        "", "  ", "mine", "mine/", "mine/*", "work/mine", "./mine", "/mine", "\\mine\\*", "D:mine",
-        "~/mine", "%USERPROFILE%/mine", "file:///D:/mine", "\\\\.\\D:\\mine", "\\??\\D:\\mine",
-        "\\\\?\\mine", "//", "re:", "re:(", "''",
-    ],
-)  # fmt: skip
-def test_an_entry_that_can_never_match_is_refused(entry: str) -> None:
-    with pytest.raises(ValidationError, match=r"\[safety\] deny entry"):
-        SafetyConfig(deny=["D:/fine", entry])
+@pytest.mark.parametrize("entry", ["", "  ", ".", "/", "//", "''", "..", "./"])
+def test_an_entry_that_says_nothing_protects_nothing_and_stops_nothing(entry: str) -> None:
+    assert not _hit(entry, "D:/x/a.txt")
 
 
-def test_the_message_names_the_entry_and_says_what_to_write(tmp_path: Path) -> None:
-    config = tmp_path / "config.toml"
-    config.write_text('[safety]\ndeny = ["Photos"]\n', encoding="utf-8")
-    with pytest.raises(ValidationError) as caught:
-        load_config(config)
-    assert "'Photos' would protect nothing" in str(caught.value)
-    assert "'*/Photos/*'" in str(caught.value)
+def test_what_is_written_comes_before_what_it_can_mean() -> None:
+    config = Config(safety=SafetyConfig(deny=["D:/a[1]", "D:/b"]))
+    assert written_exclusion_patterns(config) == [
+        "D:/a[1]", "D:/b", "D:/a[1]/*", "D:/b/*", "D:/a[[]1]", "D:/a[[]1]/*",
+    ]  # fmt: skip
 
 
-def test_the_examples_in_the_shipped_config_are_accepted() -> None:
-    SafetyConfig(deny=["D:/Photos", "*/Old Backups/*", r"re:.*\.bak$"])
+def test_ordinary_entries_get_no_second_reading() -> None:
+    entries = ["D:/Photos/*", "*/Old Backups/*", r"re:.*\.bak$"]
+    assert written_exclusion_patterns(Config(safety=SafetyConfig(deny=entries))) == entries
+
+
+def test_no_entry_protects_less_than_its_plain_pattern() -> None:
+    rng = random.Random(42)  # noqa: S311 -- a repeatable choice of test data
+    pieces = [
+        "D:", "/", "\\", "*", "?", "[", "]", "[ab]", "mine", "a", ".", "..", " ", "~", "%X%",
+        "re:", ";", ",", "'", '"', "**", "*.*", "//", "x.y",
+    ]  # fmt: skip
+    names = ["mine", "a", "b", "[ab]", "x.y", "mine ", "a.", "..", "~"]
+    hits = 0
+    for _ in range(3_000):
+        entry = "".join(rng.choices(pieces, k=rng.randint(1, 6)))
+        path = "D:/" + "/".join(rng.choices(names, k=rng.randint(1, 3)))
+        try:
+            plain = first_matching_pattern(path, [entry]) is not None
+        except Exception:  # noqa: S112 -- a broken pattern raises, as it did before
+            continue
+        hits += plain
+        assert _hit(entry, path) or not plain, (entry, path)
+    assert hits > 50
+
+
+def test_the_shipped_configs_say_the_same_about_the_list() -> None:
+    root = Path(__file__).parents[1]
+    texts = [
+        (root / name).read_text(encoding="utf-8").split("[safety]")[1].split("allow = []")[0]
+        for name in ("config.example.toml", "packaging/config.default.toml")
+    ]
+    assert texts[0] == texts[1]
+    assert load_config(root / "packaging" / "config.default.toml").safety.deny == []
 
 
 @pytest.mark.parametrize("name", ["[old] mine", "nodots"])
