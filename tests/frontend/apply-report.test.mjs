@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 
-const dom = new JSDOM('<!doctype html><html><body><div id="apply-result"></div></body></html>');
+const dom = new JSDOM('<!doctype html><html><head><meta name="app-name" content="Testname"></head><body><div id="apply-result"></div></body></html>');
 globalThis.window = dom.window;
 globalThis.document = dom.window.document;
 
@@ -64,7 +64,7 @@ test("renderApplyReport: vault apply says moved to the vault, restorable, never 
   renderApplyReport(container(), baseReport({ method: "vault", apply: true }));
   const text = container().textContent;
   assert.ok(
-    text.includes("moved to the Reclaim vault") && text.includes("restorable"),
+    text.includes("moved to the Testname vault") && text.includes("restorable"),
     `expected vault apply wording, got: ${text}`
   );
   assert.equal(text.includes("freed"), false, "vault must never claim bytes were freed");
@@ -73,7 +73,7 @@ test("renderApplyReport: vault apply says moved to the vault, restorable, never 
 test("renderApplyReport: vault dry-run says 'would be moved', not 'would be freed'", () => {
   renderApplyReport(container(), baseReport({ method: "vault", apply: false }));
   const text = container().textContent;
-  assert.ok(text.includes("would be moved to the Reclaim vault."), `got: ${text}`);
+  assert.ok(text.includes("would be moved to the Testname vault."), `got: ${text}`);
   assert.equal(text.includes("freed"), false, "vault dry-run must never claim bytes were freed");
 });
 
@@ -126,7 +126,7 @@ test("renderApplyReport: mixed batch words moved and freed bytes separately", ()
     })
   );
   const text = container().textContent;
-  assert.ok(text.includes("2.0 KB (2,048 bytes) moved to the Reclaim vault"), `got: ${text}`);
+  assert.ok(text.includes("2.0 KB (2,048 bytes) moved to the Testname vault"), `got: ${text}`);
   assert.ok(text.includes("1.0 KB (1,024 bytes) permanently freed."), `got: ${text}`);
 });
 
