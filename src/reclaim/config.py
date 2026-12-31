@@ -870,15 +870,119 @@ def written_exclusion_patterns(config: Config) -> list[str]:
     up-to-date ones (`SafetyValidator`): anything else would miss a folder behind a junction.
 
     A folder written without `/*` matches itself only, so its contents follow as an entry of their
-    own, after all written ones: a message names what the user wrote where that matches too."""
+    own, after all written ones: a message names what the user wrote where that matches too. What
+    else an entry can mean comes last."""
     denied = [_without_long_path_prefix(entry) for entry in config.safety.deny]
     names = [f"*{name.lower()}*" for name in config.exclusions.project_names]
-    contents = [
+    also = [form for entry in config.safety.deny for form in _other_readings(entry)]
+    return [*denied, *names, *_contents(denied), *also, *_contents(also)]
+
+
+def _contents(entries: list[str]) -> list[str]:
+    return [
         entry.rstrip("/\\") + "/*"
-        for entry in denied
+        for entry in entries
         if not entry.startswith("re:") and not entry.endswith("*") and entry.strip(" *?/\\")
     ]
-    return [*denied, *names, *contents]
+
+
+def _other_readings(raw: str) -> list[str]:
+    """What the user can have meant with a deny entry besides what it says as a pattern. Only ever
+    added to it: the pattern stays in force as written, and nothing is refused, because an entry
+    nobody can read would otherwise either protect nothing in silence or stop the app."""
+    entry = _unquoted(raw)
+    if entry[:3].lower() == "re:":
+        return _other_regexes(raw, entry)
+    # Two folders in one entry, `D:/a; D:/b`. A comma is common in names: only before a path.
+    # The quotes can be around each of them or around all.
+    parts = [entry, *_SEPARATOR.split(raw), *_SEPARATOR.split(entry)]
+    forms = [_expanded(_plain(_unquoted(part))) for part in dict.fromkeys(parts)]
+    forms = [other for form in forms for other in (form, _tidied(form))]
+    forms += [form.replace("/**/", "/") for form in forms if "/**/" in form]
+    # Windows' way to write "everything", also files without a dot
+    forms += [form[:-2] for form in forms if form.endswith("/*.*")]
+    # `[` is legal in a folder name and special in a pattern: `D:/[old] mine` is meant as written.
+    forms += [re.sub(r"\[\[\]|\[", "[[]", form) for form in forms if "[" in form]
+    written = _without_long_path_prefix(raw)
+    return [
+        form
+        for form in dict.fromkeys(forms)
+        if form not in (written, written.replace("\\", "/"))
+        # Without a name in it (`*/` tidied is `*`, `/[a-z]*`) a reading would protect everything,
+        # and a regular expression is one only where the user says so.
+        and re.sub(r"\[[^\[\]]+\]", "", form).strip(" ./*?:")
+        and not form.startswith("re:")
+    ]
+
+
+_SEPARATOR = re.compile(r"""[;,](?=[\s"']*(?:[A-Za-z]:[/\\]|[~%]|//|\\\\))|;|,\s*$""")
+# `"D:\temp"` in double quotes is TOML for "D:", a tab and "emp". No name on Windows can hold one.
+_EATEN_BY_TOML = str.maketrans({"\b": "/b", "\t": "/t", "\n": "/n", "\f": "/f", "\r": "/r"})
+
+
+def _plain(text: str) -> str:
+    text = text.translate(_EATEN_BY_TOML)
+    return _without_long_path_prefix(text).replace("\\", "/").removeprefix("file:///")
+
+
+def _unquoted(text: str) -> str:
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    return text
+
+
+_UNRELATED = ("c:/q/1.a", "//z/0", "d:/_ -")
+
+
+def _other_regexes(raw: str, entry: str) -> list[str]:
+    """`RE:` or a space before `re:`, and `\\\\` for the separator, which is always `/` here."""
+    written = raw.startswith("re:")
+    body = raw[3:] if written else entry[3:]
+    bodies = [body.replace("\\\\", "/")] if "\\\\" in body else []
+    if not written:
+        bodies.insert(0, body)
+    out = []
+    for each in bodies:
+        try:
+            # One that matches everything was not meant.
+            if not re.search(each, "") and not all(re.search(each, p) for p in _UNRELATED):
+                out.append("re:" + each)
+        except (re.error, OverflowError, RecursionError):
+            continue
+    return out
+
+
+def _expanded(text: str) -> str:
+    if "%" in text:
+        text = os.path.expandvars(text).replace("\\", "/")
+    if text == "~" or text.startswith("~/"):
+        text = os.path.expanduser(text).replace("\\", "/")  # noqa: PTH111 -- a pattern, not a path
+    return text
+
+
+def _tidied(text: str) -> str:
+    """The entry as a whole path: without doubled slashes, `.`, `..` and the dots and spaces that
+    Windows drops at the end of a name; one that names no drive counts for every folder."""
+    lead = "//" if text.startswith("//") else "/" if text.startswith("/") else ""
+    parts: list[str] = []
+    for part in text.split("/"):
+        if part == ".." and len(parts) > 1 and not set(parts[-1]) & set("*?["):
+            parts.pop()
+        elif part not in ("", ".", ".."):
+            parts.append(part if set(part) & set("*?") else part.rstrip(" .") or part)
+    if not parts:
+        return ""
+    if lead == "/":
+        lead = "?:/"
+    elif not lead and re.match(r"[A-Za-z]:[^*?\[]", parts[0]):
+        parts[0] = parts[0][:2] + "/" + parts[0][2:]  # `D:mine`
+    elif not lead and ":" not in parts[0] and not parts[0].startswith("*"):
+        # `Photos`, `Photos*`; with less of a name in it, `D*/x` is a pattern and says it all
+        literal = re.sub(r"\[[^\]]*\]|[*?]", "", parts[0])
+        if literal == parts[0] or len(literal) > 2 or not set(parts[0]) & set("*?"):
+            lead = "*/"
+    return lead + "/".join(parts)
 
 
 def _without_long_path_prefix(entry: str) -> str:
