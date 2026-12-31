@@ -755,6 +755,30 @@ def test_a_brief_hold_on_the_admin_entry_is_waited_out(
     assert not admin.exists()
 
 
+def test_an_entry_that_appears_during_the_restore_is_left_alone(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`git worktree add` takes the freed admin name between our check and our copy."""
+    _worktree_put_back_by_hand(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    other = setup.root / "elsewhere" / setup.wt.name
+    real = shutil.copytree
+
+    def copytree(source: Path, target: Path, **kw: object) -> object:
+        monkeypatch.setattr(aa.shutil, "copytree", real)
+        git(setup.repo, "worktree", "add", "-q", "-b", "other", str(other))
+        assert admin.is_dir()
+        return real(source, target, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(aa.shutil, "copytree", copytree)
+    note = aa.after_restore(setup.wt, repo_excluded=_FREE)
+    assert note is not None and "could not be put back" in note
+    assert worktree_listed(setup.repo, other)
+    assert aa._admin_owned_by(admin, other)
+    assert git(other, "branch", "--show-current").stdout.strip() == "other"
+    assert (setup.wt / aa.ADMIN_BACKUP_DIR / "admin" / "HEAD").is_file()
+
+
 @pytest.mark.parametrize("name", ["index.lock", "HEAD.lock"])
 @pytest.mark.parametrize("held", [True, False], ids=["entry kept", "entry removed"])
 def test_a_restore_does_not_bring_back_a_lock_git_has_finished_with(

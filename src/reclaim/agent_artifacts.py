@@ -1616,9 +1616,8 @@ def after_restore(
             )
         if not _posix_eq(admin.parent.parent, repo / ".git"):
             return "restored, but the saved admin path is not inside that repository"
-        if admin.exists() and not (
-            _admin_owned_by(admin, restored) and _same_head(admin, backup / "admin")
-        ):
+        kept = admin.exists()  # asked once: an entry that appears after this is not ours
+        if kept and not (_admin_owned_by(admin, restored) and _same_head(admin, backup / "admin")):
             # Not the entry we removed: `git worktree add` reused the freed admin name for
             # ANOTHER worktree (A3 review, F2), or another worktree was added at this very path
             # and later deleted, leaving its own HEAD and index here (A3b review, N6). Repairing
@@ -1639,7 +1638,7 @@ def after_restore(
             admin,
             ignore=shutil.ignore_patterns("*.lock"),
             copy_function=_copy_if_missing,
-            dirs_exist_ok=True,
+            dirs_exist_ok=kept,
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
