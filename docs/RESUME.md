@@ -674,6 +674,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Scratch:** nine more folders of reviewers deleted, checked before, verified gone.
   - **Next:** release PR, then build 22 on 1 January.
 
+- **1 Jan 00:20, checkpoint 64.**
+  - **Build 22 installed at 00:01** over build 21 (today's one install): rc 0 after 49 s, settings identical, three tasks on, tray back, only `reclaim.exe` and two logs changed. First full scan 578 s, 2,203,907 entries, 277 unreadable; second running, then the count of rows inside excluded folders, frozen suite, warm-up, soak.
+  - **Full suite on `f2ee92a`: 5,990 passed, 52 skipped, 0 failed**, 6,042 of 6,042 run. It has to be repeated, because the restore changes again.
+  - **Release PR #344 opened as a draft.** Writing its text showed two gaps: the uninstaller had one code review besides the data-safety pass, the test change none. Both done now: safe. Three of the test gaps they named are closed (`91bad24`, `ea12195`) and the planted faults caught.
+  - **Worktree restore: the data-safety pass and the recheck said no to `435784b`.** A cut-off index after a full disk counted as good on the second try and our copy went; `git clean -fd` in the main checkout deleted a folder with a placeholder that names nothing; between two renames the folder had no `.git`. Now: copies under another name first, a placeholder that is an empty repository of version 99 (git refuses it, `clean` and `stash -u` leave it alone), and one step instead of two renames.
+  - **For later:** the dashboard cannot restore a batch a second time once its files are back.
+  - **Next:** commit, last look by both reviewers, full suite, #344 ready.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
