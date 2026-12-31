@@ -736,6 +736,7 @@ def _hold_tree(top: str, held: list[_HeldFolder]) -> None:
     """Opens and lists `top` and every folder below it, into `held`, parents first. Nothing is
     deleted here. A folder that turns out to be a link is not listed: it counts as an entry of
     the folder it is in. `held` stays empty if `top` itself is one."""
+    require_loaded("remove a folder")
     todo: list[tuple[str, _HeldFolder | None]] = [(top, None)]
     while todo:
         path, parent = todo.pop()
