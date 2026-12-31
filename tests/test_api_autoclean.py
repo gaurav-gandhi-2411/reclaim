@@ -11,6 +11,7 @@ from reclaim import autoclean_schedule, disk_schedule
 from reclaim.api import security, service
 from reclaim.api.app import create_app
 from reclaim.autoclean_schedule import SchtasksOutcome
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import Config, load_config
 
 _HOST = "127.0.0.1"
@@ -108,7 +109,7 @@ def test_get_defaults_to_off_with_no_task(tmp_path: Path, fake_tasks: FakeSchtas
 
     assert body["enabled"] is False
     assert body["task_registered"] is False
-    assert body["task_name"].startswith("Reclaim Weekly Auto-Clean (")
+    assert body["task_name"].startswith(f"{PRODUCT_NAME} Weekly Auto-Clean (")
     assert body["task_state"] is None and body["next_run_time"] is None
 
 
@@ -282,7 +283,7 @@ def test_dev_build_gets_actionable_409(
     response = client.post("/api/settings/autoclean", json={"enabled": True})
 
     assert response.status_code == 409
-    assert "installed Reclaim app" in response.json()["detail"]
+    assert f"installed {PRODUCT_NAME} app" in response.json()["detail"]
     assert fake_tasks.calls == [], "no schtasks call is made for a non-installed build"
     assert not config_path.exists() or load_config(config_path).autoclean.enabled is False
 

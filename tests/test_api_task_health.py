@@ -13,6 +13,7 @@ from reclaim import task_health
 from reclaim.api import security, task_health_api
 from reclaim.api.app import create_app
 from reclaim.autoclean_schedule import SchtasksOutcome
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import Config, GrowthConfig, NotificationsConfig
 
 _HOST = "127.0.0.1"
@@ -214,8 +215,8 @@ def test_a_failed_query_is_retried_sooner_than_a_good_one_is_refreshed(
 
 def test_task_names_match_the_installer_and_growth_schedule_shape() -> None:
     names = task_health_api.task_names("gg")
-    assert names["disk_check"] == "Reclaim Disk Space Check (gg)"
-    assert names["growth_snapshot"] == "Reclaim Growth Snapshot (gg)"
+    assert names["disk_check"] == f"{PRODUCT_NAME} Disk Space Check (gg)"
+    assert names["growth_snapshot"] == f"{PRODUCT_NAME} Growth Snapshot (gg)"
 
 
 @pytest.mark.parametrize(
@@ -233,7 +234,7 @@ def test_a_task_whose_feature_is_off_in_the_app_is_not_reported_as_a_fault(
     body = task_health_api.build_health(off={"disk_check"})
 
     assert body.disk_check.stale is False and body.disk_check.warning is None
-    assert "Off in Reclaim's settings" in (body.disk_check.note or "")
+    assert f"Off in {PRODUCT_NAME}'s settings" in (body.disk_check.note or "")
     assert body.growth_snapshot.stale is True  # on in the app, so a missing task is a fault
     assert body.any_stale is True
 

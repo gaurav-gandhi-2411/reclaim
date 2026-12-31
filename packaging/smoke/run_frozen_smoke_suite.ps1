@@ -21,6 +21,9 @@
     correctly report BLOCKED, not FAIL: the mechanism hasn't been installed to test, which is a
     different fact than the mechanism being broken.
 
+.PARAMETER ProductName
+    The app's name. Defaults to PRODUCT_NAME in src/reclaim/branding.py.
+
 .PARAMETER InstallPath
     Directory containing the frozen reclaim.exe. Defaults to the Inno Setup installer's real
     per-user install location (packaging/reclaim.iss: `DefaultDirName={autopf}\Reclaim` with
@@ -59,20 +62,30 @@
 
 [CmdletBinding()]
 param(
-    [string]$InstallPath = (Join-Path $env:LOCALAPPDATA 'Programs\Reclaim'),
+    # An empty variable must stop the run: without a path it tests the installed app.
+    [ValidateNotNullOrEmpty()][string]$InstallPath = '',
     [string]$OutDir = (Join-Path $env:TEMP 'reclaim-frozen-smoke-suite'),
     [int]$Port = 18420,
     [switch]$AllowFreshInstall,
-    [int]$TaskSlackMinutes = 30
+    [int]$TaskSlackMinutes = 30,
+    [ValidatePattern('^[A-Za-z][A-Za-z0-9]*$')][string]$ProductName = ''
 )
 
 $ErrorActionPreference = 'Stop'
+# The name comes from the source tree, as it does for the build.
+if (-not $ProductName) {
+    $branding = Get-Content -Raw (Join-Path $PSScriptRoot '..\..\src\reclaim\branding.py')
+    if ($branding -notmatch '(?m)^PRODUCT_NAME = "([A-Za-z0-9]+)"') { throw 'no PRODUCT_NAME in branding.py' }
+    $ProductName = $Matches[1]
+}
+$Slug = $ProductName.ToLowerInvariant()
+if (-not $InstallPath) { $InstallPath = Join-Path $env:LOCALAPPDATA "Programs\$ProductName" }
 # Exclusions fail closed (ADR-0054): before anything is listed or stat-ed.
 . (Join-Path $PSScriptRoot '..\..\scripts\exclusion_guard.ps1')
 Assert-NotExcluded $InstallPath, $OutDir
 Set-StrictMode -Version Latest
 
-$ExePath = Join-Path $InstallPath 'reclaim.exe'
+$ExePath = Join-Path $InstallPath "$Slug.exe"
 $PythonExe = 'python'
 $ScratchRoot = Join-Path $OutDir 'scratch'
 $ResultsJsonPath = Join-Path $OutDir 'results.json'
@@ -211,7 +224,7 @@ Write-Host ""
 
 if (-not (Test-Path $ExePath)) {
     Add-Result -Id '1a-artifact-identity' -Name 'Frozen artifact identity' -Result 'FAIL' `
-        -Detail "reclaim.exe not found at $ExePath -- nothing else in this suite can run. Check -InstallPath."
+        -Detail "$Slug.exe not found at $ExePath -- nothing else in this suite can run. Check -InstallPath."
     $script:Results | ConvertTo-Json -Depth 10 | Set-Content -Path $ResultsJsonPath -Encoding utf8
     Write-Host "`nAborting: no frozen exe to test." -ForegroundColor Red
     exit 2
@@ -225,12 +238,12 @@ $looksFrozen = ($exeItem.Length -gt 5MB) -and ($siblingPyd.Count -ge 3) -and ($s
 # invariant culture keeps the report readable regardless of the machine running it.
 $sizeFormatted = $exeItem.Length.ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)
 if ($looksFrozen) {
-    $detail = "reclaim.exe is $sizeFormatted bytes with $($siblingPyd.Count) sibling .pyd and " +
+    $detail = "$Slug.exe is $sizeFormatted bytes with $($siblingPyd.Count) sibling .pyd and " +
         "$($siblingDll.Count) sibling .dll files -- consistent with a real Nuitka --standalone " +
         "dist, not a thin launcher/shim."
     Add-Result -Id '1a-artifact-identity' -Name 'Frozen artifact identity' -Result 'PASS' -Detail $detail
 } else {
-    $detail = "reclaim.exe at $ExePath is $sizeFormatted bytes with only $($siblingPyd.Count) " +
+    $detail = "$Slug.exe at $ExePath is $sizeFormatted bytes with only $($siblingPyd.Count) " +
         ".pyd / $($siblingDll.Count) .dll siblings -- this does not look like a Nuitka " +
         "--standalone dist (could be a PATH shim or an unbuilt/partial dist). Aborting the " +
         "rest of the suite."
@@ -364,10 +377,10 @@ Add-Result -Id '3b-toast-visual-confirmation' -Name 'Disk-space toast (visual, h
 # Scheme name and command line hardcoded to match packaging/reclaim.iss's [Registry] section --
 # keep these two in sync if the scheme or invocation ever changes there.
 
-$protocolScheme = 'reclaim-notify'
+$protocolScheme = "$Slug-notify"
 $regPath = "HKCU:\Software\Classes\$protocolScheme"
 if (-not (Test-Path $regPath)) {
-    Add-Result -Id '4-protocol-handler' -Name 'reclaim-notify: protocol handler' -Result 'BLOCKED' `
+    Add-Result -Id '4-protocol-handler' -Name "$protocolScheme`: protocol handler" -Result 'BLOCKED' `
         -Detail ("No installer has registered HKCU\Software\Classes\$protocolScheme on this " +
             "machine (packaging/reclaim.iss's [Registry] section runs only during a real " +
             "install). Manual/future step: run reclaim-setup.exe, then re-run this check.")
@@ -375,14 +388,14 @@ if (-not (Test-Path $regPath)) {
     $cmdPath = "$regPath\shell\open\command"
     $cmdValue = (Get-ItemProperty -Path $cmdPath -ErrorAction SilentlyContinue).'(default)'
     if (-not $cmdValue -or $cmdValue -notmatch [regex]::Escape($ExePath) -or $cmdValue -notmatch 'check-disk-space' -or $cmdValue -notmatch '--apply-snooze') {
-        Add-Result -Id '4-protocol-handler' -Name 'reclaim-notify: protocol handler' -Result 'FAIL' `
+        Add-Result -Id '4-protocol-handler' -Name "$protocolScheme`: protocol handler" -Result 'FAIL' `
             -Detail "Registered command does not reference the expected exe/args. Value: $cmdValue"
     } else {
         # Extract the --state path so we can observe a real side effect and restore prior state
         # afterward (this check must never permanently alter a real install's notification state).
         $stateMatch = [regex]::Match($cmdValue, '--state\s+"([^"]+)"')
         if (-not $stateMatch.Success) {
-            Add-Result -Id '4-protocol-handler' -Name 'reclaim-notify: protocol handler' -Result 'BLOCKED' `
+            Add-Result -Id '4-protocol-handler' -Name "$protocolScheme`: protocol handler" -Result 'BLOCKED' `
                 -Detail "Could not parse --state path out of the registered command to observe a side effect: $cmdValue"
         } else {
             $statePath = $stateMatch.Groups[1].Value
@@ -395,10 +408,10 @@ if (-not (Test-Path $regPath)) {
                 Start-Sleep -Seconds 3
                 $after = if (Test-Path $statePath) { Get-Content $statePath -Raw } else { $null }
                 if ($after -and $after -ne $before -and $after -match 'snoozed_until') {
-                    Add-Result -Id '4-protocol-handler' -Name 'reclaim-notify: protocol handler' -Result 'PASS' `
-                        -Detail "Start-Process reclaim-notify:smoketest launched the registered command and notification_state.json's snoozed_until changed."
+                    Add-Result -Id '4-protocol-handler' -Name "$protocolScheme`: protocol handler" -Result 'PASS' `
+                        -Detail "Start-Process $protocolScheme`:smoketest launched the registered command and notification_state.json's snoozed_until changed."
                 } else {
-                    Add-Result -Id '4-protocol-handler' -Name 'reclaim-notify: protocol handler' -Result 'FAIL' `
+                    Add-Result -Id '4-protocol-handler' -Name "$protocolScheme`: protocol handler" -Result 'FAIL' `
                         -Detail "Protocol was invoked but no observable change to $statePath within 3s."
                 }
             } finally {
@@ -511,9 +524,9 @@ function Test-BackgroundTaskRan {
     }
 }
 
-Test-BackgroundTaskRan -Id '5a-disk-check-ran' -TaskName "Reclaim Disk Space Check ($env:USERNAME)" `
+Test-BackgroundTaskRan -Id '5a-disk-check-ran' -TaskName "$ProductName Disk Space Check ($env:USERNAME)" `
     -SettingOn (Test-SettingOn -Section 'notifications' -Default $false)
-Test-BackgroundTaskRan -Id '5b-growth-snapshot-ran' -TaskName "Reclaim Growth Snapshot ($env:USERNAME)" `
+Test-BackgroundTaskRan -Id '5b-growth-snapshot-ran' -TaskName "$ProductName Growth Snapshot ($env:USERNAME)" `
     -SettingOn (Test-SettingOn -Section 'growth' -Default $true)
 
 # --- Check 5: Task Scheduler entry -----------------------------------------------------------
@@ -522,7 +535,7 @@ Test-BackgroundTaskRan -Id '5b-growth-snapshot-ran' -TaskName "Reclaim Growth Sn
 # alerts are on (src/reclaim/disk_schedule.py); the installer only removes the legacy unsuffixed name. This
 # check used to query only the legacy name, so it reported BLOCKED ("no installer has registered
 # it") on every current install. Prefer the per-user name; fall back to the legacy one.
-$taskName = "Reclaim Disk Space Check ($env:USERNAME)"
+$taskName = "$ProductName Disk Space Check ($env:USERNAME)"
 $queryBefore = & schtasks.exe /query /tn $taskName /fo LIST /v 2>&1
 if ($LASTEXITCODE -ne 0) {
     $taskName = 'Reclaim Disk Space Check'
