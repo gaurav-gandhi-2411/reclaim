@@ -26,6 +26,7 @@ from reclaim.exclusion_guard import (
     require_exclusions,
     require_loaded,
 )
+from reclaim.executor import rmtree_reparse_point_safe
 from reclaim.index import ScanIndex
 from reclaim.index_prune import prune_dead_rows
 from reclaim.regenerable import RegenerableEnv, _scan_tree, dir_size_bytes, run_regenerable_clean
@@ -137,6 +138,7 @@ LIBRARY: dict[str, Callable[[Path, ScanIndex], object]] = {
         growth.make_default_lister(), growth.Budget(1.0, 10, time.monotonic), []
     ),
     "AgentEnv": lambda r, _i: _agent_env(r),
+    "rmtree": lambda r, _i: rmtree_reparse_point_safe(str(r)),
 }
 
 

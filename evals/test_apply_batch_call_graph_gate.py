@@ -63,7 +63,11 @@ _ALLOWED_HOMES_EXECUTOR = {
 # non-empty directory, so a sibling item's vault copy is never touched). The copy itself goes
 # through the two wrappers above. `shutil.rmtree`/`os.unlink`/`os.rename`/`send2trash` there is a
 # violation, which is what stops `os.rmdir(parent)` turning into `shutil.rmtree(parent)`.
-_ALLOWED_PRIMITIVES_EXECUTOR = {"_discard_redundant_vault_copy": {"os.rmdir"}}
+# `_rmdir_clear_readonly` likewise: an empty folder or a link, never a tree.
+_ALLOWED_PRIMITIVES_EXECUTOR = {
+    "_discard_redundant_vault_copy": {"os.rmdir"},
+    "_rmdir_clear_readonly": {"os.rmdir"},
+}
 _ALLOWED_HOMES_PURGE = {"purge_expired"}
 
 # Wrapper functions (defined in executor.py) purge.py imports and calls INSTEAD of ever calling a
