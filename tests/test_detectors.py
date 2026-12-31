@@ -255,6 +255,7 @@ def test_temp_root_children_proposed_but_never_the_root_itself(index: ScanIndex)
         temp_roots=["C:/Users/gg/AppData/Local/Temp"],
         min_temp_root_age_hours=0.0,
         now=_NOW,
+        excluded_patterns=(),
     )
     paths = _paths(result)
     assert Path("C:/Users/gg/AppData/Local/Temp/scratch.tmp") in paths
@@ -286,6 +287,7 @@ def test_temp_root_children_found_even_when_the_root_itself_has_no_index_row(
         temp_roots=["C:/Users/gg/AppData/Local/Temp"],
         min_temp_root_age_hours=0.0,
         now=_NOW,
+        excluded_patterns=(),
     )
     paths = _paths(result)
     assert Path("C:/Users/gg/AppData/Local/Temp/scratch.tmp") in paths
@@ -304,6 +306,7 @@ def test_temp_root_glob_pattern_still_requires_an_indexed_match(index: ScanIndex
         temp_roots=["C:/Users/*/AppData/Local/Temp"],
         min_temp_root_age_hours=0.0,
         now=_NOW,
+        excluded_patterns=(),
     )
     assert result_no_match == []
 
@@ -318,6 +321,7 @@ def test_temp_root_glob_pattern_still_requires_an_indexed_match(index: ScanIndex
         temp_roots=["C:/Users/*/AppData/Local/Temp"],
         min_temp_root_age_hours=0.0,
         now=_NOW,
+        excluded_patterns=(),
     )
     assert Path("C:/Users/alice/AppData/Local/Temp/scratch.tmp") in _paths(result_matched)
 
@@ -381,7 +385,12 @@ def test_windows_temp_candidates_proposed_when_temp_env_var_was_short_form(
     )
 
     result = detect_temp_and_browser_caches(
-        index, cache_paths=[], temp_roots=temp_roots, min_temp_root_age_hours=0.0, now=_NOW
+        index,
+        cache_paths=[],
+        temp_roots=temp_roots,
+        min_temp_root_age_hours=0.0,
+        now=_NOW,
+        excluded_patterns=(),
     )
 
     assert (long_temp_dir / "scratch.tmp") in _paths(result)
@@ -399,6 +408,7 @@ def _temp_candidates(index: ScanIndex) -> set[Path]:
             temp_roots=[_TEMP],
             min_temp_root_age_hours=_WEEK_HOURS,
             now=_NOW,
+            excluded_patterns=(),
         )
     )
 
@@ -468,6 +478,7 @@ def test_thumbnail_cache_is_categorized_distinctly_from_browser_cache(index: Sca
         temp_roots=[],
         min_temp_root_age_hours=0.0,
         now=_NOW,
+        excluded_patterns=(),
     )
     categories = {c.path.name: c.category for c in result}
     assert categories["thumbcache_256.db"] == "thumbnail_cache"
