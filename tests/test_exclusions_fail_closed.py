@@ -622,6 +622,19 @@ def test_the_three_guards_give_the_same_answers(
     }
 
 
+_LOOKS = re.compile(
+    r"\b(?:Test-Path|(?:Get|New|Set|Copy|Move|Remove|Rename)-Item\w*|Get-Content|Set-Content"
+    r"|Get-Acl|Get-FileHash|Set-Location|Push-Location|ls|dir|gci|gi)\b"
+    r"|\[(?:System\.)?IO\.",
+    re.IGNORECASE,
+)
+
+
+def test_the_smoke_suite_asks_the_guard_about_both_its_folders() -> None:
+    text = (REPO / "packaging/smoke/run_frozen_smoke_suite.ps1").read_text(encoding="utf-8")
+    assert "\nAssert-NotExcluded $InstallPath, $OutDir\n" in text
+
+
 def test_every_powershell_tool_that_lists_files_calls_the_guard_first() -> None:
     checked = 0
     for rel in _tracked("*.ps1"):
@@ -633,6 +646,13 @@ def test_every_powershell_tool_that_lists_files_calls_the_guard_first() -> None:
             continue
         guard = code.find("\nAssert-NotExcluded ")
         assert 0 <= guard < first.start(), rel
+        # Asking whether a path is there looks at it too. A script may read its own repository.
+        looks = [
+            ln.strip()
+            for ln in code[:guard].splitlines()
+            if _LOOKS.search(ln) and "$PSScriptRoot" not in ln
+        ]
+        assert looks == [], rel
         checked += 1
     assert checked >= 5
 
