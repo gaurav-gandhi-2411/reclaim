@@ -599,9 +599,9 @@ class KeptCopyOut(BaseModel):
 
 class RecoveryStatusResponse(BaseModel):
     """Read-only preview (`reclaim.recovery.compute_reconciliation`) — never writes anything;
-    a genuine reconcile still requires `reclaim recover --apply` from the CLI. `needs_review`
+    a genuine reconcile still requires the `recover --apply` command. `needs_review`
     items are the ones worth a banner; `completed`/`aborted` items are informational (they'll
-    resolve themselves the next time anything runs `reclaim recover --apply`)."""
+    resolve themselves the next time `recover --apply` runs)."""
 
     model_config = ConfigDict(extra="forbid")
 

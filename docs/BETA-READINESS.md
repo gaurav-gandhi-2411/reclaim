@@ -1,25 +1,25 @@
 # Beta readiness
 
 What must be true before the first public beta under the new name. Written 27 Dec 2026 against main
-`0e45843`, brought up to date on 29 Dec with build 19 (`40efd23`). Update the row when its state changes; a row is DONE only with evidence next to it.
+`0e45843`, brought up to date on 31 Dec with build 20 (`cac8399`) installed. Update the row when its state changes; a row is DONE only with evidence next to it.
 
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 13 done, 18 open.** Seven of the open ones need a decision or an action by the
-owner. The first blocker is the name.
+**Today: 14 done, 19 open.** Nine of the open ones need a decision or an action by the owner:
+6, 7, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
 
 ## 1. Name and identity
 
 | # | Must be true | State | Evidence, or what is missing | Owner needed |
 |---|---|---|---|---|
-| 1 | The final name is chosen after a knock-out search | OPEN | The last candidate's search ended with a trademark risk in the EU, so it is on hold. The list of names is private | Yes: choose |
-| 2 | Domains are bought | OPEN | On purpose: only after the beta passes its gates. The beta can run on GitHub Pages | Yes: confirm the beta starts without one |
-| 3 | A logo and look of its own: app, tray, favicon, header, social picture, landing page | OPEN | Waits for 1. Two or three directions first, then one is applied | Yes: pick one |
-| 4 | The interface takes its name from one place | OPEN | `branding.PRODUCT_NAME` exists. 54 lines of Python still have the old name inside a string, and some of those are identifiers that belong to 5 | No |
-| 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Not started. Scheduled tasks, notification identity, link handler, uninstall entry, folders; restore must work for every earlier clean. Needs the third data-safety review and a proven way back | No |
+| 1 | The final name is chosen after a knock-out search | DONE | Chosen by the owner on 29 Dec 2026 with its known trademark risks, and searched again the same day. It stays private until the owner says otherwise | |
+| 2 | Domains are bought | OPEN | On purpose, confirmed 29 Dec 2026: not before the validation passes. The beta runs on GitHub Pages | Not for the beta |
+| 3 | A logo and look of its own: app, tray, favicon, header, social picture, landing page | OPEN | Decided 30 Dec 2026: today's mark, colours and layout stay, with a light polish. Applied on a private branch: app, tray with three shapes that differ without colour, favicon, header, installer, social picture and a landing page draft. Missing: a packaged build with it | No |
+| 4 | The interface takes its name from one place | OPEN | Commands, installer and identifiers do (#315, #318). So do the messages since #325 (`b16920f`). Only the dashboard page still spells it out | No |
+| 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Written and switched off, on a private branch. Three data-safety reviews are done and their findings fixed. Proven on 29 Dec 2026 with real test installs under made-up names: upgrade, repeat, way back, upgrade again, uninstall (65 checks), and uninstall followed by a new install (10 checks). Cleans made by builds 17, 18, 19 and main restore and purge as before. Missing: the same with two real packaged builds, which are being built since 30 Dec | No |
 | 6 | The GitHub repository has the new name | OPEN | Waits for 1 and 5. GitHub forwards old links | Yes: rename |
-| 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Decided 27 Dec 2026: it stays, with an "outdated" note in its text. The note is not up yet | No |
+| 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Decided 27 Dec 2026: it stays, with an "outdated" note in its text. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
 
 ## 2. Safety
 
@@ -36,27 +36,29 @@ owner. The first blocker is the name.
 
 | # | Must be true | State | Evidence, or what is missing | Owner needed |
 |---|---|---|---|---|
-| 14 | The current code is built, installed and passes rows 1 to 12 | DONE | Build 19 from `40efd23` is installed and passed all twelve (`RELEASE-1.4.0-BUILD19.md`). What main gained since goes into the next build | |
+| 14 | The current code is built, installed and passes rows 1 to 12 | DONE | Build 20 from `cac8399` is installed and passed all twelve (`RELEASE-1.4.0-BUILD20.md`). What main gained since goes into the next build | |
 | 15 | Clean-profile install, first run and uninstall pass (row 13) | OPEN | Put off to the renamed beta build, by decision. Steps exist: `RELEASE-1.4.0-ROW13.md` | Yes: about 45 minutes |
 | 16 | It was tried on a second PC with other hardware | OPEN | Never done. All measurements are from one PC with 32 GB and SSDs. A PC with 8 GB or a hard disk could behave differently: one candidate run peaked at 1,010 MB. **Known limit (27 Dec 2026): there is no second test PC.** The clean-profile install on this PC (row 15) is the only install test before the beta, so the first testers are the first other hardware | No |
 | 17 | The weekly clean ends well inside its time limit | OPEN | Build 17 took 2,437 s of 2,700 s. #298 stops at 38 minutes and reads far less. The weekly task is on again since build 19; its run on 3 Jan 2027 is the measurement | No |
 | 18 | A growth snapshot on a busy PC is not lost | DONE | ADR-0046 addendum, #306 in `40efd23`, installed as build 19 | |
-| 19 | The tray uses little memory and starts at sign-in | OPEN | It starts at sign-in. Measured on build 19 after 3 hours: 61 MB working set against a limit of 50 MB, 19 MB of it private | No |
-| 20 | The dashboard is usable in a narrow window | OPEN | Below about 500 px the page header is wider than the window | No |
+| 19 | The tray uses little memory and starts at sign-in | OPEN | It starts at sign-in. Its own memory stays at 19 MB over 8 hours, so nothing leaks; what grew was memory shared with Windows. Since #317 (`b1317ba`) the limit is on its own memory (25 MB). Missing: a build with it, measured for two hours | No |
+| 20 | The dashboard is usable in a narrow window | OPEN | Below 657 px the header made the page wider than the window, and the first-run screen opened at its end. #330 fixes both, measured down to 320 px; not merged yet | No |
+| 32 | The weekly clean really empties old Temp folders | OPEN | Found 30 Dec 2026: Windows' own cleaner leaves the folders of old test repositories, and the weekly clean then took each for a repository and kept it. One PC had 6,929, the oldest from 9 October. #327 fixes it and goes into the next weekly release PR. An intact old repository in Temp still stays, on purpose | No |
 
 ## 4. What testers see and send
 
 | # | Must be true | State | Evidence, or what is missing | Owner needed |
 |---|---|---|---|---|
 | 21 | A beta report the tester reads, saves and sends; nothing leaves by itself | DONE | ADR-0057, #300 in `0e45843`. No paths or file names | |
-| 22 | The report can answer every gate | OPEN | Weekly clean on, space freed and useful alerts are in it. Missing: features used, forecast against actual | No |
+| 22 | The report can answer every gate | OPEN | Weekly clean on, space freed and useful alerts are in it. Features used come with #331. Forecast against actual needs no field: it is computed from the snapshots in the report (#332). Neither is merged yet | No |
 | 23 | Every feature is unlocked, with no license needed | DONE | `BETA_ALL_UNLOCKED`, ADR-0051. No module reads a license | |
 | 24 | The forecast is shown only if it passes its own test | DONE | It does not pass on every kind of PC, so it is hidden (ADR-0056). The beta does not need it | |
 | 25 | Whether the growth alert is on by default is decided | OPEN | Its four weeks end on 15 Jan 2027. It is off until then | Yes: decide on the numbers |
-| 26 | Testers know which mode to use | OPEN | Decided 27 Dec 2026: testers start in safe mode, as every install does. The guide still has to say what is off there and how to switch | No |
+| 26 | Testers know which mode to use | OPEN | Decided 27 Dec 2026: testers start in safe mode, as every install does. A draft of the guide says so; it waits for the owner's approval | Yes: approve the text |
+| 33 | A tester can exclude a folder without editing a file | OPEN | Found 31 Dec 2026 while writing the guide: the list is only in `config.toml`. The app has no page for it. It works, but it is the most important safety setting, and a typing mistake there stops the app from cleaning at all | Say whether it must be in before the beta |
 | 27 | The license is clear | DONE | Apache-2.0, ADR-0049, #283 | |
-| 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link. Decided 27 Dec 2026: the text says plainly that Windows will warn, and why | No |
-| 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | None exists. The repository has bug and feature forms only | No |
+| 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link. Decided 27 Dec 2026: the text says plainly that Windows will warn, and why. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
+| 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | The script is #332, not merged yet. The guide and the form are drafts for the owner's approval. The repository has bug and feature forms only | Yes: approve the text |
 | 30 | Recruitment texts | OPEN | Not drafted, on purpose | Yes: approve each text, and post it |
 
 ## 5. Around the code
@@ -70,6 +72,7 @@ owner. The first blocker is the name.
 - Code signing, a payment provider and the Apple program: after the gates pass.
 - The signing key for licenses and the `cryptography` dependency: before licensing is switched on.
 - The forecast.
+- **A scan that reuses the size of unchanged cache folders.** Parked on 30 Dec 2026, after the beta. The plan is written: Windows' own change journal says what changed, and whatever it cannot answer is measured in full. Measured with a prototype on one real profile, one run each: 721 s in full, 533 s with the unchanged folders reused (26% less).
 
 ## Order
 

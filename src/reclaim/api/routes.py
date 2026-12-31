@@ -603,6 +603,7 @@ def apply(
     state = get_state(request)
     try:
         selected, method, apply_flag = service.resolve_apply_selection(state, payload)
+        request.state.preview = not apply_flag
     except SafeModeViolationError as exc:
         # A routine, expected outcome of the caller (the dashboard frontend, or a future
         # different client) not respecting the safe-mode contract — e.g. requesting a blanket
@@ -684,7 +685,7 @@ def quarantine(request: Request) -> QuarantineListResponse:
 @router.get("/recovery/status", response_model=RecoveryStatusResponse)
 def recovery_status(request: Request) -> RecoveryStatusResponse:
     """Read-only preview of ADR-0026 crash recovery — see `service.recovery_status`. Never
-    writes anything; a real fix still requires `reclaim recover --apply` from the CLI."""
+    writes anything; a real fix still requires the `recover --apply` command."""
     return service.recovery_status(get_state(request))
 
 

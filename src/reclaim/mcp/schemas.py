@@ -186,7 +186,7 @@ class DiskStatusResult(BaseModel):
 
 
 class ExclusionsResult(BaseModel):
-    """`list_exclusions()`: what Reclaim never touches. No tool argument can widen these."""
+    """`list_exclusions()`: what the app never touches. No tool argument can widen these."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -215,7 +215,7 @@ class CategoryUsage(BaseModel):
 
 class DiskUsageResult(BaseModel):
     """`explain_disk_usage(scan_id)`: the largest entries under the scanned root, and what
-    Reclaim can reclaim by category and tier."""
+    the app can free by category and tier."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -278,8 +278,8 @@ class RelocationDrive(BaseModel):
 class RelocationOptionsResult(BaseModel):
     """`list_relocation_options()`: large folders that could move to another drive, movable
     first, then by size. This tool only reads. A move is `plan_relocation` then
-    `request_relocation`, which the user approves in Reclaim's window (or the user moves a
-    folder on the dashboard's "Move to Another Drive" page or with `reclaim relocate`)."""
+    `request_relocation`, which the user approves in the app's window (or the user moves a
+    folder on the dashboard's "Move to Another Drive" page or with the `relocate` command)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -316,7 +316,7 @@ class RelocationPlanResult(BaseModel):
 
 class RelocationResult(BaseModel):
     """`request_relocation` / `relocation_status`: nothing moves until the user clicks Approve in
-    Reclaim's window. Declined, expired, stale and refused are errors."""
+    the app's window. Declined, expired, stale and refused are errors."""
 
     model_config = ConfigDict(extra="forbid")
 

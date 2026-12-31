@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
+from reclaim.branding import COMMAND_NAME
 from reclaim.exclusion_guard import require_loaded
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
@@ -1117,7 +1118,7 @@ def _acquire_manifest_lock(fh: TextIO) -> None:
                     "is either still legitimately running (an exceptionally large batch, a slow "
                     "disk, or antivirus scanning every file operation can all push a real run "
                     "past this bound) or a process holding the lock is stuck. Check Task Manager "
-                    "for a running reclaim/python process before assuming anything is wrong, and "
+                    f"for a running {COMMAND_NAME} process before assuming anything is wrong, and "
                     "retry once it has finished or been closed; audit finding C10"
                 ) from None
             time.sleep(_MANIFEST_LOCK_POLL_SECONDS)

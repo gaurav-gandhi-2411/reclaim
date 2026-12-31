@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from reclaim.app_paths import data_root
+from reclaim.branding import COMMAND_NAME
 from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.models import Candidate, FileRecord, Tier, is_below_opaque_dir
 from reclaim.models import Verdict as SafetyVerdict
@@ -1759,10 +1760,11 @@ def detect_agent_artifacts(
             continue  # no scan-time identity baseline: not offered
         size = index.subtree_size_bytes(verdict.path)
         rebuild = {
-            CAT_WORKTREE: "Restore it from the vault (reclaim undo), or recreate it with "
+            CAT_WORKTREE: f"Restore it from the vault ({COMMAND_NAME} undo), or recreate it with "
             "`git worktree add` from its branch.",
-            CAT_CLONE: "Restore it from the vault (reclaim undo), or `git clone` it again.",
-            CAT_SCRATCH: "Restore it from the vault (reclaim undo) within the retention window.",
+            CAT_CLONE: f"Restore it from the vault ({COMMAND_NAME} undo), or `git clone` it again.",
+            CAT_SCRATCH: f"Restore it from the vault ({COMMAND_NAME} undo) within the retention "
+            f"window.",
         }[verdict.category]
         candidates.append(
             Candidate(

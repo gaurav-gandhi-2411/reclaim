@@ -8,6 +8,7 @@ from typing import Any, Protocol
 import httpx
 
 from reclaim.approvals import channel_file_path, read_channel_file
+from reclaim.branding import PRODUCT_NAME
 from reclaim.mcp.selection import ApprovalUnavailableError
 
 # The MCP server's side of the user-confirmation flow (docs/specs/assistant-mcp.md section 5).
@@ -84,8 +85,9 @@ class DashboardApprovalGate:
         channel = read_channel_file(self._channel_path)
         if channel is None:
             raise ApprovalUnavailableError(
-                "Reclaim's window is not open, so there is nobody to approve this delete. Ask the "
-                "user to open Reclaim, then call delete again. Nothing was deleted."
+                f"{PRODUCT_NAME}'s window is not open, so there is nobody to approve this "
+                f"delete. Ask the "
+                f"user to open {PRODUCT_NAME}, then call delete again. Nothing was deleted."
             )
         try:
             with self._client_factory(channel) as client:
@@ -97,8 +99,10 @@ class DashboardApprovalGate:
                 )
         except httpx.HTTPError as exc:
             raise ApprovalUnavailableError(
-                "Reclaim's window did not answer (it may have been closed). Ask the user to open "
-                f"Reclaim, then call delete again. Nothing was deleted. ({type(exc).__name__})"
+                f"{PRODUCT_NAME}'s window did not answer (it may have been closed). Ask the user "
+                f"to open "
+                f"{PRODUCT_NAME}, then call delete again. Nothing was deleted. "
+                f"({type(exc).__name__})"
             ) from exc
         if response.status_code == 429:
             raise ApprovalUnavailableError(str(response.json().get("detail", "too many requests")))
@@ -109,7 +113,8 @@ class DashboardApprovalGate:
                 detail = ""
             suffix = f": {detail}" if detail else ""
             raise ApprovalUnavailableError(
-                f"Reclaim's window refused the request (HTTP {response.status_code}{suffix}). "
+                f"{PRODUCT_NAME}'s window refused the request (HTTP "
+                f"{response.status_code}{suffix}). "
                 "Nothing was deleted."
             )
         return response

@@ -5,7 +5,7 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM(
-  "<!doctype html><html><body>" +
+  "<!doctype html><html><head><meta name='app-name' content='Testname'></head><body>" +
     '<button class="rc-tab" data-view="overview" aria-selected="true"></button>' +
     '<button class="rc-tab" data-view="review" aria-selected="false"></button>' +
     '<section class="rc-view" id="view-overview" data-active="true">' +
@@ -144,7 +144,7 @@ test("insufficient data shows the empty state with the snapshot cadence", async 
   globalThis.fetch = async () => reply({ ...BODY, status: "insufficient data", rows: [] });
   await loadGrowthPanel();
   assert.equal(document.getElementById("growth-content").hidden, true);
-  assert.match(state().textContent, /not enough snapshots yet — Reclaim takes one every 4 hours/i);
+  assert.match(state().textContent, /not enough snapshots yet — Testname takes one every 4 hours/i);
 });
 
 test("a failed request shows the error state with a retry button", async () => {

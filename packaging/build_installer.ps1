@@ -438,6 +438,7 @@ $branding = Get-Content "$PSScriptRoot\..\src\reclaim\branding.py" -Raw
 if ($branding -notmatch '(?m)^PRODUCT_NAME = "([^"]+)"' -or $exeName -cne "$($Matches[1].ToLowerInvariant()).exe") {
     throw "packaging\identity.iss does not match src\reclaim\branding.py -- run: python -m reclaim.identity packaging/identity.iss"
 }
+$productName = $Matches[1]
 $nuitkaArgs = @(
     "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
     "--low-memory", # Real, targeted fix (not a contention workaround -- see $NuitkaJobs comment
@@ -466,7 +467,7 @@ $nuitkaArgs = @(
     # package -- hence a named list plus a mechanical import check instead of guessing, and the
     # frozen serve/scan/AI smoke test (packaging/test_packaged_serve.ps1) for the .pyd-level
     # imports that no static Python-source check can see.
-    "--company-name=Gaurav Gandhi", "--product-name=Reclaim", "--product-version=1.4.0",
+    "--company-name=Gaurav Gandhi", "--product-name=$productName", "--product-version=1.4.0",
     "--windows-icon-from-ico=packaging/reclaim.ico",
     "--windows-console-mode=attach",
     "--include-package=reclaim", "--include-package=uvicorn", "--include-package=fastapi",
