@@ -667,6 +667,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Full suite** running on the four fixes together (local `integration/run-2027-01-01`, `b3316f6`).
   - **Worktree restore (`9df46c5`):** first review still running.
 
+- **31 Dec 23:40, checkpoint 63.**
+  - **Full suite on `b3316f6` (the four fixes together): 5,980 passed, 52 skipped, 2 failed**, 6,034 of 6,034 run. Both failures were in the worktree restore of `9df46c5`: a folder creation without the test guard, and a message with the product's name. The first is fixed, the second went with the redesign.
+  - **Worktree restore, third design (`435784b`):** the review of `9df46c5` found that a folder without any `.git` makes git work on the checkout around it (`reset --hard` lost work there), that a kept entry could be pruned, and that relative links were not understood. A placeholder `.git` that names nothing solves the first two; git's lock, the undo step and `git worktree repair` are gone. Restoring a batch again connects a folder that could not be connected before. 7 of 21 planted faults had survived; the recheck replants them.
+  - **Running:** recheck, data-safety pass, full suite on `f2ee92a` (the four final commits together).
+  - **Scratch:** nine more folders of reviewers deleted, checked before, verified gone.
+  - **Next:** release PR, then build 22 on 1 January.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
