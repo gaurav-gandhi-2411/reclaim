@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -753,7 +754,11 @@ def _nested_git_excluded(env: PatternView, entry: Path) -> bool:
         return True
     if entry.is_dir():
         return _gitdir_excluded(env, entry)
-    entry = _pointer_of(entry.parent) or entry  # a restored worktree can have it put aside
+    if is_disconnected(entry.parent):  # a restored worktree can have its pointer put aside
+        kept = _pointer_of(entry.parent)
+        if kept is None:
+            return True
+        entry = kept
     try:
         admin = _resolve_gitdir(
             entry.read_text(encoding="utf-8", errors="replace").strip(), entry.parent
@@ -1553,11 +1558,20 @@ def _copy_if_missing(source: str, target: str) -> str:
     assert_not_real_profile_under_pytest(target, operation="restore a git admin file to")
     if os.path.lexists(target):
         return target
-    with Path(source).open("rb") as reader, Path(target).open("xb") as writer:
-        shutil.copyfileobj(reader, writer)
-        writer.flush()
-        os.fsync(writer.fileno())
-    shutil.copystat(source, target)
+    # Under another name first: a file cut off by a full disk would count as there the next time,
+    # and the good one it came from would go.
+    part = Path(f"{target}.reclaim-part")
+    try:
+        with Path(source).open("rb") as reader, part.open("wb") as writer:
+            shutil.copyfileobj(reader, writer)
+            writer.flush()
+            os.fsync(writer.fileno())
+        shutil.copystat(source, part)
+        _rename_patiently(part, Path(target))
+    except OSError:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+        raise
     return target
 
 
@@ -1567,11 +1581,18 @@ def _detached_names(folder: Path) -> Iterator[Path]:
         yield folder / f"{DETACHED_POINTER}-{number}"
 
 
-# In the place of a pointer that must not be used: it names something below itself, a file, so it
-# can never exist. Git stops at it. Without any `.git`, git in a worktree that lies inside its
-# repository would go on to that repository's own checkout, and `git worktree prune` would drop
-# the entry of the folder.
-_NO_POINTER = "gitdir: .git/disconnected-by-reclaim\n"
+# In the place of a pointer that must not be used: it names an empty repository beside it, of a
+# version no git knows. Git refuses to work in the folder. Without any `.git`, git in a worktree
+# that lies inside its repository would go on to that repository's own checkout, and `git worktree
+# prune` would drop the entry of the folder. With a `.git` that names nothing, `git clean` and
+# `git stash -u` in that checkout would take the folder for loose files and remove it.
+_REFUSING = ".git.reclaim-none"
+_NO_POINTER = f"gitdir: {_REFUSING}\n"
+_REFUSING_FILES = {
+    "HEAD": "ref: refs/heads/none\n",
+    "config": "[core]\n\trepositoryformatversion = 99\n",
+}
+_REFUSING_DIRS = ("objects", "refs")
 
 
 def _there(path: Path) -> bool:
@@ -1607,33 +1628,75 @@ def _pointer_of(folder: Path) -> Path | None:
 
 
 def detach_pointer(folder: Path) -> bool:
-    """Give a worktree's `.git` pointer another name and leave a placeholder, so that git run in the
-    folder cannot follow it into an admin entry that is another worktree's by now. False when that
-    did not work; never raises for it: the files matter more than the pointer."""
+    """Keep a worktree's `.git` pointer under another name and put a placeholder in its place, in
+    one step, so that git run in the folder cannot follow it into an admin entry that is another
+    worktree's by now. False when that did not work: the pointer is then as it was. Never raises
+    for it: the files matter more than the pointer."""
     assert_not_real_profile_under_pytest(folder, operation="detach the git pointer of")
     if is_disconnected(folder):
         return True
     root = _extended(folder)
-    pointer, placeholder = root / ".git", root / ".git.reclaim-new"
+    pointer, refusing = root / ".git", root / _REFUSING
     if _pointer_of(folder) is None:
         return not _there(pointer)
+    kept = None
     try:
-        placeholder.write_text(_NO_POINTER, encoding="utf-8", newline="\n")
-        if _there(pointer):  # not after a cut-off run
-            _rename_patiently(pointer, next(n for n in _detached_names(root) if not _there(n)))
-        _rename_patiently(placeholder, pointer)
+        for name in _REFUSING_DIRS:
+            (refusing / name).mkdir(parents=True, exist_ok=True)
+        for name, text in {**_REFUSING_FILES, "pointer": _NO_POINTER}.items():
+            _write_ours(refusing / name, text.encode())
+        if _there(pointer):  # not when somebody has removed the placeholder
+            data = pointer.read_bytes()
+            # The same bytes are there already after a run that was cut off here.
+            aside = next(
+                n for n in _detached_names(root) if not _there(n) or n.read_bytes() == data
+            )
+            if not _there(aside):
+                kept = aside
+                _write_ours(aside, data)
+            pointer.chmod(stat.S_IWRITE)  # Windows replaces no read-only file
+        _rename_patiently(refusing / "pointer", pointer, replace=True)
     except (OSError, StopIteration):
         with contextlib.suppress(OSError):
-            placeholder.unlink(missing_ok=True)
+            if kept is not None:
+                kept.unlink(missing_ok=True)
+        _remove_refusing(root)
         return False
     return True
 
 
+def _write_ours(path: Path, data: bytes) -> None:
+    """Never over somebody else's file; a beginning of ours, cut off, is written again."""
+    assert_not_real_profile_under_pytest(path, operation="write a git placeholder to")
+    if _there(path) and not data.startswith(path.read_bytes()):
+        raise FileExistsError(path)
+    with path.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _remove_refusing(root: Path) -> None:
+    """What the placeholder names, by name: nothing else that may be in there."""
+    assert_not_real_profile_under_pytest(root, operation="remove a git placeholder in")
+    refusing = _extended(root / _REFUSING)
+    with contextlib.suppress(OSError):
+        for name, text in {**_REFUSING_FILES, "pointer": _NO_POINTER}.items():
+            if _there(refusing / name) and (refusing / name).read_bytes() == text.encode():
+                (refusing / name).unlink()
+        for name in _REFUSING_DIRS:
+            (refusing / name).rmdir()
+        refusing.rmdir()
+
+
 def reattach_pointer(folder: Path) -> None:
     """The pointer over the placeholder, in one step."""
+    assert_not_real_profile_under_pytest(folder, operation="reattach the git pointer of")
     pointer = _pointer_of(folder)
-    if pointer is not None and pointer.name != ".git":
-        _rename_patiently(_extended(pointer), _extended(folder / ".git"), replace=True)
+    if pointer is None or pointer.name == ".git":
+        return
+    _rename_patiently(_extended(pointer), _extended(folder / ".git"), replace=True)
+    _remove_refusing(folder)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1678,8 +1741,8 @@ def after_restore(
     if pointer is None:
         return note
     return (
-        f"{note}. Its .git pointer is now named {pointer.name}, and .git names nothing, so git "
-        "does not use the folder. Restoring the batch again tries again"
+        f"{note}. Its .git pointer is now named {pointer.name}, and git refuses to work in the "
+        "folder. The undo command for the same batch tries again"
     )
 
 
@@ -1697,8 +1760,19 @@ def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bo
     backup = restored / ADMIN_BACKUP_DIR
     saved: Path | None = None
     roots: list[str] = []
+    names_an_entry = named is not None and (
+        [p.name.lower() for p in list(named.parents)[:2]] == ["worktrees", ".git"]
+    )
+    meta: object = None
     if (backup / "meta.json").is_file():
-        meta = json.loads((backup / "meta.json").read_text(encoding="utf-8"))
+        try:
+            meta = json.loads((backup / "meta.json").read_text(encoding="utf-8"))
+        except ValueError:
+            # Cut off while it was written. Our copy was not complete then, and the entry was
+            # still in its place: go on with that.
+            if not names_an_entry:
+                raise
+    if (backup / "meta.json").is_file() and not (meta is None and names_an_entry):
         # `meta.json` is untrusted: a non-object, or a field of the wrong type, is treated like an
         # unreadable one (no git, a log note) instead of a TypeError that would abort the batch.
         if not isinstance(meta, dict):
@@ -1711,10 +1785,7 @@ def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bo
             raise TypeError("meta.json root_commits is not a list of strings")
         repo, admin = Path(repo_text), Path(admin_text)
         saved = backup / "admin"
-    elif named is None or [p.name.lower() for p in list(named.parents)[:2]] != [
-        "worktrees",
-        ".git",
-    ]:
+    elif named is None or not names_an_entry:
         raise _NotConnectedError("restored, but its .git pointer does not name a worktree entry")
     else:
         repo, admin = named.parents[2], named

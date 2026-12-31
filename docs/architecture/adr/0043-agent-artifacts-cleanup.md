@@ -261,15 +261,15 @@ Until now a restored worktree came back with its `.git` pointer in place, and it
 
 **Decision.** The files always come back; git is connected only when it is proven safe. In this order:
 
-1. In the vault, `.git` is renamed to `.git.reclaim-detached`, and a placeholder takes its place: a pointer to a path below itself, which can never exist. A move that fails puts the pointer back.
+1. In the vault, `.git` is copied to `.git.reclaim-detached`, and a placeholder takes its place in one step: a pointer to an empty repository beside it, `.git.reclaim-none`, of a version no git knows, so git refuses to work in the folder. A move that fails puts the pointer back.
 2. The folder moves back.
 3. The saved entry is built under another name inside `.git`, flushed to the disk and renamed into place in one step, which Windows refuses when the name is taken.
 4. The entry's path and HEAD are compared with ours. Then the pointer replaces the placeholder in one step.
 5. `git worktree list` and a second comparison check the result. Then our copy goes.
 
-Whatever fails, the placeholder stays or comes back, our copy stays in the folder and the log says why. Restoring the batch again tries again. Only when the pointer itself cannot be renamed it stays as it is; the log then says not to run git in the folder.
+Whatever fails, the placeholder stays or comes back, our copy stays in the folder and the log says why. Restoring the batch again tries again: `undo <batch>` on the command line, as the dashboard offers no second restore of a batch that is back. Only when the pointer itself cannot be renamed it stays as it is; the log then says not to run git in the folder.
 
-**Why a placeholder and not simply no `.git`.** A worktree often lies inside its repository (`.claude/worktrees/x`). Without any `.git`, git goes on to the repository around it: `git reset --hard` in the folder threw away uncommitted work of the main checkout. And git counts an entry as dead when its folder has no `.git`, so `git worktree prune` dropped it. With the placeholder git refuses to work in the folder and keeps the entry.
+**Why a placeholder and not simply no `.git`.** A worktree often lies inside its repository (`.claude/worktrees/x`). Without any `.git`, git goes on to the repository around it: `git reset --hard` in the folder threw away uncommitted work of the main checkout. And git counts an entry as dead when its folder has no `.git`, so `git worktree prune` dropped it. With the placeholder git refuses to work in the folder and keeps the entry. The first placeholder named a path that cannot exist; to `git clean -fd` and `git stash -u` in the main checkout the folder was then a pile of loose files, and they removed it. An empty repository is left alone by both. `git add -A` in the main checkout stops with an error while such a folder is in it; `git clean -ff` removes it, as it does any repository.
 
 **Consequences.**
 
