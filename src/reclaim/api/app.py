@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
+from starlette.types import Scope
 
 from reclaim.ai.category_explainer import DEFAULT_CACHE_DIR as DEFAULT_AI_EXPLANATION_CACHE_DIR
 from reclaim.anthropic_key_store import DEFAULT_KEY_PATH as DEFAULT_ANTHROPIC_KEY_PATH
@@ -54,6 +55,16 @@ _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
 
 
 _DEFAULT_CONFIG_PATH = Path("config.toml")
+
+
+class _AskedAgainFiles(StaticFiles):
+    """Without this header a browser goes on with the script of the version before an update for
+    days, beside the new page. It still keeps the files and only asks whether they changed."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(
@@ -158,7 +169,7 @@ def create_app(
         ),
         growth_db_path=growth_db_path,
     )
-    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+    app.mount("/static", _AskedAgainFiles(directory=str(_STATIC_DIR)), name="static")
     app.include_router(router)
     app.include_router(approval_router)
     app.include_router(relocate_router)

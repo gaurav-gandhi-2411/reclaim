@@ -95,11 +95,7 @@ def test_the_scan_sees_what_it_should() -> None:
         assert not SPELLED_OUT.search(text), text
 
 
-def test_the_dashboard_page_carries_another_name_everywhere(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(api_app, "PRODUCT_NAME", "Testname")
-    monkeypatch.setattr(api_app, "COMMAND_NAME", "testname")
+def _dashboard(tmp_path: Path) -> TestClient:
     app = api_app.create_app(
         db_path=tmp_path / "index.sqlite3",
         config=Config(),
@@ -108,15 +104,57 @@ def test_the_dashboard_page_carries_another_name_everywhere(
         manifest_path=tmp_path / "vault" / "manifest.jsonl",
         log_path=tmp_path / "app.log",
     )
-    page = TestClient(app).get("/").text
+    return TestClient(app)
+
+
+def test_the_dashboard_page_carries_another_name_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api_app, "PRODUCT_NAME", "Testname")
+    monkeypatch.setattr(api_app, "COMMAND_NAME", "testname")
+    page = _dashboard(tmp_path).get("/").text
     assert "<title>Testname — Disk Cleanup</title>" in page
     assert '<meta name="app-command" content="testname" />' in page
     page = re.sub(r"<!--.*?-->", "", page, flags=re.DOTALL)
     assert [page[m.start() - 40 : m.end() + 20] for m in SPELLED_OUT.finditer(page)] == []
 
 
-def test_the_dashboards_script_does_not_spell_the_name_out() -> None:
+def test_the_name_is_text_on_the_page_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api_app, "PRODUCT_NAME", 'A&B"<i>')
+    page = _dashboard(tmp_path).get("/").text
+    assert "<title>A&amp;B&#34;&lt;i&gt;" in page and 'B"<i>' not in page
+    assert "product_name" not in page and "command_name" not in page
+
+
+def test_the_page_carries_what_the_script_reads(tmp_path: Path) -> None:
+    page = _dashboard(tmp_path).get("/").text
     script = (SRC / "api" / "static" / "app.js").read_text("utf-8")
+    asked = re.findall(r"""meta\[name="([^"]+)"\]""", script)
+    assert {"app-name", "app-command"} <= set(asked)
+    assert [name for name in asked if f'<meta name="{name}"' not in page] == []
+
+
+def test_a_browser_asks_again_for_the_script_after_an_update(tmp_path: Path) -> None:
+    client = _dashboard(tmp_path)
+    first = client.get("/static/app.js")
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-cache"
+    again = client.get("/static/app.js", headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
+def test_a_text_in_quotes_shows_no_placeholder() -> None:
+    """`"${APP_NAME}"` in plain quotes would show just that."""
+    for script in sorted((SRC / "api" / "static").glob("*.js")):
+        for line in script.read_text("utf-8").splitlines():
+            outside = re.sub(r"`[^`]*`", "", line)
+            assert not re.search(r"""["'][^"'`]*\$\{APP_(?:NAME|COMMAND)\}""", outside), line
+
+
+@pytest.mark.parametrize("name", ["app.js", "categories.js", "treemap.js"])
+def test_the_dashboards_script_does_not_spell_the_name_out(name: str) -> None:
+    script = (SRC / "api" / "static" / name).read_text("utf-8")
     found = [
         f"{number}: {line.strip()[:90]}"
         for number, line in enumerate(script.splitlines(), 1)
