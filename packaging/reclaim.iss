@@ -537,31 +537,32 @@ begin
 end;
 
 // An AI assistant keeps `mcp-serve` running and with it the program's files. It has no window, so
-// Windows cannot ask it to close, and Setup stopped with "unable to automatically close all
-// applications". It only answers the assistant and holds nothing of its own; the assistant starts it
-// again. Any other running copy, which may be cleaning right now, is left to Windows' own question.
-procedure EndAssistantHelpers(const Here: String);
+// Windows cannot ask it to close, and Setup gave up halfway with "unable to automatically close all
+// applications". It may be cleaning or moving a folder for the assistant right now, so it is never
+// ended from here: the user closes the assistant. 128: give up when Windows does not answer.
+function StopForAssistant(const Here: String): String;
 var
   Service, Found, Process: Variant;
   I: Integer;
 begin
+  Result := '';
   try
     Service := CreateOleObject('WbemScripting.SWbemLocator');
-    Service := Service.ConnectServer('.', 'root\CIMV2');
+    Service := Service.ConnectServer('.', 'root\CIMV2', '', '', '', '', 128);
     Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE CommandLine LIKE ''% mcp-serve%''');
     for I := 0 to Found.Count - 1 do
     begin
       Process := Found.ItemIndex(I);
       if VarIsNull(Process.ExecutablePath) then
         continue;
-      if CompareText(ExtractFileDir(Process.ExecutablePath), Here) <> 0 then
-        continue;
-      Log(Format('Ending the assistant helper, process %d', [Integer(Process.ProcessId)]));
-      Process.Terminate();
-      Sleep(500);  // it frees its files a moment later
+      if CompareText(ExtractFileDir(Process.ExecutablePath), Here) = 0 then
+        Result := 'An AI assistant is using {#MyAppName} right now.' + #13#10#13#10 +
+          'If it is cleaning or moving something, let it finish. Then close the assistant completely ' +
+          '(also its icon next to the clock) and run Setup again.' + #13#10#13#10 +
+          'Nothing was changed.';
     end;
   except
-    Log('Could not look for an assistant helper: ' + GetExceptionMessage);
+    Log('Could not look for an assistant: ' + GetExceptionMessage);
   end;
 end;
 
@@ -579,12 +580,13 @@ begin
   Result := StopForOtherCopy(Here);
   if Result = '' then
     Result := StopForOtherProgram(Here);
+  if Result = '' then
+    Result := StopForAssistant(Here);
   if Result <> '' then
   begin
     Log('Stopped: ' + Result);
     exit;
   end;
-  EndAssistantHelpers(Here);
   Wnd := FindWindowByClassName('DiskSpaceTrayWindow');
   if Wnd = 0 then
     exit;
@@ -605,7 +607,7 @@ var
   Code: Integer;
 begin
   if TrayStopped and not FilesInstalled then
-    Exec(ExpandConstant('{app}\{#MyAppExeName}'), 'tray', '', SW_HIDE, ewNoWait, Code);
+    ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), 'tray', '', SW_HIDE, ewNoWait, Code);
 end;
 
 // When the app last wrote File, if that is later than Last.
