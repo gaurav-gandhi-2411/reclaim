@@ -2008,8 +2008,10 @@ function initSimpleMode() {
 // alone gets none of Tab-trapping, initial-focus-move, or Esc-to-close for free from the browser,
 // so this one global listener covers all six by watching for whichever dialog is currently open,
 // instead of threading the same fix through every open()/close() pair above.
+// Two can be open: the Move dialog waits for a check, and "How this works" may be opened meanwhile.
+// The later one in the page covers the other, and only what the user sees may take the keys.
 function openDialogEl() {
-  return document.querySelector('.rc-overlay[role="dialog"]:not([hidden])');
+  return [...document.querySelectorAll('.rc-overlay[role="dialog"]:not([hidden])')].at(-1) ?? null;
 }
 
 function focusableElements(container) {
@@ -2053,10 +2055,13 @@ function initDialogKeyboardBehavior() {
       if (focusable.length === 0) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const atStart = [first, document.getElementById(dialog.getAttribute("aria-labelledby"))];
+      // A click on plain text takes focus out of the dialog without a sign of it.
+      const outside = !dialog.contains(document.activeElement);
+      if (event.shiftKey && (outside || atStart.includes(document.activeElement))) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && (outside || document.activeElement === last)) {
         event.preventDefault();
         first.focus();
       }
@@ -2073,7 +2078,13 @@ function initDialogKeyboardBehavior() {
         lastFocusedBeforeDialog?.focus();
       } else {
         lastFocusedBeforeDialog = document.activeElement;
-        focusableElements(dialog)[0]?.focus();
+        // At its title, unless it is there to be typed into: in a small window the first control can
+        // lie far down, and focus must never be on something out of sight.
+        const start =
+          dialog.querySelector("[data-initial-focus]") ??
+          document.getElementById(dialog.getAttribute("aria-labelledby"));
+        if (!start.matches("input")) start.tabIndex = -1;
+        start.focus();
       }
     }).observe(dialog, { attributes: true, attributeFilter: ["hidden"] });
   }
@@ -2503,6 +2514,7 @@ export {
   loadAlertsPanel,
   showDigestFromLink,
   initBetaReport,
+  initDialogKeyboardBehavior,
   simpleGrowthLineText,
   reviewFilterFromLink,
   loadQuickClean,
@@ -3479,7 +3491,6 @@ function openPowerModeDialog() {
   document.getElementById("power-mode-error").textContent = "";
   input.value = "";
   dialog.hidden = false;
-  input.focus();
 }
 
 function closePowerModeDialog() {
@@ -4090,9 +4101,14 @@ async function planRelocate(source, button) {
       method: "POST",
       body: JSON.stringify({ source }),
     });
+    // A disabled button loses focus: give it back, so that the dialog knows where to return to.
+    button.disabled = false;
+    if (document.activeElement === document.body) button.focus();
     openRelocateDialog(plan);
   } catch (err) {
     showRelocateResult("error", "Could not check this move", err.message);
+    button.disabled = false;
+    if (document.activeElement === document.body) button.focus();
   } finally {
     button.disabled = false;
     button.textContent = original;
@@ -4118,7 +4134,6 @@ function openRelocateDialog(plan) {
   reasons.hidden = plan.reasons.length === 0;
   document.getElementById("relocate-dialog-confirm").disabled = !plan.ok;
   dialog.hidden = false;
-  document.getElementById("relocate-dialog-cancel").focus();
 }
 
 function closeRelocateDialog() {
@@ -4222,7 +4237,6 @@ function openRelocateDeleteDialog(move, early) {
   document.getElementById("relocate-delete-path").textContent = move.moved;
   document.getElementById("relocate-delete-early").hidden = !early;
   document.getElementById("relocate-delete-dialog").hidden = false;
-  document.getElementById("relocate-delete-cancel").focus();
 }
 
 function closeRelocateDeleteDialog() {
