@@ -9,10 +9,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.types import Scope
 
+from reclaim import feature_use
 from reclaim.ai.category_explainer import DEFAULT_CACHE_DIR as DEFAULT_AI_EXPLANATION_CACHE_DIR
 from reclaim.anthropic_key_store import DEFAULT_KEY_PATH as DEFAULT_ANTHROPIC_KEY_PATH
 from reclaim.api import service
@@ -175,6 +177,24 @@ def create_app(
     app.include_router(relocate_router)
     app.include_router(assistant_router)
 
+    @app.middleware("http")
+    async def _count_features(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        # Inside the origin guard below (the last one added runs first): what that refuses is
+        # not counted.
+        response = await call_next(request)
+        route = getattr(request.scope.get("route"), "path", "")
+        preview = getattr(request.state, "preview", False)  # set by the route that knows
+        feature = feature_use.of_request(
+            request.method, route, response.status_code, preview=preview
+        )
+        if feature is not None:
+            # After the answer is out, so a slow disk never keeps the user waiting. Beside the log:
+            # `data/logs` in an installed app, a test's own folder in a test.
+            response.background = BackgroundTask(
+                feature_use.record, resolved_log_path.parent, feature
+            )
+        return response
+
     policy = LocalOriginPolicy(host=host, port=port)
 
     @app.middleware("http")
@@ -191,6 +211,12 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index(request: Request) -> HTMLResponse:
+        # Another website can load this address as a picture, and a browser can fetch it ahead.
+        # Neither is the user opening it.
+        request.state.preview = (
+            request.headers.get("sec-fetch-dest", "document") != "document"
+            or "sec-purpose" in request.headers
+        )
         return _templates.TemplateResponse(
             request,
             "index.html",
