@@ -451,3 +451,64 @@ def test_only_keys_filters_the_plan_and_cannot_add_items(rig: Rig) -> None:
 
     assert narrowed == {"uv"}
     assert narrowed < full
+
+
+def test_a_folder_that_refuses_new_files_is_asked_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`tempfile.mkstemp` would go on until Windows ends the weekly clean."""
+    asked: list[str] = []
+
+    def refuse(self: Path, mode: str = "r", *_a: object, **_k: object) -> object:
+        asked.append(f"{self.name} {mode}")
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(Path, "open", refuse)
+    with pytest.raises(PermissionError):
+        write_state(AutoCleanState(NOW), tmp_path / "state.json")
+    assert len(asked) == 1 and asked[0].endswith(".tmp x")
+
+
+def test_a_state_that_cannot_be_put_in_place_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "state.json"
+    write_state(AutoCleanState(NOW), path)
+    before = path.read_bytes()
+
+    def refuse(_self: Path, _target: object) -> Path:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    with pytest.raises(PermissionError):
+        write_state(AutoCleanState(NOW, frozenset({"uv"})), path)
+    assert path.read_bytes() == before and [f.name for f in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_each_write_uses_its_own_temp_file_beside_the_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Path] = []
+    real = Path.replace
+
+    def spy(self: Path, target: Path) -> Path:
+        seen.append(self)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", spy)
+    path = tmp_path / "state.json"
+    write_state(AutoCleanState(NOW), path)
+    write_state(AutoCleanState(NOW), path)
+    assert len(set(seen)) == 2 and {p.parent for p in seen} == {tmp_path}
+
+
+def test_an_interrupted_write_leaves_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(*_a: object, **_k: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(autoclean_state.json, "dump", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        write_state(AutoCleanState(NOW), tmp_path / "state.json")
+    assert list(tmp_path.iterdir()) == []
