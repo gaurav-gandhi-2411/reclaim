@@ -23,7 +23,7 @@ from reclaim.models import (
     Verdict,
     is_below_opaque_dir,
 )
-from reclaim.safety import RootedPatterns, SafetyValidator, first_matching_pattern
+from reclaim.safety import SafetyValidator, first_matching_pattern, root_exclusion
 from reclaim.scanner import aggregate_tree
 
 logger = structlog.get_logger(__name__)
@@ -341,6 +341,20 @@ def detect_model_caches(
 # --- Browser/temp/thumbnail caches ----------------------------------------------------------
 
 
+def _is_excluded_below(
+    path: Path, top: Path, patterns: Sequence[str], asked: dict[Path, bool]
+) -> bool:
+    """`path` or a folder between it and `top` is excluded. `asked` keeps the folders' answers."""
+    if first_matching_pattern(path, patterns, is_dir=True) is not None:
+        return True
+    folder = path.parent
+    if folder == top or top not in folder.parents:
+        return False
+    if folder not in asked:
+        asked[folder] = _is_excluded_below(folder, top, patterns, asked)
+    return asked[folder]
+
+
 def _restat_newest_mtime(
     index: ScanIndex,
     child: FileRecord,
@@ -361,7 +375,9 @@ def _restat_newest_mtime(
     caller's age guard rejects the child (fail closed). So does a tree that is or holds an excluded
     folder by now: nothing in that folder is looked at (ADR-0058)."""
     # A Temp folder reached through a junction: the exclusion may name the real place.
-    excluded_patterns = RootedPatterns.for_root(excluded_patterns, child.path)
+    hit, excluded_patterns = root_exclusion(child.path, excluded_patterns)
+    if hit is not None:
+        return max(listing_newest, now)
     if child.is_dir:
         paths = index.newest_files_under(child.path, limit=_TEMP_CHILD_RESTAT_CAP + 1)
         if len(paths) > _TEMP_CHILD_RESTAT_CAP:
@@ -371,7 +387,12 @@ def _restat_newest_mtime(
             paths = paths[:_TEMP_CHILD_RESTAT_CAP]
     else:
         paths = [child.path]
-    if any(first_matching_pattern(path, excluded_patterns) for path in paths):
+    opaque_roots = list(index.opaque_roots_under(child.path)) if child.is_dir else []
+    asked: dict[Path, bool] = {}
+    if any(
+        _is_excluded_below(path, child.path, excluded_patterns, asked)
+        for path in (*paths, *(root.path for root in opaque_roots))
+    ):
         return max(listing_newest, now)
     newest = listing_newest
     for path in paths:
@@ -379,7 +400,7 @@ def _restat_newest_mtime(
         if fresh is not None:
             newest = max(newest, fresh.mtime)
     if child.is_dir:
-        for opaque_root in index.opaque_roots_under(child.path):
+        for opaque_root in opaque_roots:
             if opaque_root.excluded_measured_at is not None:
                 return max(newest, now)  # an excluded folder is never re-measured (ADR-0058)
             live = aggregate_tree(
