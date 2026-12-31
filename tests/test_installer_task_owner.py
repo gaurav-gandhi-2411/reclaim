@@ -61,6 +61,8 @@ def test_the_script_as_a_whole_is_the_one_that_was_proved() -> None:
     After a change that the parts above do not need new installs for, only renew this value."""
     script = (Path(__file__).parent.parent / "packaging" / "reclaim.iss").read_text("utf-8")
     lines = [ln.strip() for ln in script.splitlines()]
+    # Inno joins such a line with the next one: a comment would swallow the line after it.
+    assert [ln for ln in lines if ln.endswith("\\")] == []
     version = re.compile(r'#define MyAppVersion "[\d.]+"')  # more on that line can add a section
     kept = [
         ln for ln in lines if ln and ln[0] != ";" and ln[:2] != "//" if not version.fullmatch(ln)
@@ -87,6 +89,8 @@ def test_the_data_goes_only_after_a_yes_that_is_not_the_default() -> None:
     step = _part("CurUninstallStepChanged")
     silent, question = step.index("UninstallSilent"), step.index("MB_DEFBUTTON2")
     assert silent < question < step.index("IDYES") < step.index("DelTree(")
+    # An uninstall that asks nothing must not get as far as the question.
+    assert re.search(r"if UninstallSilent then\s+(?:begin\s+)?Exit;", step)
 
 
 def test_no_task_is_deleted_without_an_owner() -> None:
