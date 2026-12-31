@@ -533,6 +533,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **MERGE LOG: #331 `231a7f6`** (31 Dec, by the session: gate eligible, six checks green on `9a3f3e7`). Main's own CI on `f48d0d1` was green before. Next: #334.
   - **Rename branch, full suite:** 13 of 5,890 failed. Eleven tests spelled out the earlier command name; the rewritten picture script did not ask the exclusion guard first. All fixed and run again by file; the whole suite is still to be repeated.
   - **Running:** scans in turns, two hours of tray memory. After them the warm-up, the two-hour soak and the test build under the new name.
+- 31 Dec 11:10 checkpoint 44.
+  - **MERGE LOG: #334 `8edfc4e`** (31 Dec, by the session: gate eligible, six checks green on `454a820`; main green on `231a7f6` before). Next: #333, then #328, #326, #337.
+  - **Scans in turns on the real profile** (build 20, 21, 21, 20): 488.8, 417.1, 386.7, 448.5 s. The Temp clean-up of 30 December saved a third (696.7 to 469 s with the same code), #326 another 14% (469 to 402 s). VERIFIED, two runs each, PC in normal use.
+  - **Build 21, row 11:** candidates ready after 816 s (build 20: 1,118 s), peak 562 MB (478 MB). The higher peak is one run with a review beside it; compare again with the next build.
+  - **#326, second independent review:** safe. 23,801 comparisons of old and new code; no difference a caller can reach. One planted fault went unnoticed, in older code: a file that cannot be measured must void the whole measurement before a deletion. The app does that; there is a test now (`06a5621`).
+  - **Known, not new:** a folder that is swapped for a junction while it is being measured is followed for the measurement. The deletion has its own checks. Kept as a hardening item.
+  - **Running:** the two-hour soak (until about 12:55) and two hours of tray memory. Then the test build under the new name.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above

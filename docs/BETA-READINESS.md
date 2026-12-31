@@ -6,7 +6,7 @@ What must be true before the first public beta under the new name. Written 27 De
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 15 done, 18 open.** Nine of the open ones need a decision or an action by the owner:
+**Today: 16 done, 17 open.** Nine of the open ones need a decision or an action by the owner:
 6, 7, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
 
 ## 1. Name and identity
@@ -16,7 +16,7 @@ registered or posted from this list without the owner.
 | 1 | The final name is chosen after a knock-out search | DONE | Chosen by the owner on 29 Dec 2026 with its known trademark risks, and searched again the same day. It stays private until the owner says otherwise | |
 | 2 | Domains are bought | OPEN | On purpose, confirmed 29 Dec 2026: not before the validation passes. The beta runs on GitHub Pages | Not for the beta |
 | 3 | A logo and look of its own: app, tray, favicon, header, social picture, landing page | OPEN | Decided 30 Dec 2026: today's mark, colours and layout stay, with a light polish. Applied on a private branch: app, tray with three shapes that differ without colour, favicon, header, installer, social picture and a landing page draft. Missing: a packaged build with it | No |
-| 4 | The interface takes its name from one place | OPEN | Commands, installer and identifiers do (#315, #318). So do the messages since #325 (`b16920f`). Only the dashboard page still spells it out | No |
+| 4 | The interface takes its name from one place | DONE | Commands, installer and identifiers (#315, #318), messages (#325), and the dashboard page since #334 (`8edfc4e`, 31 Dec). A test fails when a text spells the name out | |
 | 5 | An installed copy moves to the new name with no lost data and nothing left behind | OPEN | Written and switched off, on a private branch. Three data-safety reviews are done and their findings fixed. Proven on 29 Dec 2026 with real test installs under made-up names: upgrade, repeat, way back, upgrade again, uninstall (65 checks), and uninstall followed by a new install (10 checks). Cleans made by builds 17, 18, 19 and main restore and purge as before. Missing: the same with two real packaged builds, which are being built since 30 Dec | No |
 | 6 | The GitHub repository has the new name | OPEN | Waits for 1 and 5. GitHub forwards old links | Yes: rename |
 | 7 | The old public download no longer competes with the beta | OPEN | Version 1.3.0 (25 Jul 2026) is still "Latest" under the old name. Decided 27 Dec 2026: it stays, with an "outdated" note in its text. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
@@ -77,7 +77,7 @@ registered or posted from this list without the owner.
 ## Order
 
 1. Merge 10, 13 and 18, build again, finish 14, 17, 19.
-2. While the name is open: 22, 29, and 4 as far as it does not touch identifiers.
+2. While the name is open: 22 and 29.
 3. With the name: 3 and 5 side by side, then 28, 6, 7.
 4. The renamed beta build: 14 again, then 15. 16 stays a known limit until the first testers.
 5. 30, then the first ten testers.
