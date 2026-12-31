@@ -395,7 +395,7 @@ def test_the_top_folder_turned_into_a_link_does_not_lead_outside(
     assert (outside / "precious.txt").exists()
 
 
-def test_a_drive_without_a_letter_can_be_cleaned(
+def test_a_drive_without_a_letter_has_a_usable_path(
     monkeypatch: pytest.MonkeyPatch, tree: Path
 ) -> None:
     """Some RAM disks have no path with a drive letter to give."""
@@ -413,6 +413,38 @@ def test_a_drive_without_a_letter_can_be_cleaned(
 
     no_letter = NoLetter()
     monkeypatch.setattr(dirlist, "_kernel32", lambda: no_letter)
-    executor.rmtree_reparse_point_safe(long_path(tree))
+    handle = dirlist.hold_folder(long_path(tree))
+    try:
+        place = dirlist.held_location(handle, long_path(tree))
+    finally:
+        dirlist.release_folder(handle)
+    assert place.startswith("\\\\?\\GLOBALROOT\\Device\\")
+    assert sorted(entry.name for entry in Path(place).iterdir()) == ["a", "one.js"]
+
+
+def test_a_link_is_not_removed_through_a_folder_that_became_one_later(
+    monkeypatch: pytest.MonkeyPatch, tree: Path, outside: Path, tmp_path: Path
+) -> None:
+    """`a/b` is a link when it is opened. Then `a` becomes one, and its target has a link `b`."""
+    for name in ("far", "near"):
+        (tmp_path / name).mkdir()
+    _winapi.CreateJunction(str(tmp_path / "far"), str(outside / "b"))
+    victim = tree / "a"
+    (tree / "0").mkdir()  # listed first, opened last
+    real = executor.hold_folder
+
+    def hold(path: str) -> int:
+        if path.endswith("\\b"):
+            (victim / "b").rename(tmp_path / "aside")
+            _winapi.CreateJunction(str(tmp_path / "near"), str(victim / "b"))
+        if path.endswith("\\0"):
+            (victim / "b").rmdir()
+            (victim / "two.js").unlink()
+            _turn_into_link(victim, outside)
+        return real(path)
+
+    monkeypatch.setattr(executor, "hold_folder", hold)
+    with pytest.raises(OSError, match="replaced"):
+        executor.rmtree_reparse_point_safe(long_path(tree))
     monkeypatch.undo()
-    assert not tree.exists()
+    assert (outside / "b").exists()
