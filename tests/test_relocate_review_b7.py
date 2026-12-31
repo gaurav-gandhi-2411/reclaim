@@ -32,6 +32,7 @@ from test_relocate_review_b4 import (  # type: ignore[import-not-found]
 from test_relocate_review_b6 import _arm6, _restore  # type: ignore[import-not-found]
 
 import reclaim.relocate as relocate
+from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.cli import main
 from reclaim.relocate import (
     Journal,
@@ -701,7 +702,7 @@ def test_b7_l2_delete_old_after_that_rollback_finishes_and_a_real_write_is_still
     rollback(env.journal_path())
     assert [p for p in _moved(env).rglob("*") if p.is_file()]  # the delete stopped half-way
     _write(_moved(env) / "written-by-a-program.txt", b"new")
-    with pytest.raises(RelocateError, match="beyond what Reclaim's own interrupted delete"):
+    with pytest.raises(RelocateError, match=f"beyond what {PRODUCT_NAME}'s own interrupted delete"):
         delete_old_copy(env.journal_path(), policy=env.policy, confirmed=True)
     os.remove(_x(_moved(env) / "written-by-a-program.txt"))
     out = delete_old_copy(env.journal_path(), policy=env.policy, confirmed=True)
@@ -745,7 +746,9 @@ def test_b7_l4_the_refusal_for_a_kept_old_copy_names_the_command_and_the_id(env:
         run_probe=False,
         journal_dir=env.journals,
     )
-    assert any(f"`reclaim relocate delete-old {jid}`" in r for r in plan.reasons), plan.reasons
+    assert any(f"`{COMMAND_NAME} relocate delete-old {jid}`" in r for r in plan.reasons), (
+        plan.reasons
+    )
 
 
 def test_b7_l5_the_original_must_be_on_the_recorded_volume_too(env: Env) -> None:
@@ -853,7 +856,7 @@ def test_b7_m2_a_blocked_rollback_names_the_move_and_recover_finishes_it(
             env.move()
     (journal,) = relocate.journals(env.journals)
     assert journal.id in str(info.value)
-    assert f"reclaim relocate recover {journal.id}" in str(info.value)
+    assert f"{COMMAND_NAME} relocate recover {journal.id}" in str(info.value)
     assert _exists(_moved(env)) and not _exists(env.source)  # parked, and the message says so
     out = recover(env.journal_path(), policy=env.policy)  # the cause is gone
     assert out.journal.stage == Stage.ROLLED_BACK
@@ -925,7 +928,7 @@ def test_b7_m2_the_cli_prints_the_recover_instruction_without_a_traceback(
     )
     err = capsys.readouterr().err
     assert code == 1
-    assert "reclaim relocate recover " in err and "Traceback" not in err
+    assert f"{COMMAND_NAME} relocate recover " in err and "Traceback" not in err
 
 
 def test_b7_m2_a_second_rename_of_the_target_probe_that_fails_is_a_relocate_error(

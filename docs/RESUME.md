@@ -480,6 +480,29 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
     3. The weekly clean of 3 Jan 2027, 10:00: its time against 2,437 s, and whether it took the crash dumps.
     4. The tray is over its memory limit (61 MB against 50).
     5. End the growth-alert evaluation on 15 Jan 2027.
+- 30 Dec checkpoint 38 (GG's eighth brief: the name, the look, the move to the new name, build 20, scan speed).
+  - **MERGE LOG since checkpoint 37:** #310 weekly release (`4c31b79`, GG, 29 Dec, carries #308). Self-merged under the gate after independent reviews: #312 (`15bb018`), #313 (`c941eec`), #311 (`789d745`), #314 (`15de177`), #315 (`f0e7b4b`), #319 (`97b2d23`), #318 (`761094e`), #320 (`cac8399`), #321 (`da077f7`), #316 (`43f171e`), #322 (`0f6033b`), #324 (`a73927e`). All merge commits.
+  - **Build 20** (`cac8399`) is installed and passed rows 1 to 12: `docs/RELEASE-1.4.0-BUILD20.md`. The way back is build 19's installer in `D:\reclaim-build\installers\40efd23`.
+  - **Name and look** are chosen and private. No public text, branch, title or test may contain the name.
+  - **Move to the new name:** written on a private branch. Two builds with made-up names and an AppId of their own are being built one after the other since 30 Dec 22:43 (job `night30`); the upgrade is then tested with them. Never use the real AppId for such a test: the public 1.3.0 installer has it too, and so has the owner's installed copy.
+  - **Temp folders the weekly clean left** (#327, delete path, for the weekly release PR): Windows' own cleaner had emptied old test repositories, and the clean took what was left for repositories. The independent check of the first version found an older hole as well: a repository or `node_modules` that is itself the Temp entry was deleted after 7 days. Both are fixed there; the second check and the full suite are still to come.
+  - **Owner-approved deletion, 30 Dec:** 5,161 of 6,929 such folders of another project's test (303,893 folders, 128,885 files, 14 MB), each checked first. 1,768 are younger than 7 days and wait. No excluded project was among them.
+  - **Incident:** a dry run of mine overwrote the index copy a running scan was using, because both used the same folder. That scan failed; the real index was not touched. Every run of `scripts/scratch_index.py` now gets a folder of its own.
+  - **Scan that reuses unchanged cache folders:** planned and measured (721 s to 533 s with a prototype), parked by GG until after the beta.
+  - **Next:**
+    1. GG: a layout, the hand tests on build 20, the next weekly release PR (will carry #327).
+    2. The migration test with the two real builds, then the third data-safety review.
+    3. #325, #323, #317, #326, #328, one at a time: main wants each one up to date first.
+    4. The scan time after the deletion, once the builds are done.
+    5. The weekly clean of 3 Jan 2027, 10:00, against 2,437 s.
+    6. End the growth-alert evaluation on 15 Jan 2027.
+- 31 Dec 00:30 checkpoint 39 (GG's ninth brief: run alone until 1 January 2027, evening). Review pack: `docs/REVIEW-2027-01-01.md`.
+  - **MERGE LOG:** #325 (`b16920f`), #317 (`b1317ba`). Both self-merged, gate passed, merge commits.
+  - **#327** (delete path, `860e874`): the independent review of the third version found three gaps. A file put into a wreck after the look went if its own date was old; a bare repository without `refs` was taken for a leftover (main does that too); network paths were not recognised in the first look. All fixed. VERIFIED: 1,032 tests that touch the clean pass, 9 of 9 planted faults noticed. A review of the last change is running. Next: full suite, then the release PR.
+  - **New drafts:** #330 narrow window, #331 features used in the beta report, #332 script that adds up reports (stacked on #331). First of two independent reviews is running.
+  - **Look:** GG keeps today's look with a light polish. It is applied on the private branch; the before/after page is private too. 70 of 2,168 tests there assume the old name, and the product is right in the cases read so far (BELIEVED for the rest). They have to take the name from the code.
+  - **Move to the new name:** the first of the two test builds is still compiling (since 22:43). The second follows by itself.
+  - **Order of merges:** #329, #330, #331, #323, #326, #328, one at a time, because main wants each up to date and CI takes 45 minutes.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above

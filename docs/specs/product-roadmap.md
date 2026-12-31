@@ -54,7 +54,7 @@ Goal: the user never thinks about disk space. The app works in the background an
 ### 2a. Tray app
 - Always-on tray icon showing C: state (e.g. color by % used) and a tooltip with free space plus the forecast.
 - Menu: one-click clean, open dashboard, last weekly-clean result, pause auto-clean, quit.
-- Budget: **< 50 MB RAM and ~0% CPU idle**, measured. It never runs a scan itself; it reads state the scheduled tasks produce.
+- Budget: **< 25 MB of private memory and ~0% CPU idle**, measured (restated from "< 50 MB RAM" on 29 Dec 2026, ADR-0052 decision 9). It never runs a scan itself; it reads state the scheduled tasks produce.
 - Starts at logon (per-user, no admin); the uninstaller removes it.
 
 ### 2b. Days-to-full forecast

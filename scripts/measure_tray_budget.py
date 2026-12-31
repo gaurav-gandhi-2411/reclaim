@@ -1,7 +1,11 @@
-"""Measure the tray's idle budget (roadmap 2a): working set < 50 MB and ~0% CPU.
+"""Measure the tray's idle budget (roadmap 2a): private memory < 25 MB and ~0% CPU.
 
 Starts the tray, lets it settle, samples its working set (RSS), private bytes and CPU time for
 `--seconds` of idle, prints the figures and exits 0 only when both budgets hold.
+
+The budget is on private bytes, the memory only the tray uses. The working set is printed
+but not judged: most of it is program files read into memory (62 of 66 MB on the installed
+build), which Windows can drop at any time without saving them (ADR-0052).
 
   python scripts/measure_tray_budget.py                 # source run: `python -m reclaim.tray`
   python scripts/measure_tray_budget.py --exe PATH      # the packaged exe: `PATH tray`
@@ -30,7 +34,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-RSS_BUDGET_MB = 50.0
+PRIVATE_BUDGET_MB = 25.0  # the installed tray stayed at 18.9 to 19.8 MB for 8.5 h
 CPU_BUDGET_PERCENT = 0.5  # "~0%": half a percent of one core, averaged over the whole window
 SETTLE_SECONDS = 10.0
 SAMPLE_EVERY_SECONDS = 5.0
@@ -142,7 +146,7 @@ def main() -> int:
         finally:
             proc.terminate()  # this script's own child, by handle (PID)
             proc.wait(timeout=10)
-    ok = max(rss) < RSS_BUDGET_MB and cpu_percent < CPU_BUDGET_PERCENT
+    ok = max(private) < PRIVATE_BUDGET_MB and cpu_percent < CPU_BUDGET_PERCENT
     print(f"command        : {command}")
     print(
         f"window         : {wall:.1f} s idle after a {SETTLE_SECONDS:.0f} s settle "
@@ -150,9 +154,9 @@ def main() -> int:
     )
     print(
         f"working set MB : min {min(rss):.1f}  median {statistics.median(rss):.1f}  "
-        f"max {max(rss):.1f}   (budget < {RSS_BUDGET_MB:.0f})"
+        f"max {max(rss):.1f}   (mostly program files, no budget)"
     )
-    print(f"private MB     : max {max(private):.1f}")
+    print(f"private MB     : max {max(private):.1f}   (budget < {PRIVATE_BUDGET_MB:.0f})")
     print(f"CPU            : {cpu_percent:.3f}% of one core   (budget < {CPU_BUDGET_PERCENT}%)")
     print("RESULT         :", "PASS" if ok else "FAIL")
     return 0 if ok else 1

@@ -28,6 +28,7 @@ from reclaim.approvals import (
     RELOCATE_EXECUTING_LEASE_SECONDS,
     ApprovalBroker,
 )
+from reclaim.branding import COMMAND_NAME
 from reclaim.mcp.approval_gate import ApprovalUnavailableError
 from reclaim.mcp.server import build_mcp_server
 
@@ -233,7 +234,7 @@ async def test_plan_shows_the_dry_run_and_changes_nothing(env: Env) -> None:
     assert Path(plan["target"]).is_relative_to(env.drive / "reclaim-relocated")
     assert plan["old_copy_kept_at"] == str(env.old_copy)
     assert plan["reversible"] is True and plan["plan_hash"]
-    assert "reclaim relocate" in plan["rollback"] and "rollback" in plan["rollback"]
+    assert f"{COMMAND_NAME} relocate" in plan["rollback"] and "rollback" in plan["rollback"]
     assert env.gate.requests == []  # nobody was asked anything
     assert env.audit.named("mcp.relocation_planned", ok=True)
 
@@ -286,7 +287,7 @@ async def test_approve_moves_keeps_the_old_copy_and_records_the_rollback_command
     (journal_file,) = env.journals.glob("relocate-*.json")
     journal = relocate.Journal.load(journal_file)
     assert body["move_id"] == journal.id and journal.stage == relocate.Stage.DONE.value
-    assert body["rollback_command"].startswith("reclaim relocate")
+    assert body["rollback_command"].startswith(f"{COMMAND_NAME} relocate")
     assert str(env.journals) in body["rollback_command"]
     assert body["rollback_command"].endswith(f"rollback {journal.id}")
     assert "delete-old" in body["message"]  # told to the user, never run by a tool
@@ -659,13 +660,13 @@ def test_a_relocation_has_a_lease_long_enough_for_a_big_copy() -> None:
 def test_the_rollback_command_names_the_journal_folder_only_when_it_is_not_the_default() -> None:
     default = SimpleNamespace(vault_dir=data_root() / "data" / "quarantine")
     other = SimpleNamespace(vault_dir=Path("X:/elsewhere/quarantine"))
-    assert relocate_mcp.rollback_command(default, "abc") == "reclaim relocate rollback abc"  # type: ignore[arg-type]
+    assert relocate_mcp.rollback_command(default, "abc") == f"{COMMAND_NAME} relocate rollback abc"  # type: ignore[arg-type]
     assert relocate_mcp.rollback_command(other, "abc") == (  # type: ignore[arg-type]
-        'reclaim relocate --journal-dir "X:\\elsewhere\\relocate" rollback abc'
+        f'{COMMAND_NAME} relocate --journal-dir "X:\\elsewhere\\relocate" rollback abc'
     )
     # The status/recover hints name the same folder, or they would look in the wrong place.
     assert relocate_mcp.rollback_hint(other).startswith(  # type: ignore[arg-type]
-        'reclaim relocate --journal-dir "X:\\elsewhere\\relocate" status'
+        f'{COMMAND_NAME} relocate --journal-dir "X:\\elsewhere\\relocate" status'
     )
     assert 'relocate --journal-dir "X:\\elsewhere\\relocate" recover <id>' in (
         relocate_mcp.recover_hint(other)  # type: ignore[arg-type]
@@ -695,7 +696,7 @@ async def test_a_move_that_fails_after_the_click_names_the_recover_command(
     assert result.isError is True
     text = _text(result)
     assert "the target drive went away mid-copy" in text
-    assert "reclaim relocate" in text and "recover <id>" in text and "status" in text
+    assert f"{COMMAND_NAME} relocate" in text and "recover <id>" in text and "status" in text
     (record,) = env.gate.broker.listing()
     assert record.status == "failed" and "recover <id>" in (record.error or "")
     (failed,) = env.audit.named("mcp.relocation_failed")
