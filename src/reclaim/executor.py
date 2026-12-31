@@ -2961,7 +2961,12 @@ def restore_batch(
             )
             _append_and_sync(manifest_fh, intent_entry)
 
+            is_worktree = entry.category == agent_artifacts.CAT_WORKTREE
             try:
+                if is_worktree:
+                    # Its admin entry's name may be another worktree's by now: git must not find
+                    # the folder at the old place before `after_restore` has looked.
+                    agent_artifacts.detach_pointer(entry.vault_path)
                 _atomic_move(
                     entry.vault_path,
                     entry.original_path,
@@ -2971,6 +2976,8 @@ def restore_batch(
                 )
             except (OSError, VaultIntegrityError) as exc:
                 error_text = str(exc)
+                if is_worktree:
+                    agent_artifacts.reattach_pointer(entry.vault_path)
                 # Say "safe in the vault" only when the disk shows it: there, and not also at
                 # the old place (a copy from another drive that could not be cleaned up).
                 if (
@@ -3015,7 +3022,7 @@ def restore_batch(
                     update={"phase": "done", "restored": True, "restored_at": now_ts}
                 ),
             )
-            if entry.category == agent_artifacts.CAT_WORKTREE:
+            if is_worktree:
                 note = agent_artifacts.after_restore(
                     entry.original_path, repo_excluded=agent_artifacts.repo_guard(safety)
                 )

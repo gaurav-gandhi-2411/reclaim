@@ -254,3 +254,26 @@ A tenth, very narrow review of the addendum-9 regex change, checked against real
 - **Several headers before a key.** Git honours `[core][core] worktree = <path>` and a `]` inside a quoted subsection name (`[remote "a]b"] url = ...`). The key prefix allowed only one header without quotes, so such a value naming an excluded project was missed. Only a hand edit produces either form.
 - **Linear value capture.** The lazy value capture was quadratic on a long run of blanks inside a value (32,000 spaces took 10 s). The capture is now greedy, up to the last non-blank character.
 - **Review stops here.** These lines got targeted mutants and the full verify, but no eleventh review. Ten independent reviews have run. Three of the last four passed for data safety, and the fourth (A8) failed on a robustness crash in a fix, with no data at risk. The changes since are small, read-only exclusion matching, each pinned by a test that fails on the head before it.
+
+## Addendum (2026-12-31): the pointer is connected last
+
+Until now a restored worktree came back with its `.git` pointer in place, and its git entry was put back afterwards. If another worktree had been given the same entry name meanwhile, git run in the folder used the other one's index and HEAD until the pointer was renamed, and for good when Reclaim was ended in between.
+
+**Decision.** The files always come back; git is connected only when it is proven safe. In this order:
+
+1. In the vault, `.git` is renamed to `.git.reclaim-detached`. A move that fails gives the name back.
+2. The folder moves back.
+3. The saved entry is built under another name inside `.git`, flushed to the disk and renamed into place in one step, which Windows refuses when the name is taken. It carries git's own `locked` file, so `git worktree prune`, `git gc` and `git worktree add` leave it alone while the folder has no pointer yet. An entry that is still there gets the lock first and is compared after that.
+4. The pointer gets its name back, and the entry is compared once more: its path and its HEAD.
+5. `git worktree repair` and `git worktree list` check the result. Then the lock and our copy go.
+
+Whatever fails, the pointer keeps the other name, our copy stays in the folder and the log says why.
+
+**Consequences.**
+
+- A folder whose repository is away (a drive that is not connected) comes back with the renamed pointer. Before, the pointer kept its name and could lead to another worktree's entry once the repository was back.
+- If Reclaim is ended between steps 2 and 4, the files are back but git does not know the folder. A repair by hand needs three steps: copy `.reclaim-gitadmin\admin` to the entry's place, remove a `locked` file in it, give the pointer its name back.
+- The note is in the log only, as before; the restore reports success, because the files are back.
+- Without a saved copy (the entry was kept because it held a commit that is on no remote), only the entry's path can be compared, not its HEAD.
+
+**Rejected: entry first, then the folder, else it stays in the vault.** Built and reviewed first. An entry whose folder is missing counts as dead for git, so `git worktree prune` or `git gc` during a slow move deleted it, and with it the last copy of the index. A lasting failure (no write access to `.git`) kept the folder in the vault until the retention period deleted it. Undoing the entry could remove one that another program had made at the same path.

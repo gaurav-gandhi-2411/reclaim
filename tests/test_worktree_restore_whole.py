@@ -1,0 +1,421 @@
+"""A restored git worktree always gets its files back, and git is connected to it only once its own
+entry is in the repository again. At no moment does its pointer lead to another worktree's entry."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from agent_fixtures import commit_file, git, worktree_listed
+from test_agent_artifacts_flow import Setup, _apply, _build, _detect, setup  # noqa: F401
+
+from reclaim import agent_artifacts as aa
+from reclaim import executor
+from reclaim.executor import RestoreReport, restore_batch
+from reclaim.safety import SafetyValidator
+
+pytestmark = [
+    pytest.mark.skipif(shutil.which("git") is None, reason="git is required"),
+    pytest.mark.usefixtures("setup"),
+]
+
+
+def _vaulted(s: Setup) -> tuple[str, Path, Path]:
+    report = _apply(s, [_detect(s)[aa.CAT_WORKTREE]])
+    vaulted = next(i.vault_path for i in report.items if i.category == aa.CAT_WORKTREE)
+    assert vaulted is not None and vaulted.is_dir()
+    return report.batch_id, vaulted, s.repo / ".git" / "worktrees" / s.wt.name
+
+
+def _restore(s: Setup, batch: str, safety: SafetyValidator | None = None) -> RestoreReport:
+    return restore_batch(
+        batch, manifest_path=s.manifest, vault_dir=s.vault, safety=safety or s.safety
+    )
+
+
+def _other(s: Setup) -> Path:
+    """Another worktree gets the same entry name, on its own branch and with staged work."""
+    other = s.root / "elsewhere" / s.wt.name
+    git(s.repo, "worktree", "add", "-q", "-b", "other", str(other))
+    (other / "staged.txt").write_text("staged work", encoding="utf-8")
+    git(other, "add", "staged.txt")
+    return other
+
+
+def _other_is_untouched(s: Setup, other: Path) -> None:
+    assert worktree_listed(s.repo, other)
+    assert git(other, "branch", "--show-current").stdout.strip() == "other"
+    assert git(other, "status", "--porcelain").stdout == "A  staged.txt\n"
+
+
+def _no_debris(s: Setup) -> None:
+    assert [p.name for p in (s.repo / ".git").iterdir() if p.name.startswith("reclaim-")] == []
+
+
+def _works(s: Setup) -> None:
+    assert worktree_listed(s.repo, s.wt)
+    assert git(s.wt, "status", "--porcelain").stdout == ""
+    assert git(s.wt, "branch", "--show-current").stdout.strip() == "feat"
+    assert not (s.wt / aa.ADMIN_BACKUP_DIR).exists()
+    assert not (s.repo / ".git" / "worktrees" / s.wt.name / "locked").exists()
+    assert not (s.wt / aa.DETACHED_POINTER).exists()
+    _no_debris(s)
+
+
+def _back_without_git(s: Setup) -> None:
+    """The files are there, git does not use the folder, and a repair by hand is possible."""
+    assert (s.wt / "README.md").is_file()
+    assert not (s.wt / ".git").exists()
+    assert (s.wt / aa.DETACHED_POINTER).is_file()
+    assert (s.wt / aa.ADMIN_BACKUP_DIR / "admin" / "HEAD").is_file()
+    assert (s.wt / aa.ADMIN_BACKUP_DIR / "admin" / "index").is_file()
+    _no_debris(s)
+
+
+def _at_rename(
+    monkeypatch: pytest.MonkeyPatch, when: Callable[[Path, Path], bool], act: Callable[[], None]
+) -> None:
+    """Another program does something right before one of our renames, once."""
+    real, done = aa._rename_patiently, []
+
+    def rename(source: Path, target: Path) -> None:
+        if not done and when(source, target):
+            done.append(1)
+            act()
+        real(source, target)
+
+    monkeypatch.setattr(aa, "_rename_patiently", rename)
+
+
+def _into_place(_source: Path, target: Path) -> bool:
+    return target.parent.name == "worktrees"
+
+
+def _gets_its_name_back(_source: Path, target: Path) -> bool:
+    return target.name == ".git"
+
+
+def test_an_ordinary_restore_connects_git_again(setup: Setup) -> None:  # noqa: F811
+    batch, _vault, _admin = _vaulted(setup)
+    assert _restore(setup, batch).files_succeeded == 1
+    _works(setup)
+    commit_file(setup.wt, "after.txt", "x", "after")
+
+
+def test_the_name_is_taken_right_before_our_entry_gets_there(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vault, _admin = _vaulted(setup)
+    others: list[Path] = []
+    _at_rename(monkeypatch, _into_place, lambda: others.append(_other(setup)))
+    assert _restore(setup, batch).files_succeeded == 1
+    _back_without_git(setup)
+    _other_is_untouched(setup, others[0])
+
+
+def test_the_name_was_taken_while_the_folder_was_in_the_vault(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vault, _admin = _vaulted(setup)
+    other = _other(setup)
+    real, seen = executor._atomic_move, []
+
+    def move(src: Path, dst: Path, **kw: object) -> None:
+        seen.append((src / ".git").exists())
+        real(src, dst, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(executor, "_atomic_move", move)
+    assert _restore(setup, batch).files_succeeded == 1
+    assert seen == [False], "for a moment git in the folder would have used the other's entry"
+    _back_without_git(setup)
+    _other_is_untouched(setup, other)
+
+
+@pytest.mark.parametrize("command", [("worktree", "prune"), ("gc", "-q", "--prune=now")])
+def test_git_cleaning_up_before_the_pointer_is_back_does_not_take_the_entry(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+) -> None:
+    batch, vaulted, _admin = _vaulted(setup)
+    # Older than the three months after which `git gc` drops the entry of a missing folder.
+    for file in (vaulted / aa.ADMIN_BACKUP_DIR / "admin").rglob("*"):
+        os.utime(file, (1_600_000_000, 1_600_000_000))
+    ran: list[int] = []
+
+    def clean_up() -> None:
+        ran.append(git(setup.repo, *command).returncode)
+
+    _at_rename(monkeypatch, _gets_its_name_back, clean_up)
+    assert _restore(setup, batch).files_succeeded == 1
+    assert ran == [0]
+    _works(setup)
+
+
+def test_the_entry_changes_hands_before_the_pointer_is_back(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even an entry removed by hand, lock and all, and given to another worktree."""
+    batch, _vault, admin = _vaulted(setup)
+    others: list[Path] = []
+
+    def take() -> None:
+        shutil.rmtree(admin)
+        others.append(_other(setup))
+
+    _at_rename(monkeypatch, _gets_its_name_back, take)
+    assert _restore(setup, batch).files_succeeded == 1
+    _back_without_git(setup)
+    _other_is_untouched(setup, others[0])
+
+
+def test_the_entry_is_gone_before_the_pointer_is_back(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vault, admin = _vaulted(setup)
+    _at_rename(monkeypatch, _gets_its_name_back, lambda: shutil.rmtree(admin))
+    assert _restore(setup, batch).files_succeeded == 1
+    _back_without_git(setup)
+
+
+def test_a_kept_entry_that_changes_hands_after_the_look_is_not_written_into(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry was still there (an older version left half of it). Our copy must not fill the
+    gaps of the one that another worktree has by now."""
+    batch, vaulted, admin = _vaulted(setup)
+    shutil.copytree(vaulted / aa.ADMIN_BACKUP_DIR / "admin", admin)
+    (admin / "index").unlink()
+    real, others = aa._Entry.is_of, []
+
+    def is_of(self: aa._Entry, restored: Path) -> bool:
+        answer = real(self, restored)
+        if not others:
+            assert answer
+            shutil.rmtree(admin)
+            others.append(setup.root / "elsewhere" / setup.wt.name)
+            git(setup.repo, "worktree", "add", "-q", "--no-checkout", "-b", "o", str(others[0]))
+            others.append({p.name for p in admin.iterdir()})
+        return answer
+
+    monkeypatch.setattr(aa._Entry, "is_of", is_of)
+    assert _restore(setup, batch).files_succeeded == 1
+    _back_without_git(setup)
+    assert {p.name for p in admin.iterdir()} == others[1]
+    assert aa._admin_owned_by(admin, others[0])
+
+
+def test_a_move_that_fails_leaves_the_vault_and_the_repository_as_they_were(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, vaulted, admin = _vaulted(setup)
+    real, calls = executor._atomic_move, []
+
+    def move(src: Path, dst: Path, **kw: object) -> None:
+        calls.append(admin.exists())
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(executor, "_atomic_move", move)
+    assert _restore(setup, batch).files_failed == 1
+    assert calls == [False]
+    assert (vaulted / ".git").is_file() and not (vaulted / aa.DETACHED_POINTER).exists()
+    assert not admin.exists()
+    monkeypatch.setattr(executor, "_atomic_move", real)
+    assert _restore(setup, batch).files_succeeded == 1
+    _works(setup)
+
+
+def test_a_restore_cut_off_after_the_pointer_was_renamed_can_be_repeated(
+    setup: Setup,  # noqa: F811
+) -> None:
+    batch, vaulted, _admin = _vaulted(setup)
+    assert aa.detach_pointer(vaulted)  # and here the PC loses power
+    assert not (vaulted / ".git").exists()
+    assert _restore(setup, batch).files_succeeded == 1
+    _works(setup)
+
+
+def test_the_name_for_the_pointer_is_taken(setup: Setup) -> None:  # noqa: F811
+    batch, vaulted, _admin = _vaulted(setup)
+    (vaulted / aa.DETACHED_POINTER).write_text("from an earlier restore", encoding="utf-8")
+    assert _restore(setup, batch).files_succeeded == 1
+    assert worktree_listed(setup.repo, setup.wt)
+    assert git(setup.wt, "branch", "--show-current").stdout.strip() == "feat"
+    text = (setup.wt / aa.DETACHED_POINTER).read_text(encoding="utf-8")
+    assert text == "from an earlier restore"
+
+
+def test_a_pointer_that_cannot_be_renamed_never_costs_the_files(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vault, _admin = _vaulted(setup)
+    other = _other(setup)
+    real = aa._rename_patiently
+
+    def rename(source: Path, target: Path) -> None:
+        if source.name == ".git":
+            raise PermissionError(13, "denied")
+        real(source, target)
+
+    monkeypatch.setattr(aa, "_rename_patiently", rename)
+    assert _restore(setup, batch).files_succeeded == 1
+    assert (setup.wt / "README.md").is_file()
+    _other_is_untouched(setup, other)
+    note = aa.after_restore(setup.wt, repo_excluded=lambda _p: False)
+    assert note is not None and note.endswith("do not run git in it")
+
+
+@pytest.mark.parametrize("what", ["full disk", "no access"])
+def test_an_entry_that_cannot_be_written_never_costs_the_files(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+) -> None:
+    """The reviewed version kept the folder in the vault, where it would have been purged."""
+    batch, _vault, admin = _vaulted(setup)
+    real = shutil.copytree
+
+    def copytree(*args: object, **kw: object) -> object:
+        if what == "no access":
+            raise PermissionError(13, "Access is denied")
+        real(*args, **kw)  # type: ignore[arg-type]
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(aa.shutil, "copytree", copytree)
+    assert _restore(setup, batch).files_succeeded == 1
+    assert not admin.exists()
+    _back_without_git(setup)
+
+
+@pytest.mark.parametrize("where", ["own name", "inside"])
+def test_a_folder_excluded_since_it_was_vaulted_goes_back_without_git(
+    setup: Setup,  # noqa: F811
+    tmp_path: Path,
+    where: str,
+) -> None:
+    (setup.wt / "inner-secret").mkdir()
+    batch, _vault, admin = _vaulted(setup)
+    name = setup.wt.name if where == "own name" else "inner-secret"
+    (tmp_path / "again").mkdir()
+    later = _build(
+        tmp_path / "again", setup.root, setup.repo, setup.wt, setup.clone, setup.session,
+        exclusions=(name,),
+    )  # fmt: skip
+    assert _restore(setup, batch, later.safety).files_succeeded == 1
+    assert not admin.exists()
+    _back_without_git(setup)
+
+
+def test_the_guard_reads_a_renamed_pointer(setup: Setup, tmp_path: Path) -> None:  # noqa: F811
+    """What the pointer names decides whether git may run, whatever the pointer is called."""
+    _batch, vaulted, _admin = _vaulted(setup)
+    (tmp_path / "again").mkdir()
+    later = _build(
+        tmp_path / "again", setup.root, setup.repo, setup.wt, setup.clone, setup.session,
+        exclusions=(setup.repo.name,),
+    )  # fmt: skip
+    assert aa.detach_pointer(vaulted)
+    assert aa.repo_guard(setup.safety)(vaulted) is False
+    assert aa.repo_guard(later.safety)(vaulted) is True
+
+
+def test_a_git_that_cannot_answer_is_not_called_another_repository(
+    setup: Setup,  # noqa: F811
+) -> None:
+    _batch, vaulted, _admin = _vaulted(setup)
+    shutil.move(str(vaulted), str(setup.wt))
+
+    def no_git(args: object, cwd: Path) -> aa.GitResult:
+        return aa.GitResult(124, "", "timed out")
+
+    note = aa.after_restore(setup.wt, no_git, repo_excluded=lambda _p: False)
+    assert note is not None and "could not say" in note and "different" not in note
+    _back_without_git(setup)
+    # Once git works again the same step finishes the job.
+    assert aa.after_restore(setup.wt, repo_excluded=lambda _p: False) is None
+    _works(setup)
+
+
+@pytest.fixture
+def kept(setup: Setup) -> Iterator[tuple[Setup, Path, Path]]:  # noqa: F811
+    """Moved into the vault while its entry stayed in the repository: there is no saved copy."""
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    vaulted = setup.vault / "manual"
+    vaulted.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(vaulted))
+    yield setup, vaulted, admin
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_without_a_saved_copy_an_entry_that_is_still_ours_is_used(
+    kept: tuple[Setup, Path, Path], locked: bool
+) -> None:
+    s, vaulted, admin = kept
+    if locked:
+        (admin / "locked").write_text("by the user", encoding="utf-8")
+    shutil.move(str(vaulted), str(s.wt))
+    assert aa.after_restore(s.wt, repo_excluded=lambda _p: False) is None
+    assert git(s.wt, "branch", "--show-current").stdout.strip() == "feat"
+    assert (admin / "locked").exists() is locked  # the user's lock stays, ours does not
+
+
+def test_without_a_saved_copy_another_worktrees_entry_is_not_used(
+    kept: tuple[Setup, Path, Path],
+) -> None:
+    s, vaulted, _admin = kept
+    git(s.repo, "worktree", "prune")
+    other = _other(s)
+    shutil.move(str(vaulted), str(s.wt))
+    note = aa.after_restore(s.wt, repo_excluded=lambda _p: False)
+    assert note is not None and "belongs to another worktree" in note
+    assert not (s.wt / ".git").exists() and (s.wt / aa.DETACHED_POINTER).is_file()
+    _other_is_untouched(s, other)
+
+
+def test_the_repository_is_away_and_its_name_is_reused_later(setup: Setup) -> None:  # noqa: F811
+    batch, _vault, _admin = _vaulted(setup)
+    away = setup.repo.parent / "proj-away"
+    setup.repo.rename(away)
+    assert _restore(setup, batch).files_succeeded == 1
+    assert not setup.repo.exists()
+    away.rename(setup.repo)
+    other = _other(setup)
+    _back_without_git(setup)
+    _other_is_untouched(setup, other)
+
+
+def test_a_saved_file_reaches_the_disk_before_our_copy_goes(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, vaulted, admin = _vaulted(setup)
+    saved = [p for p in (vaulted / aa.ADMIN_BACKUP_DIR / "admin").rglob("*") if p.is_file()]
+    real, flushed = os.fsync, []
+
+    def fsync(handle: int) -> None:
+        if not admin.exists():
+            flushed.append(handle)
+        real(handle)
+
+    monkeypatch.setattr(aa.os, "fsync", fsync)
+    assert _restore(setup, batch).files_succeeded == 1
+    assert len(flushed) >= len(saved)
+    _works(setup)
+
+
+def test_a_file_that_is_there_is_never_written_over(tmp_path: Path) -> None:
+    source, target = tmp_path / "s", tmp_path / "t"
+    source.write_text("saved", encoding="utf-8")
+    target.write_text("newer", encoding="utf-8")
+    aa._copy_if_missing(str(source), str(target))
+    assert target.read_text(encoding="utf-8") == "newer"
