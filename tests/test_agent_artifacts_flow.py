@@ -22,6 +22,7 @@ from agent_fixtures import (
 
 from reclaim import agent_artifacts as aa
 from reclaim import executor
+from reclaim.branding import COMMAND_NAME
 from reclaim.config import (
     AgentArtifactsConfig,
     CategoriesConfig,
@@ -477,7 +478,7 @@ def test_cli_dry_run_without_an_index_is_a_clear_error(
 
     rc = main(["agent-artifacts", "--db", str(tmp_path / "missing.sqlite3")])
     assert rc == 1
-    assert "run `reclaim scan` first" in capsys.readouterr().err
+    assert f"run `{COMMAND_NAME} scan` first" in capsys.readouterr().err
 
 
 def test_detection_marks_excluded_projects_and_offers_nothing_from_them(setup: Setup) -> None:
