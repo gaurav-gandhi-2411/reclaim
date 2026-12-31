@@ -24,6 +24,7 @@ from test_relocate import (  # type: ignore[import-not-found]
 )
 
 import reclaim.relocate as relocate
+from reclaim.branding import PRODUCT_NAME
 from reclaim.relocate import (
     MOVED_SUFFIX,
     Policy,
@@ -200,7 +201,7 @@ def test_a_target_through_a_link_or_in_a_working_folder_is_refused(env: Env) -> 
     relocate._create_junction(str(env.d / "alias"), str(linked))
     for target, words in (
         (env.d / "alias" / "data", "reached through a link"),
-        (env.d / ("x" + MOVED_SUFFIX) / "data", "Reclaim uses while moving"),
+        (env.d / ("x" + MOVED_SUFFIX) / "data", f"{PRODUCT_NAME} uses while moving"),
     ):
         plan = plan_move(env.source, target, env.policy, free_bytes=lambda _p: BIG, run_probe=False)
         assert any(words in r for r in plan.reasons), (target, plan.reasons)

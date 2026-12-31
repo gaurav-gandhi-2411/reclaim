@@ -9,9 +9,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
+from starlette.types import Scope
 
+from reclaim import feature_use
 from reclaim.ai.category_explainer import DEFAULT_CACHE_DIR as DEFAULT_AI_EXPLANATION_CACHE_DIR
 from reclaim.anthropic_key_store import DEFAULT_KEY_PATH as DEFAULT_ANTHROPIC_KEY_PATH
 from reclaim.api import service
@@ -23,7 +26,7 @@ from reclaim.api.security import LocalOriginPolicy, generate_csrf_token, local_o
 from reclaim.api.state import AppState
 from reclaim.app_paths import data_root
 from reclaim.approvals import channel_file_path, remove_channel_file, write_channel_file
-from reclaim.branding import PRODUCT_NAME
+from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.config import Config
 from reclaim.first_run import DEFAULT_FIRST_RUN_STATE_PATH
 from reclaim.logging_config import DEFAULT_LOG_PATH, configure_logging
@@ -54,6 +57,16 @@ _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
 
 
 _DEFAULT_CONFIG_PATH = Path("config.toml")
+
+
+class _AskedAgainFiles(StaticFiles):
+    """Without this header a browser goes on with the script of the version before an update for
+    days, beside the new page. It still keeps the files and only asks whether they changed."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(
@@ -158,11 +171,29 @@ def create_app(
         ),
         growth_db_path=growth_db_path,
     )
-    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+    app.mount("/static", _AskedAgainFiles(directory=str(_STATIC_DIR)), name="static")
     app.include_router(router)
     app.include_router(approval_router)
     app.include_router(relocate_router)
     app.include_router(assistant_router)
+
+    @app.middleware("http")
+    async def _count_features(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        # Inside the origin guard below (the last one added runs first): what that refuses is
+        # not counted.
+        response = await call_next(request)
+        route = getattr(request.scope.get("route"), "path", "")
+        preview = getattr(request.state, "preview", False)  # set by the route that knows
+        feature = feature_use.of_request(
+            request.method, route, response.status_code, preview=preview
+        )
+        if feature is not None:
+            # After the answer is out, so a slow disk never keeps the user waiting. Beside the log:
+            # `data/logs` in an installed app, a test's own folder in a test.
+            response.background = BackgroundTask(
+                feature_use.record, resolved_log_path.parent, feature
+            )
+        return response
 
     policy = LocalOriginPolicy(host=host, port=port)
 
@@ -180,12 +211,20 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index(request: Request) -> HTMLResponse:
+        # Another website can load this address as a picture, and a browser can fetch it ahead.
+        # Neither is the user opening it.
+        request.state.preview = (
+            request.headers.get("sec-fetch-dest", "document") != "document"
+            or "sec-purpose" in request.headers
+        )
         return _templates.TemplateResponse(
             request,
             "index.html",
             {
                 "csrf_token": app.state.reclaim.csrf_token,
                 "reclaim_version": service.installed_version(),
+                "product_name": PRODUCT_NAME,
+                "command_name": COMMAND_NAME,
             },
         )
 

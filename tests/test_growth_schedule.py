@@ -13,6 +13,7 @@ from installer_script import installer_script
 
 from reclaim import cli, disk_schedule, growth, growth_schedule
 from reclaim.autoclean_schedule import SchtasksOutcome
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import Config, GrowthConfig
 from reclaim.growth import Measurement, Root, Snapshot
 from reclaim.growth_alerts import recent_growth_line
@@ -73,7 +74,7 @@ def _text(root: ET.Element, path: str) -> str:
 
 
 def test_task_name_embeds_the_username_in_the_growth_shape() -> None:
-    assert growth_schedule.task_name("alice") == "Reclaim Growth Snapshot (alice)"
+    assert growth_schedule.task_name("alice") == f"{PRODUCT_NAME} Growth Snapshot (alice)"
 
 
 def test_xml_is_utf16le_with_bom_and_has_the_required_definition() -> None:
@@ -122,7 +123,7 @@ def test_register_creates_the_task_with_overwrite_and_returns_its_name(tmp_path:
         exe_path=_EXE, username="alice", runner=fake, diag_log_path=diag
     )
 
-    assert name == "Reclaim Growth Snapshot (alice)"
+    assert name == f"{PRODUCT_NAME} Growth Snapshot (alice)"
     argv = fake.calls[0]
     assert argv[:3] == ["/create", "/tn", name] and "/f" in argv
     assert fake.created_xml[0][:2] == b"\xff\xfe"
@@ -146,7 +147,7 @@ def test_register_from_a_source_run_raises_not_an_installed_build(
     monkeypatch.setattr(growth_schedule, "compiled_exe_dir", lambda: None)
     fake = FakeSchtasks()
 
-    with pytest.raises(growth_schedule.NotAnInstalledBuildError, match="installed Reclaim"):
+    with pytest.raises(growth_schedule.NotAnInstalledBuildError, match=f"installed {PRODUCT_NAME}"):
         growth_schedule.register_task(runner=fake, diag_log_path=tmp_path / "diag.log")
     assert fake.calls == []
 
@@ -184,7 +185,7 @@ def test_query_task_uses_this_tasks_name_and_parses_status(tmp_path: Path) -> No
         username="alice", runner=query, diag_log_path=tmp_path / "diag.log"
     )
 
-    assert query.calls[0][1] == "Reclaim Growth Snapshot (alice)"
+    assert query.calls[0][1] == f"{PRODUCT_NAME} Growth Snapshot (alice)"
     assert status.registered and status.state == "Ready"
 
 
@@ -484,7 +485,7 @@ def test_reconcile_on_a_source_run_reports_instead_of_raising(
         _config(enabled=True), runner=fake, diag_log_path=tmp_path / "diag.log"
     )
 
-    assert status.startswith("nothing to do") and "installed Reclaim" in status
+    assert status.startswith("nothing to do") and f"installed {PRODUCT_NAME}" in status
     assert fake.calls == []
 
 
@@ -630,7 +631,7 @@ def test_cli_reconcile_task_logs_a_source_run_to_the_diagnostic_log(
     assert cli.main(["growth", "--config", str(config), "reconcile-task"]) == 0
 
     assert fake.calls == []
-    assert "installed Reclaim" in diag.read_text(encoding="utf-8")
+    assert f"installed {PRODUCT_NAME}" in diag.read_text(encoding="utf-8")
 
 
 def test_cli_reconcile_task_refuses_when_elevated(
