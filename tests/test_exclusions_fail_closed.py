@@ -636,7 +636,7 @@ def test_the_smoke_suite_asks_the_guard_about_both_its_folders() -> None:
 
 
 def test_every_powershell_tool_that_lists_files_calls_the_guard_first() -> None:
-    checked = 0
+    checked = []
     for rel in _tracked("*.ps1"):
         text = (REPO / rel).read_text(encoding="utf-8", errors="replace")
         code = re.sub(r"<#.*?#>", "", text, flags=re.S)
@@ -653,8 +653,16 @@ def test_every_powershell_tool_that_lists_files_calls_the_guard_first() -> None:
             if _LOOKS.search(ln) and "$PSScriptRoot" not in ln
         ]
         assert looks == [], rel
-        checked += 1
-    assert checked >= 5
+        checked.append(rel)
+    # By name: with a mere count, one could drop out without anybody noticing.
+    assert sorted(checked) == [
+        "packaging/build_installer.ps1",
+        "packaging/smoke/ac3_login_diagnostic.ps1",
+        "packaging/smoke/run_frozen_smoke_suite.ps1",
+        "packaging/test_packaged_safe_mode.ps1",
+        "packaging/test_packaged_serve.ps1",
+        "scripts/relocate_dir.ps1",
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell")
