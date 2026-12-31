@@ -50,7 +50,7 @@ registered or posted from this list without the owner.
 | # | Must be true | State | Evidence, or what is missing | Owner needed |
 |---|---|---|---|---|
 | 21 | A beta report the tester reads, saves and sends; nothing leaves by itself | DONE | ADR-0057, #300 in `0e45843`. No paths or file names | |
-| 22 | The report can answer every gate | OPEN | Weekly clean on, space freed and useful alerts are in it. Features used come with #331. Forecast against actual needs no field: it is computed from the snapshots in the report (#332). Neither is merged yet | No |
+| 22 | The report can answer every gate | OPEN | Weekly clean on, space freed and useful alerts are in it. Features used are in it since #331 (`231a7f6`). Forecast against actual needs no field: it is computed from the snapshots in the report (#332). #332 is in the release PR | No |
 | 23 | Every feature is unlocked, with no license needed | DONE | `BETA_ALL_UNLOCKED`, ADR-0051. No module reads a license | |
 | 24 | The forecast is shown only if it passes its own test | DONE | It does not pass on every kind of PC, so it is hidden (ADR-0056). The beta does not need it | |
 | 25 | Whether the growth alert is on by default is decided | OPEN | Its four weeks end on 15 Jan 2027. It is off until then | Yes: decide on the numbers |

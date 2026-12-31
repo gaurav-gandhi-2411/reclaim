@@ -527,6 +527,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Rename branch, fourth data-safety review: safe with notes.** VERIFIED with fakes: a power cut between two steps could bring back a sign-in start the user had switched off. Fixed. Seven planted faults went unnoticed; all are caught now. Two small limits are accepted and written down. Not proved: a really elevated start.
   - **Test build under the new name** is prepared with an app ID and folder of its own.
   - **Build 21** (`95e1da3`) has compiled and is being packed.
+- 31 Dec 10:20 checkpoint 43.
+  - **Build 21 (`95e1da3`) is on the owner's PC since 09:34**, over build 20. Before it: 7 of 7 CI checks on that very commit, packaged safe mode 14 of 14, server 13 of 13. After it (VERIFIED): Setup code 0, `config.toml` byte for byte the same, all three tasks on, tray running, frozen suite 12 pass, 0 fail, 3 blocked. Way back: `D:\reclaim-build\installers\cac8399`.
+  - **Scans with the installed app:** 568 s, then 472 s, 2,133,422 entries, 277 unreadable. **0 index rows inside an excluded folder.** Build 20 took 837 and 793 s. Its code takes 488 s today, so most of the difference is the Temp clean-up of 30 December; the turns that tell them apart are running.
+  - **MERGE LOG: #331 `231a7f6`** (31 Dec, by the session: gate eligible, six checks green on `9a3f3e7`). Main's own CI on `f48d0d1` was green before. Next: #334.
+  - **Rename branch, full suite:** 13 of 5,890 failed. Eleven tests spelled out the earlier command name; the rewritten picture script did not ask the exclusion guard first. All fixed and run again by file; the whole suite is still to be repeated.
+  - **Running:** scans in turns, two hours of tray memory. After them the warm-up, the two-hour soak and the test build under the new name.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
