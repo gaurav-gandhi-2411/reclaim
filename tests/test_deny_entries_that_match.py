@@ -56,6 +56,11 @@ def _hit(entry: str, path: str) -> bool:
         ("'D:/x/a', 'D:/x/b'", "D:/x/b/f"),
         ('"D:\\x\\a"; "D:\\x\\b"', "D:/x/a/f"),
         ('"D:\\x\\a"; "D:\\x\\b"', "D:/x/b/f"),
+        ('"D:/x/a; D:/x/b"', "D:/x/a/f"),
+        ('"D:/x/a; D:/x/b"', "D:/x/b/f"),
+        ("'D:/x/a, D:/x/b'", "D:/x/a/f"),
+        ("'D:/x/a, D:/x/b'", "D:/x/b/f"),
+        (" re:/z/", "D:/z/a"),
         ("D:/x/a; //srv/s/b", "//srv/s/b/f"),
         ("D:/x/a, \\\\srv\\s\\b", "//srv/s/b/f"),
         ("mine; other", "D:/x/mine/f"),
@@ -93,7 +98,16 @@ def test_the_entry_protects_what_a_person_means(entry: str, path: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "entry", ["~/mine", "%USERPROFILE%/mine", "%USERPROFILE%\\mine", '"~/mine"']
+    "entry",
+    [
+        "~/mine",
+        "%USERPROFILE%/mine",
+        "%USERPROFILE%\\mine",
+        '"~/mine"',
+        "D:/x/a, ~/mine",
+        "D:/x/a, %USERPROFILE%/mine",
+        "'~/a; ~/mine'",
+    ],
 )
 def test_a_folder_in_the_home_folder_can_be_written_short(entry: str) -> None:
     assert _hit(entry, f"{Path.home().as_posix()}/mine/a.txt")
@@ -144,6 +158,10 @@ def test_the_pattern_as_written_stays_in_force(entry: str, path: str) -> None:
         ("D:/x/Doe, Jane", "D:/y/Jane/a"),
         ("D:/x/Doe, Jane", "D:/x/Doe/a"),
         ("C*", "D:/x/Cars/a"),
+        ("[abc]x*", "D:/y/ax/f"),
+        ("D:/x/../../mine.", "Q:/other/mine/f"),
+        ("/[a-z]*", "D:/x"),
+        ("./[!q]*", "//srv/x"),
         ("mine", "D:/x/mine2/a"),
         ("mine", "D:/x/undermine/a"),
         ("mine", "D:/x/mine.txt"),
@@ -204,6 +222,13 @@ def test_an_entry_that_says_nothing_protects_nothing_and_stops_nothing(entry: st
         ("D:/w/pro!j", "D--w-pro-j", True),
         ("D:/w/proj[!1]", "D--w-proj1", False),
         ("D:/w/[old] mine", "D--w--old--other", False),
+        ("D:/w/[.]hidden", "D--w--hidden", True),
+        ("*/my[_]proj/*", "D--w-my-proj", True),
+        ("*/my[_a]proj/*", "D--w-my-proj", True),
+        ("*[/]mine[/]*", "D--w-mine", True),
+        ("D:/w/[]a]x", "D--w-ax", True),
+        ("D:/w/[!]a]x", "D--w-bx", True),
+        ("D:/w/[!]a]x", "D--w-ax", False),
     ],
 )
 def test_the_name_claude_gives_such_a_project_is_recognised(
