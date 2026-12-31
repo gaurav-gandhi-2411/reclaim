@@ -617,6 +617,9 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - The full suite on the version before (`947cc6d`) had **1 failure** and 5,773 passes: a new helper wrote files without the profile guard that tests require. Fixed. The suite runs again on `6d70ad7`; the result follows.
   - Known limit: half an entry from build 22 or older without `HEAD` or `gitdir` is still refused. The full copy is kept.
   - Build 22 does not have these fixes. They only matter for git worktrees moved into the vault.
+- 31 Dec 20:00 checkpoint 57.
+  - **`fix/worktree-repair-despite-leftover` is ready at `971b13a`.** Full suite: 5,782 passed, 0 failed, 52 skipped, 5,834 of 5,834 run. VERIFIED (job `verify31y`). The last review look found one more gap, closed since: a git lock file came back when the admin folder had been removed whole. The reviewer has not seen that last commit; its new tests fail without it.
+  - Its PR is opened after #336 is merged: it is built on #336, and a merge before that would put #336 behind main. It then goes to the owner or through the gate, as the gate decides.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
