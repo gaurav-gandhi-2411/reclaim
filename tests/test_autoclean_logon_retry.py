@@ -451,3 +451,35 @@ def test_only_keys_filters_the_plan_and_cannot_add_items(rig: Rig) -> None:
 
     assert narrowed == {"uv"}
     assert narrowed < full
+
+
+def test_a_folder_that_refuses_new_files_is_asked_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`tempfile.mkstemp` would go on for hours, and the weekly clean with it."""
+    asked: list[str] = []
+
+    def refuse(self: Path, mode: str = "r", *_a: object, **_k: object) -> object:
+        asked.append(f"{self.name} {mode}")
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(Path, "open", refuse)
+    with pytest.raises(PermissionError):
+        write_state(AutoCleanState(NOW), tmp_path / "state.json")
+    assert len(asked) == 1 and asked[0].endswith(".tmp x")
+
+
+def test_a_state_that_cannot_be_put_in_place_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "state.json"
+    write_state(AutoCleanState(NOW), path)
+    before = path.read_bytes()
+
+    def refuse(_self: Path, _target: object) -> Path:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    with pytest.raises(PermissionError):
+        write_state(AutoCleanState(NOW, frozenset({"uv"})), path)
+    assert path.read_bytes() == before and [f.name for f in tmp_path.iterdir()] == ["state.json"]
