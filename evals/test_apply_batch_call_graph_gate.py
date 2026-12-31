@@ -296,21 +296,30 @@ def test_executor_mutation_primitives_confined_to_allowed_homes() -> None:
 
 def test_executor_scan_actually_found_every_real_mutation_primitive() -> None:
     """Guards the guard (house rule 85a): a scan that found zero calls anywhere would trivially
-    "pass" the test above without proving anything. Confirms all five primitives are genuinely
-    present in executor.py today (shutil.rmtree x2, os.rmdir x3, os.rename x1, os.unlink x2,
-    send2trash x1), each already confined to an allowed home. `shutil.rmtree` dropped from x3 to
-    x2 and `os.rmdir` newly appears at K2b: `apply_batch`'s direct-delete branch and its
-    synchronous-purge branch now call the `rmtree_reparse_point_safe` wrapper instead of
-    `shutil.rmtree` directly (only `_atomic_move`'s cross-volume copy-fallback source removal
-    still does, plus the wrapper's own internal fallback call) -- see this file's top-of-module
-    comment."""
+    "pass" the test above without proving anything. The one primitive that is not found is
+    `shutil.rmtree`, on purpose: it opens subfolders by name long after listing them, so a folder
+    replaced by a junction meanwhile leads it out of the tree. Every tree goes through
+    `_remove_held_tree`. The test with a planted `shutil.rmtree` below proves the scan sees one."""
     source = _EXECUTOR_PATH.read_text(encoding="utf-8")
     homes = _primitive_call_homes(source, _FORBIDDEN_MUTATION_PRIMITIVES)
     empty = {name for name, found_in in homes.items() if not found_in}
-    assert empty == set(), (
-        f"scan found zero occurrences of {sorted(empty)} in executor.py -- can't prove "
-        "confinement of a primitive that was never found"
+    assert empty == {"shutil.rmtree"}
+
+
+def _mentions_rmtree(source: str) -> bool:
+    return any(
+        (isinstance(node, ast.Attribute) and node.attr == "rmtree")
+        or (isinstance(node, ast.ImportFrom) and any(a.name == "rmtree" for a in node.names))
+        for node in ast.walk(ast.parse(source))
     )
+
+
+@pytest.mark.parametrize("name", ["executor.py", "agent_artifacts.py"])
+def test_plain_rmtree_is_not_even_mentioned(name: str) -> None:
+    """Also not under another name, which the scan for direct calls would not see."""
+    assert not _mentions_rmtree((_EXECUTOR_PATH.parent / name).read_text(encoding="utf-8"))
+    for planted in ("from shutil import rmtree as wipe", "wipe = shutil.rmtree"):
+        assert _mentions_rmtree(planted)
 
 
 def test_purge_mutation_primitives_confined_to_allowed_homes() -> None:

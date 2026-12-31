@@ -907,7 +907,7 @@ def _atomic_move(
         try:
             if dst_is_ours[0] and os.path.exists(long_dst):  # noqa: PTH110
                 if os.path.isdir(long_dst):  # noqa: PTH112
-                    shutil.rmtree(long_dst, onexc=rmtree_clear_readonly)
+                    _remove_held_tree(long_dst)
                 else:
                     unlink_clear_readonly(long_dst)
             if (
