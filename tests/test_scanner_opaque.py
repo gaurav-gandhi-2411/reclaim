@@ -607,3 +607,27 @@ def test_the_measuring_walk_joins_below_any_root_as_a_path_would(
     assert result is not None and result.entries == 3
     assert sorted(walked) == sorted(scanner_module.long_path(folder) for folder in folders)
     assert sorted(asked) == sorted(folder.as_posix() for folder in folders)
+
+
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+def test_a_file_that_cannot_be_measured_makes_the_whole_measurement_void(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    """This walk also measures a folder right before it is deleted: a file left out silently would
+    look like an unchanged, smaller folder."""
+    root = tmp_path / "node_modules"
+    (root / "a").mkdir(parents=True)
+    for rel in ("one.js", "a/two.js"):
+        (root / rel).write_bytes(b"12345")
+    assert aggregate_tree(root, use_listing=False) is not None
+    real = os.stat
+
+    def stat(path: object, **kwargs: object) -> os.stat_result:
+        if str(path).endswith("two.js"):
+            raise error(13, "refused")
+        return real(path, **kwargs)  # type: ignore[call-overload,no-any-return]
+
+    monkeypatch.setattr(scanner_module.os, "stat", stat)
+    result = aggregate_tree(root, use_listing=False)
+    monkeypatch.undo()
+    assert result is None
