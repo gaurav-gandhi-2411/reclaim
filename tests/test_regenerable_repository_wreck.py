@@ -4,7 +4,6 @@ from __future__ import annotations
 # leaves its folders and git's read-only objects. Such a wreck is not a repository any more, yet the
 # folder named `.git` kept it in %TEMP% for ever: 6,861 of them on 30 Dec 2026.
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -858,28 +857,32 @@ def test_a_head_that_cannot_be_looked_at_counts_as_there(
     assert (top / "work" / ".git" / "objects" / OBJECT).exists()
 
 
-def test_a_head_that_is_a_link_counts_as_there(
-    machine: FakeMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("how", ["as a link", "without refs"])
+def test_a_head_that_comes_back_at_the_first_object_counts(
+    machine: FakeMachine, tmp_path: Path, how: str
 ) -> None:
+    """After the folder was listed, so only the look for `HEAD` itself can notice it."""
     import _winapi
 
     git = _wreck(machine.temp / "w") / "work" / ".git"
-    target = tmp_path / "elsewhere"
-    target.mkdir()
-    _after_the_look(monkeypatch, lambda: _winapi.CreateJunction(str(target), str(git / "HEAD")))
-    _clean(machine)
-    assert (git / "objects" / OBJECT).exists()
+    for i in range(3):
+        _write(git / "objects" / "ab" / f"{i}{'e' * 37}", 5, age_days=400)
+    _age_dirs(machine.temp / "w", 400)
+    probed: list[str] = []
 
+    def probe(path: str) -> bool:
+        if "work\\.git\\objects" in str(path):
+            probed.append(str(path))
+            if len(probed) == 1 and how == "as a link":
+                (tmp_path / "elsewhere").mkdir()
+                _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(git / "HEAD"))
+            elif len(probed) == 1:
+                for folder in sorted((git / "refs").rglob("*"), reverse=True):
+                    folder.rmdir()
+                (git / "refs").rmdir()
+                _write(git / "HEAD", 7, age_days=400)
+        return False
 
-def test_a_repository_that_is_back_without_its_refs_keeps_its_objects(
-    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    git = _wreck(machine.temp / "w") / "work" / ".git"
-
-    def change() -> None:
-        shutil.rmtree(git / "refs")
-        _write(git / "HEAD", 7, age_days=400)
-
-    _after_the_look(monkeypatch, change)
-    _clean(machine)
-    assert (git / "objects" / OBJECT).exists()
+    _clean(machine, has_open_handle=probe)
+    assert len(probed) == 1
+    assert len(list((git / "objects" / "ab").iterdir())) == 4
