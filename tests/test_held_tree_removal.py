@@ -218,7 +218,8 @@ def test_links_deep_names_and_read_only_entries_all_go(tree: Path, outside: Path
         Path(name).mkdir()
         Path(name + "\\f.").write_bytes(b"x")
     locked = tree / "a" / "two.js"
-    locked.chmod(stat.S_IREAD)
+    for path in (locked, tree / "a" / "b", tree):
+        path.chmod(stat.S_IREAD)
     executor.rmtree_reparse_point_safe(long_path(tree))
 
     assert not tree.exists()
