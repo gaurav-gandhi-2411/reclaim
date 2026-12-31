@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Literal
@@ -78,6 +78,18 @@ _PYTEST_ROOT_PREFIX = "pytest-of-"
 # Any subtree containing one of these is somebody's parked project/environment, not litter: it is
 # reported as skipped, never deleted (the hardlink-into-an-active-install incident class).
 _GUARD_NAMES = frozenset({".git", ".venv", "venv", "pyvenv.cfg", "site-packages", "node_modules"})
+
+# What Windows' own Temp cleaning (Storage Sense) leaves of a repository: it deletes the ordinary
+# files, `HEAD` and the checked-out files included, but not git's read-only object files. 6,861 such
+# wrecks sat in one TEMP on 30 Dec 2026, kept for ever because a folder was still named `.git`. The
+# objects may be the last trace of a commit, so they stay a good deal longer than other old files.
+REPOSITORY_WRECK_MIN_AGE_SECONDS = 30 * 24 * 3600.0
+# Below `<git dir>\\objects\\`, lower case, whole match: exactly the names git writes read-only.
+_GIT_OBJECT_RE = re.compile(
+    r"[0-9a-f]{2}\\(?:[0-9a-f]{38}|[0-9a-f]{62})"
+    r"|pack\\(?:pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx|rev|bitmap|mtimes)|multi-pack-index)"
+    r"|info\\commit-graph(?:s\\graph-(?:[0-9a-f]{40}|[0-9a-f]{64})\.graph)?"
+)
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
@@ -425,6 +437,9 @@ class RegenerableEnv:
     time_budget_seconds: float | None = None
     monotonic: Callable[[], float] = time.monotonic
     deadline: float | None = None
+    # Set for one tree at a time: only git's objects below these folders may go, no other file. An
+    # empty set: no file at all, because none was there when the tree was looked at.
+    only_objects_of: frozenset[str] | None = None
 
     def seconds_left(self) -> float:
         return math.inf if self.deadline is None else self.deadline - self.monotonic()
@@ -570,6 +585,16 @@ def _is_reparse_root(path: str | os.PathLike[str]) -> bool:
     return _is_reparse(st) or stat.S_ISLNK(st.st_mode)
 
 
+def _is_below_a_link(top: str, folder: str) -> bool:
+    """True if `folder`, `top` or a folder between them is a link by now. It was not when it was
+    listed; following it would delete what the link points to."""
+    while len(folder) >= len(top) and folder:
+        if _is_reparse_root(folder):
+            return True
+        folder = folder.rpartition("\\")[0]
+    return False
+
+
 def dir_size_bytes(root: Path, tick: Callable[[], None] | None = None) -> int:
     """Logical size of every regular file under `root`, never following reparse points. Uses the
     scandir DirEntry stat (served from the directory listing on Windows -- no per-file syscall)."""
@@ -607,6 +632,63 @@ class _TreeInfo:
     guarded: bool = False
     files: int = 0
     unexamined: tuple[str, str] | None = None  # (path, why)
+    # Something is left that only a repository without a `HEAD` explains: older than usual to go.
+    repository_wreck: bool = False
+    shells: frozenset[str] = frozenset()  # of a wreck: where its objects are
+
+
+def _is_git_dir(entries: Sequence[os.DirEntry[str]]) -> bool:
+    """True if a folder with these entries is a git folder, whatever its name is: the `x.git` of a
+    bare clone has no folder called `.git`. Also one that lost a part of its files: git leaves
+    `refs` empty when it packs them, and a copy without empty folders then has none."""
+    names = {e.name.lower() for e in entries}
+    return "objects" in names and bool(names & {"refs", "reftable", "head"})
+
+
+def _is_git_dir_shell(entries: Sequence[os.DirEntry[str]]) -> bool:
+    """True if a git folder has no file or link of its own left. Git needs `HEAD` there to accept
+    the folder."""
+    return _is_git_dir(entries) and all(
+        _is_plain_dir(e) and e.name.lower() != "head" for e in entries
+    )
+
+
+def _is_plain_dir(entry: os.DirEntry[str]) -> bool:
+    return entry.is_dir(follow_symlinks=False) and not _is_reparse(
+        entry.stat(follow_symlinks=False)
+    )
+
+
+def _is_object_of(shells: Collection[str], path: str) -> bool:
+    """True if `path` is one of git's read-only files in the `objects` of one of `shells`. A file
+    of the user's that sits in some other folder called `objects` is not."""
+    at = path.find("\\objects\\")
+    while at >= 0:
+        below = at + len("\\objects\\")
+        if path[:below] in shells:
+            return _GIT_OBJECT_RE.fullmatch(path, below) is not None
+        at = path.find("\\objects\\", at + 1)
+    return False
+
+
+def _has_head(git_dir: str) -> bool:
+    """True if there is a file or link called `HEAD`, or no way to tell."""
+    try:
+        st = os.lstat(git_dir + "\\HEAD")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return not stat.S_ISDIR(st.st_mode) or _is_reparse(st)
+
+
+def _is_in_a_live_repository(git_dirs: Collection[str], path: str) -> bool:
+    """True if one of `git_dirs`, which had no `HEAD` when it was listed, has one by now and is or
+    holds `path`."""
+    return any(
+        (path == git_dir or path.startswith(git_dir + "\\")) and _has_head(git_dir)
+        for git_dir in git_dirs
+    )
 
 
 def _scan_tree(
@@ -622,6 +704,11 @@ def _scan_tree(
     decides that the whole tree stays, so the rest cannot change the answer; `size`, `files` and
     `guarded` are then incomplete, and `newest_mtime` is that entry's.
 
+    `guarded`: `root` is, or holds, a repository, virtualenv or node_modules. Two leftovers do not
+    count (30 Dec 2026): a tree without a single file or link, where there is nothing to lose, and
+    a tree whose only files are git's read-only objects, each below a git folder that has lost its
+    `HEAD`. The second is `repository_wreck`, for which the caller asks for a higher age.
+
     `unexamined` names the first folder or entry that could not be read: nobody knows how old
     it is or whether a repository sits in it, so the caller must leave the whole tree alone.
 
@@ -635,6 +722,8 @@ def _scan_tree(
     except OSError:
         return info
     info.newest_mtime = st.st_mtime
+    own_name = Path(root).name.lower()
+    info.guarded = own_name in _GUARD_NAMES
     if too_young is not None and too_young(st.st_mtime):
         return info
     if not stat.S_ISDIR(st.st_mode) or _is_reparse(st):
@@ -642,15 +731,30 @@ def _scan_tree(
         info.files = 0 if stat.S_ISDIR(st.st_mode) else 1
         return info
     stack = [to_extended(root)]
+    # `.git` is judged by what is in it, below; every other guarded name counts by itself.
+    guard_seen = own_name in _GUARD_NAMES - {".git"}
+    git_named = own_name == ".git"
+    links = other_files = False
+    shells: set[str] = set()  # lower-cased `<git folder without HEAD>\\objects\\`
     while stack:
         current = stack.pop()
         if tick is not None:
             tick()
         try:
             with os.scandir(current) as it:
-                for entry in it:
-                    if entry.name.lower() in _GUARD_NAMES:
-                        info.guarded = True
+                entries = list(it)
+                if _is_git_dir_shell(entries):
+                    shells.add(f"{current}\\objects\\".lower())
+                elif _is_git_dir(entries):
+                    guard_seen = True
+                for entry in entries:
+                    name = entry.name.lower()
+                    if name == ".git":
+                        git_named = True
+                    elif name in _GUARD_NAMES:
+                        guard_seen = True
+                    # Set as soon as it is known: a walk that ends early must not say "free to go".
+                    info.guarded = guard_seen or git_named or bool(shells)
                     try:
                         est = entry.stat(follow_symlinks=False)
                     except FileNotFoundError:  # gone since it was listed
@@ -662,16 +766,25 @@ def _scan_tree(
                     if too_young is not None and too_young(est.st_mtime):
                         return info
                     if _is_reparse(est):
+                        links = True
                         continue
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
                     else:
                         info.size += est.st_size
                         info.files += 1
+                        if not other_files:
+                            other_files = not _is_object_of(shells, entry.path.lower())
         except FileNotFoundError:
             continue
         except OSError as exc:
             info.unexamined = info.unexamined or (current, f"cannot_list_directory: {exc}")
+    if not links and info.unexamined is None:
+        if info.files == 0:
+            info.guarded = False
+        elif not guard_seen and not other_files:
+            info.guarded, info.repository_wreck = False, True
+            info.shells = frozenset(shells)
     return info
 
 
@@ -701,6 +814,8 @@ def _delete_tree_contents(
     `enforce_age` (ADR-0036): the caller's selection rule was "newest content older than
     `env.min_age_seconds`" (aged TEMP / crash dumps), so each file is re-checked against that
     rule right before its unlink -- a file touched since the plan is skipped, not deleted.
+    `env.only_objects_of`: what is not one of those objects came after the look and is skipped,
+    whatever its date: a file that is moved or unpacked keeps its old one.
 
     Deleting from a folder makes the folder itself look changed today, so what the time limit
     leaves of it is kept for another week by the age rule. The old dates are deliberately NOT put
@@ -724,11 +839,15 @@ def _delete_tree_contents(
         )
         return
     dirs_to_try: list[str] = []
+    git_dirs: list[str] = []  # of a wreck: asked again before each delete
     unlistable: set[str] = set()  # already counted as cannot_list_directory: counted once
     stack = [ext_top]
     while stack:
         env.check_time()
         current = stack.pop()
+        if _is_below_a_link(ext_top, current):
+            _record_skip(result, current)
+            continue
         dirs_to_try.append(current)
         try:
             with os.scandir(current) as it:
@@ -740,6 +859,16 @@ def _delete_tree_contents(
             unlistable.add(current)
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
             continue
+        only = env.only_objects_of
+        if only is not None and any(e.name.lower() == "objects" for e in entries):
+            if _is_git_dir(entries) and not all(_is_plain_dir(e) for e in entries):
+                _record_skip(result, current)  # somebody is putting the repository back
+                continue
+            git_dirs.append(current)
+
+        def must_stay(folder: str = current) -> bool:
+            return _is_below_a_link(ext_top, folder) or _is_in_a_live_repository(git_dirs, folder)
+
         for entry in entries:
             env.check_time()  # between two files, never inside a delete
             try:
@@ -750,14 +879,33 @@ def _delete_tree_contents(
                 _record_failed(env, result, entry.path, f"cannot_stat_entry: {exc}", "file")
                 continue
             if _is_reparse(est):
+                if must_stay():
+                    _record_skip(result, entry.path)
+                    continue
                 _remove_reparse_entry(entry.path, est, result, env=env, enforce_age=enforce_age)
                 continue
             if entry.is_dir(follow_symlinks=False):
                 stack.append(entry.path)
                 continue
-            _delete_one_file(entry.path, est, env=env, result=result, enforce_age=enforce_age)
+            if only is not None and (
+                not _is_object_of(only, entry.path.lower())
+                or _is_in_a_live_repository(git_dirs, current)
+            ):
+                _record_skip(result, entry.path)
+                continue
+            _delete_one_file(
+                entry.path,
+                est,
+                env=env,
+                result=result,
+                enforce_age=enforce_age,
+                must_stay=must_stay,
+            )
     for directory in reversed(dirs_to_try):
         if directory == ext_top and not remove_top:
+            continue
+        if _is_below_a_link(ext_top, directory) or _is_in_a_live_repository(git_dirs, directory):
+            _record_skip(result, directory)
             continue
         dir_stat = _lstat_or_none(directory) if env.manifest is not None else None
         try:
@@ -863,6 +1011,42 @@ def _remove_reparse_entry(
     _record_deleted(env, path, st, result.key, kind, True)
 
 
+def live_links(path: str) -> int:
+    """How many names the file has."""
+    return os.lstat(path).st_nlink
+
+
+def unlink_read_only(path: str) -> None:
+    """Removes this name of a file and leaves its read-only mark as it is (Windows 10 1809 and
+    later). Any failure is an OSError, and then nothing was removed."""
+    assert_not_real_profile_under_pytest(path, operation="delete")
+    if sys.platform != "win32":
+        os.unlink(path)  # noqa: PTH108
+        return
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    delete_access, open_existing, open_link_itself = 0x00010000, 3, 0x00200000
+    handle = k32.CreateFileW(path, delete_access, 0, None, open_existing, open_link_itself, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # FileDispositionInfoEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
+        flags = wintypes.DWORD(0x1 | 0x2 | 0x10)
+        if not k32.SetFileInformationByHandle(handle, 21, ctypes.byref(flags), 4):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        k32.CloseHandle(handle)
+
+
 def _delete_one_file(
     path: str,
     planned: os.stat_result,
@@ -870,7 +1054,9 @@ def _delete_one_file(
     env: RegenerableEnv,
     result: RegenerableItemResult,
     enforce_age: bool = False,
+    must_stay: Callable[[], bool] = lambda: False,
 ) -> None:
+    """`must_stay` is asked after the slow handle probe, during which anything can change."""
     assert_not_real_profile_under_pytest(path, operation="delete the file")
     path = to_extended(path)  # ADR-0047: delete AND verify on the exact name, past MAX_PATH
     size = planned.st_size
@@ -882,15 +1068,20 @@ def _delete_one_file(
     changed = _changed_since_plan(path, planned, env=env, enforce_age=enforce_age)
     if changed is None:
         return
-    if changed:
+    if changed or must_stay():
         _record_skip(result, path)
         return
     try:
         try:
             os.unlink(path)  # noqa: PTH108 -- \\?\ str, not Path
         except PermissionError:
-            os.chmod(path, stat.S_IWRITE)  # noqa: PTH101 -- clear read-only, retry once
-            os.unlink(path)  # noqa: PTH108
+            if live_links(path) != 1:
+                # The read-only mark belongs to the file, not to this name. A local `git clone`
+                # shares its objects with the repository it came from: clearing it changes that one.
+                unlink_read_only(path)
+            else:
+                os.chmod(path, stat.S_IWRITE)  # noqa: PTH101 -- clear read-only, retry once
+                os.unlink(path)  # noqa: PTH108
     except FileNotFoundError:
         # "Not found" is "already gone" only if the exact entry is provably absent. Anything else
         # is a delete that did not happen and must not read as success (ADR-0047).
@@ -1218,6 +1409,31 @@ def _file_in_use_error(lowered_output: str) -> bool:
 _FIRST_LOOK_FOLDERS = 16
 
 
+def _surely_guards(entry: os.DirEntry[str], patterns: Sequence[str]) -> bool:
+    """True if this entry alone keeps the tree it is in: a guarded name that is a file or a link, a
+    `.git` with a file or link of its own, or another guarded folder with a file or link in its
+    first few folders. An emptier one is left to the full reading, and so is one that holds an
+    excluded name: an excluded folder is never opened."""
+    name = entry.name.lower()
+    if name not in _GUARD_NAMES:
+        return False
+    if not _is_plain_dir(entry):
+        return True
+    require_exclusions(patterns, "look into a temp folder")
+    stack = [entry.path]  # straight down first: that is where the nearest file is
+    looked = 0
+    while stack and looked < (1 if name == ".git" else _FIRST_LOOK_FOLDERS):
+        looked += 1
+        with os.scandir(to_extended(stack.pop())) as it:
+            below = list(it)
+        if any(first_matching_pattern(to_display(e.path), patterns, is_dir=True) for e in below):
+            return False
+        if not all(_is_plain_dir(e) for e in below):
+            return True
+        stack += [e.path for e in below]
+    return False
+
+
 def _guarded_near_top(child: str, patterns: Sequence[str]) -> bool:
     """True when a repository, virtualenv or node_modules is found in the first few folders of
     `child`, nearest first. It then stays whatever else is in it, so the rest needs no reading.
@@ -1242,7 +1458,7 @@ def _guarded_near_top(child: str, patterns: Sequence[str]) -> bool:
                 for e in entries
             ):
                 return False
-            if any(e.name.lower() in _GUARD_NAMES for e in entries):
+            if any(_surely_guards(e, patterns) for e in entries):
                 return True
             queue += [
                 f"{folder}\\{e.name}"
@@ -1259,6 +1475,17 @@ def _real_spelling(path: Path, patterns: Sequence[str]) -> str:
     """`path` below the real place of the folder being cleaned."""
     real = patterns.real_spelling(path.as_posix()) if isinstance(patterns, RootedPatterns) else None
     return real or path.as_posix()
+
+
+def _env_for(info: _TreeInfo, env: RegenerableEnv) -> RegenerableEnv:
+    """What was asked of the tree is asked again of each file right before it goes: its age, and
+    in the remains of a repository also that it is one of the objects."""
+    if info.files == 0:  # nothing was there to lose; what is there now came later
+        return dataclasses.replace(env, only_objects_of=frozenset())
+    if not info.repository_wreck:
+        return env
+    age = max(env.min_age_seconds, REPOSITORY_WRECK_MIN_AGE_SECONDS)
+    return dataclasses.replace(env, min_age_seconds=age, only_objects_of=info.shells)
 
 
 def _aged_children(
@@ -1297,14 +1524,14 @@ def _aged_children(
         result.detail = f"cannot list {root}: {type(exc).__name__}"
         return result
     guarded: list[str] = []
-    pytest_roots_left = 0
+    pytest_roots_left = wrecks_waiting = 0
     stopped = False
 
     def too_young(mtime: float) -> bool:
         return now - mtime < env.min_age_seconds
 
     def clean(child: str) -> None:
-        nonlocal pytest_roots_left
+        nonlocal pytest_roots_left, wrecks_waiting
         env.check_time()
         child_path = Path(child)
         if kind == "aged_temp" and child_path.name.lower().startswith(_PYTEST_ROOT_PREFIX):
@@ -1346,6 +1573,9 @@ def _aged_children(
             if apply:
                 _record_failed(env, result, *info.unexamined, "dir")
             return
+        if info.repository_wreck and age < REPOSITORY_WRECK_MIN_AGE_SECONDS:
+            wrecks_waiting += 1
+            return
         if not apply:
             result.bytes_removed += info.size
             result.files_removed += info.files
@@ -1358,7 +1588,13 @@ def _aged_children(
         if _is_reparse(st):
             _remove_reparse_entry(child, st, result, env=env, enforce_age=True)
         elif stat.S_ISDIR(st.st_mode):
-            _delete_tree_contents(child, env=env, result=result, remove_top=True, enforce_age=True)
+            _delete_tree_contents(
+                child,
+                env=_env_for(info, env),
+                result=result,
+                remove_top=True,
+                enforce_age=True,
+            )
         else:
             _delete_one_file(child, st, env=env, result=result, enforce_age=True)
 
@@ -1373,6 +1609,12 @@ def _aged_children(
             f"left {len(guarded)} entr{'y' if len(guarded) == 1 else 'ies'} that contain a "
             f"git repo / virtualenv / node_modules for review: {', '.join(guarded[:5])}"
         )
+    if wrecks_waiting:
+        note = (
+            f"left {wrecks_waiting} with the remains of a git repo, removed once nothing in them "
+            f"changed for {REPOSITORY_WRECK_MIN_AGE_SECONDS / 86400:g} days"
+        )
+        result.detail = f"{result.detail}; {note}" if result.detail else note
     if result.excluded:
         count = len(result.excluded)
         note = f"left {count} excluded entr{'y' if count == 1 else 'ies'} alone"
@@ -1517,6 +1759,9 @@ def _run_pytest_temp(
             if apply:
                 _record_failed(env, result, *info.unexamined, "dir")
             continue
+        if info.repository_wreck and age < REPOSITORY_WRECK_MIN_AGE_SECONDS:
+            guarded.append(entry.name)
+            continue
         qualifying += 1
         if not apply:
             result.bytes_removed += info.size
@@ -1537,6 +1782,8 @@ def _run_pytest_temp(
             continue
         if (
             live.newest_mtime != info.newest_mtime
+            or live.files != info.files  # a file can arrive with an old date
+            or live.guarded
             or live.unexamined is not None
             or env.now() - live.newest_mtime < env.pytest_temp_min_age_seconds
         ):
@@ -1547,7 +1794,9 @@ def _run_pytest_temp(
         result.applied_paths.append(child)
         skipped_before, removed_before = result.files_skipped_in_use, result.files_removed
         try:
-            _delete_tree_contents(child, env=penv, result=result, remove_top=True, enforce_age=True)
+            _delete_tree_contents(
+                child, env=_env_for(live, penv), result=result, remove_top=True, enforce_age=True
+            )
         except _TimeLimitReachedError:  # what went is counted; the loop starts no other
             stopped = True
             if result.files_removed > removed_before:

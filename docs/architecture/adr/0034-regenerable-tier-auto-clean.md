@@ -295,3 +295,61 @@ weekly, and on PRs touching the scheduler code, its tests or `packaging/reclaim.
 GitHub runner with the opt-in set on that one step only. It is not a required check.
 
 **Changed 29 Dec 2026 (owner decision): the Settings switches check who owns the task, and say what is left.** The weekly-clean switch used to create or delete the task by name alone, so a second install (or a source run) could take over or remove the task of the first. It now uses the same rule as an upgrade (`growth_schedule.switch_task`, shared with the low-disk alert). Another install's task, or one that cannot be read, is left alone: turning on is then refused with the reason, turning off is saved and the page says a task was left. If Windows refuses to delete the task when a switch is turned off, the setting stays off (every scheduled command reads it first and does nothing) and the page names the task and where to delete it. Before, the low-disk switch only logged this, and the weekly one reported an error and put the switch back to on although the setting was off.
+
+## Addendum: what is left of a repository
+
+*Added 2026-12-30.*
+
+**Found.** One %TEMP% held 6,929 folders of a project's test, the oldest from 9 October, about a third of
+all folders on the disk's index. Every weekly clean had left them "for review", because each held a folder
+named `.git`. All but 68 were not repositories any more: Windows' own Temp cleaning (Storage Sense) had
+deleted the ordinary files, `HEAD` and the checked-out files included, and had left the folders and git's
+read-only object files. Whoever runs git in tests and has Storage Sense on collects these for ever.
+
+**Decision.** Aged %TEMP%, crash dumps and pytest folders still leave alone everything that holds a
+repository, a virtualenv or a `node_modules`, with two exceptions:
+
+1. A tree without one single file or link. Nothing can be lost. The usual 7 days apply.
+2. The wreck of a repository: every file left in the whole tree has the exact name of one of git's
+   read-only files (object, pack with its indexes, commit graph) and lies in the `objects` of a git folder
+   that has `refs` but no file or link of its own, so no `HEAD`, without which git does not accept it. It
+   goes after **30 days** without any change, not 7: the objects can be the last trace of a commit, and
+   `git fsck --lost-found` could still bring one back. Each file is asked for the same 30 days right before
+   it goes.
+
+One other file, one link, one folder that cannot be read, a `.git` that is a file (a worktree) or a link,
+any other guarded folder: all of it stays, as before. Exclusions and the open-handle probe are unchanged,
+and the manifest lists what went.
+
+**Found by the independent check of the first version, and fixed here.**
+
+- Only names *inside* a Temp entry were compared. `git init` in %TEMP% itself, a bare clone there (`x.git`),
+  or `%TEMP%\node_modules` was removed after 7 days, in every earlier version too. The entry's own name now
+  counts, for a file or a link too, and a bare repository is recognised by its `objects` and `refs`.
+- A local `git clone` shares its objects with the repository it came from (hard links), and the read-only
+  mark belongs to the file, not to the name. Clearing it to delete the clone's name made the objects of the
+  user's own repository writable. A file with more than one name is now removed without touching the mark.
+- Files that only look like git's (`objects\pack\pack-2024.docx`) counted as objects.
+
+**Limits.**
+
+- `git clone --shared` or `--reference` makes a repository that keeps using the objects of its source. If the
+  source is in %TEMP%, Windows has wrecked it, and nothing in it changed for 30 days, the clean removes it and
+  that other repository breaks. Nothing in the source shows that something depends on it.
+- An intact old repository in %TEMP% still stays for review, with Storage Sense off too: nothing tells a
+  test's repository from one somebody parked there.
+- A wreck counts from the day Windows emptied it, because that changed its folders' dates. Until it goes, it
+  is read in full on every run.
+- If somebody puts the repository back while the wreck is being removed, objects can be gone already. From
+  the moment its `HEAD` is there the rest stays, folders and submodules included; `HEAD` is looked for right
+  before each delete. Another file in the git folder counts only when that folder is listed. The `HEAD`
+  itself stays, like every file that came after the look, whatever its date (31 Dec 2026): only the objects
+  the look found a place for may go, and from a tree where it saw no file, no file goes. That holds for this
+  run. What is left is judged afresh by the next one, and without a `.git` around it an old file goes after 7 days.
+- A folder that is swapped for a link while the clean runs is left alone: it and those above it, up to the
+  entry itself, are checked right before it is opened, before each file in it goes and before it is removed.
+  Between that check and the next step a few microseconds remain.
+- A link that arrives after the look is removed as a link, never its target, once its own date is old enough.
+- A bare repository that lost its `refs`, its `HEAD` and has only `objects` left is an ordinary old folder: 7 days.
+- A folder with `objects` and `HEAD` counts as a repository without `refs` too: `git pack-refs` empties `refs`,
+  and a copy that leaves out empty folders then has none.
