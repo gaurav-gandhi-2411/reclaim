@@ -347,12 +347,20 @@ def _is_excluded_below(
     """`path` or a folder between it and `top` is excluded. `asked` keeps the folders' answers."""
     if first_matching_pattern(path, patterns, is_dir=True) is not None:
         return True
-    folder = path.parent
-    if folder == top or top not in folder.parents:
-        return False
-    if folder not in asked:
-        asked[folder] = _is_excluded_below(folder, top, patterns, asked)
-    return asked[folder]
+    new: list[Path] = []
+    hit = False
+    for folder in path.parents:
+        if folder == top:
+            break
+        if folder in asked:
+            hit = asked[folder]
+            break
+        new.append(folder)
+        if first_matching_pattern(folder, patterns, is_dir=True) is not None:
+            hit = True
+            break
+    asked.update(dict.fromkeys(new, hit))
+    return hit
 
 
 def _restat_newest_mtime(
