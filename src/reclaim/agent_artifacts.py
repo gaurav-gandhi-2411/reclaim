@@ -36,6 +36,7 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1487,15 +1488,18 @@ def after_vault_move(
         assert_not_real_profile_under_pytest(
             admin, operation="remove one worktree admin entry from"
         )
+        # Out of git's list in one step: Windows refuses the rename while any file in it is open.
+        # Deleted in place, such a file left half an entry that a restore took for someone else's.
+        doomed = repo / ".git" / f"reclaim-removed-{uuid.uuid4().hex[:12]}"
+        admin.rename(doomed)
     except (OSError, ValueError) as exc:
         return f"could not keep or remove the git admin dir ({exc}); the entry was NOT removed"
     try:
-        _remove_tree(admin)
+        _remove_tree(doomed)
     except (OSError, ValueError) as exc:
-        # Part of it may be gone by now, so "NOT removed" would be a guess.
         return (
-            f"the git admin dir could not be removed completely ({exc}); a full copy is in "
-            f"{ADMIN_BACKUP_DIR}\\ in the vaulted folder"
+            f"the worktree's admin entry was removed, but part of it stays in {doomed} ({exc}); "
+            f"a full copy is in {ADMIN_BACKUP_DIR}\\ in the vaulted folder"
         )
     listed = _list_worktrees(run, repo)
     if listed is None or any(_posix_eq(w.path, original) for w in listed):
@@ -1613,8 +1617,8 @@ def after_restore(
             admin.parent.mkdir(exist_ok=True)  # `.git/worktrees`, inside a repository we checked
             shutil.copytree(backup / "admin", admin)
         else:
-            # Its removal may have stopped halfway when the worktree was vaulted, and our copy is
-            # about to go: put back what is missing, never over a file that is there.
+            # Up to 1.4.0 build 22 its removal could stop halfway when the worktree was vaulted,
+            # and our copy is about to go: put back what is missing, never over a file there.
             shutil.copytree(
                 backup / "admin", admin, copy_function=_copy_if_missing, dirs_exist_ok=True
             )

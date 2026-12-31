@@ -633,13 +633,14 @@ def test_review_a_the_move_note_names_what_happened_when_prune_is_not_needed(set
 
 
 def _refuse_to_remove(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    """Removing the folder called `name` stops after its HEAD, as when a file in it is in use."""
+    """Removing a folder whose name starts with `name` stops after one file, as when another file
+    in it is in use."""
     real = aa._remove_tree
 
     def remove(folder: Path) -> None:
-        if folder.name != name:
+        if not folder.name.startswith(name):
             return real(folder)
-        (folder / "HEAD").unlink(missing_ok=True)
+        next(p for p in folder.rglob("HEAD") if p.is_file()).unlink()
         raise PermissionError(f"in use: {folder.name}")
 
     monkeypatch.setattr(aa, "_remove_tree", remove)
@@ -686,9 +687,10 @@ def test_a_failed_repair_is_named_before_the_copy_that_stayed(
     note = aa.after_restore(setup.wt, run, repo_excluded=_FREE)
     assert note is not None and said in note and "our copy" in note
     assert "repaired" not in note
+    assert note.index(said) < note.index("our copy")
 
 
-def test_a_half_removed_admin_entry_is_not_called_untouched(
+def test_a_leftover_of_the_admin_entry_is_out_of_gits_list_and_named(
     setup: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     found = _detect(setup)
@@ -697,16 +699,42 @@ def test_a_half_removed_admin_entry_is_not_called_untouched(
     moved = setup.vault / "manual"
     moved.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(setup.wt), str(moved))
-    _refuse_to_remove(monkeypatch, admin.name)
+    _refuse_to_remove(monkeypatch, "reclaim-removed-")
     note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
-    assert note is not None and "could not be removed completely" in note
+    (left,) = (setup.repo / ".git").glob("reclaim-removed-*")
+    assert note is not None and str(left) in note and aa.ADMIN_BACKUP_DIR in note
     assert "NOT removed" not in note
+    assert not admin.exists() and not worktree_listed(setup.repo, setup.wt)
     assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / "HEAD").read_bytes() == head
 
 
+@pytest.mark.parametrize("held", ["HEAD", "commondir", "index", "logs/HEAD"])
+def test_an_admin_entry_with_an_open_file_stays_whole(setup: Setup, held: str) -> None:
+    """A real open file, whichever it is: all of the entry stays, and the restore works."""
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+
+    def content() -> dict[Path, bytes]:
+        return {p.relative_to(admin): p.read_bytes() for p in admin.rglob("*") if p.is_file()}
+
+    before = content()
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    with (admin / held).open("rb"):
+        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert note is not None and "NOT removed" in note
+    assert content() == before
+    assert not list((setup.repo / ".git").glob("reclaim-removed-*"))
+    shutil.move(str(moved), str(setup.wt))
+    assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
+    assert (setup.wt / ".git").is_file() and worktree_listed(setup.repo, setup.wt)
+    assert content() == before
+
+
 def test_a_restore_fills_a_half_removed_admin_entry_from_our_copy(setup: Setup) -> None:
-    """A program holds `gitdir` open while the worktree moves into the vault: git's files before it
-    are gone from the entry, `HEAD` too or not. The restore must not throw the full copy away."""
+    """Up to 1.4.0 build 22 a program holding `gitdir` open left half an entry with a readable
+    owner and HEAD. The restore must not throw the full copy away."""
     found = _detect(setup)
     admin = setup.repo / ".git" / "worktrees" / setup.wt.name
     (admin / "logs").mkdir(exist_ok=True)
@@ -715,14 +743,10 @@ def test_a_restore_fills_a_half_removed_admin_entry_from_our_copy(setup: Setup) 
     moved = setup.vault / "manual"
     moved.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(setup.wt), str(moved))
-    with (admin / "logs" / "HEAD").open("rb"), (admin / "HEAD").open("rb"):
-        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
-    assert note is not None and "could not be removed completely" in note
-    # The state a lock on `gitdir` leaves: owner and HEAD readable, other files gone.
-    for name in ("gitdir", "HEAD"):
-        (admin / name).write_bytes(before[Path(name)])
-    (admin / "logs" / "HEAD").unlink(missing_ok=True)
-    (admin / "commondir").unlink(missing_ok=True)
+    with (admin / "HEAD").open("rb"):  # keeps the entry, the copy is made
+        aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    (admin / "logs" / "HEAD").unlink()
+    (admin / "commondir").unlink()
     (admin / "ORIG_HEAD").write_text("newer than our copy", encoding="utf-8")
     (moved / aa.ADMIN_BACKUP_DIR / "admin" / "ORIG_HEAD").write_text("older", encoding="utf-8")
     shutil.move(str(moved), str(setup.wt))
