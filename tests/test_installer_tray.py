@@ -42,7 +42,7 @@ def test_setup_stops_for_an_assistant_and_never_ends_its_helper() -> None:
     """`mcp-serve` runs approved deletes and moves itself: ended halfway, a moved folder is missing
     from its place until somebody runs the recovery."""
     body = _procedure("StopForAssistant")
-    assert "SELECT * FROM Win32_Process WHERE CommandLine LIKE ''% mcp-serve%''" in body
+    assert "SELECT * FROM Win32_Process WHERE CommandLine LIKE ''%mcp-serve%''" in body
     same_copy = "if CompareText(ExtractFileDir(Process.ExecutablePath), Here) = 0 then"
     assert f"{same_copy}\n        Result := 'An AI assistant is using" in body
     assert "if VarIsNull(Process.ExecutablePath) then\n        continue;" in body
