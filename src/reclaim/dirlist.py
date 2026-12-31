@@ -40,6 +40,8 @@ _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 _NAME_SURROGATE = 0x20000000  # winnt.h, IsReparseTagNameSurrogate
 
 # FILE_INFO_BY_HANDLE_CLASS values (winbase.h)
+_NAME_AS_OPENED = 0x8  # FILE_NAME_OPENED, with the drive letter
+_ERROR_INVALID_PARAMETER = 87
 _FILE_ATTRIBUTE_TAG_INFO = 9
 _FILE_ID_INFO = 18
 _FILE_ID_EXTD_DIRECTORY_INFO = 19
@@ -103,6 +105,13 @@ def _kernel32() -> ctypes.WinDLL:
         wintypes.DWORD,
     )
     k32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    k32.GetFinalPathNameByHandleW.argtypes = (
+        ctypes.c_void_p,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    )
+    k32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
     k32.GetVolumeInformationByHandleW.argtypes = (
         ctypes.c_void_p,
         wintypes.LPWSTR,
@@ -206,8 +215,25 @@ def held_is_link(handle: int, path: str) -> bool:
     if not _kernel32().GetFileInformationByHandleEx(
         handle, _FILE_ATTRIBUTE_TAG_INFO, ctypes.byref(info), ctypes.sizeof(info)
     ):
-        _raise_last_error(path, ctypes.get_last_error())
+        error = ctypes.get_last_error()
+        if error == _ERROR_INVALID_PARAMETER:
+            return False  # a file system without links, such as FAT, does not know the question
+        _raise_last_error(path, error)
     return is_link(info.FileAttributes, info.ReparseTag)
+
+
+def held_location(handle: int, path: str) -> str:
+    r"""The `\\?\` path of the held folder without any link on the way. It stays right while the
+    folder is held: nobody can move the folders above it either."""
+    size = 512
+    while True:
+        buffer = ctypes.create_unicode_buffer(size)
+        needed = _kernel32().GetFinalPathNameByHandleW(handle, buffer, size, _NAME_AS_OPENED)
+        if needed == 0:
+            _raise_last_error(path, ctypes.get_last_error())
+        if needed < size:
+            return buffer.value
+        size = needed + 1
 
 
 def release_folder(handle: int) -> None:

@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, TextIO, TypedDict
+from typing import Literal, NamedTuple, TextIO, TypedDict
 
 import send2trash
 import structlog
@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME
-from reclaim.dirlist import held_is_link, hold_folder, is_link, release_folder
+from reclaim.dirlist import held_is_link, held_location, hold_folder, is_link, release_folder
 from reclaim.exclusion_guard import require_loaded
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
@@ -718,55 +718,75 @@ def _remove_entry(remove: Callable[[str], None], path: str) -> None:
         rmtree_clear_readonly(remove, path, exc)
 
 
-def _remove_held_tree(top: str) -> None:
-    r"""Deletes the folder `top` (`\\?\` form) and everything in it, and nothing outside it.
+def _stop_unless(in_place: bool, path: str) -> None:
+    if not in_place:
+        raise OSError(None, "another program replaced the folder during the delete", path)
 
-    Each folder is held open while it is looked at and emptied, so nobody can move it away or put a
-    link in its place meanwhile. What turns out to be a link is removed as a link. The first entry
-    that cannot be removed ends it with that error, as before."""
-    held: list[tuple[str, int, list[str]]] = []
 
-    def enter(path: str) -> None:
+class _HeldFolder(NamedTuple):
+    path: str
+    handle: int
+    others: list[str]  # files and links
+
+
+def _hold_tree(top: str, held: list[_HeldFolder], links: list[str]) -> None:
+    """Opens and lists `top` and every folder below it, into `held`, parents first. Nothing is
+    deleted here. A folder that turns out to be a link goes to `links` and is not listed."""
+    todo = [top]
+    while todo:
+        path = todo.pop()
         handle = _hold_folder_patiently(path)
-        others: list[str] = []
-        folders: list[str] = []
         try:
-            link = held_is_link(handle, path)
-            if not link:
-                with os.scandir(path) as entries:
-                    for entry in entries:
-                        st = entry.stat(follow_symlinks=False)
-                        real_folder = stat.S_ISDIR(st.st_mode) and not is_link(
-                            st.st_file_attributes, st.st_reparse_tag
-                        )
-                        (folders if real_folder else others).append(entry.path)
-                # An empty folder can be turned into a link even while it is held. What was listed
-                # then may be the target's.
-                link = held_is_link(handle, path)
+            place = held_location(handle, path)
+            if held_is_link(handle, path):
+                links.append(path)
+                release_folder(handle)
+                continue
+            # From here on without the links above `top`, which can be pointed elsewhere. A folder
+            # below it that is found elsewhere: one above it was a link for a moment.
+            _stop_unless(not held or place == path, path)
+            path = place
+            folder = _HeldFolder(path, handle, [])
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    st = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode) and not is_link(
+                        st.st_file_attributes, st.st_reparse_tag
+                    ):
+                        todo.append(entry.path)
+                    else:
+                        folder.others.append(entry.path)
         except BaseException:
             release_folder(handle)
             raise
-        if link:
-            release_folder(handle)
-            _remove_entry(os.rmdir, path)
-            return
-        held.append((path, handle, folders))
-        for other in others:
-            _remove_entry(os.unlink, other)
+        held.append(folder)
 
+
+def _remove_held_tree(top: str) -> None:
+    r"""Deletes the folder `top` (`\\?\` form) and everything in it.
+
+    The whole tree is held open before the first entry goes. Nobody can move or replace a folder
+    in it from then on, and a folder that cannot be held ends the delete while everything is still
+    there. Then the deepest folders go first, so what a file in use leaves behind is the top."""
+    held: list[_HeldFolder] = []
+    links: list[str] = []
     try:
-        enter(top)
+        _hold_tree(top, held, links)
+        for link in links:
+            _remove_entry(os.rmdir, link)
         while held:
-            path, handle, folders = held[-1]
-            if folders:
-                enter(folders.pop())
-                continue
+            path, handle, others = held[-1]
+            for other in others:
+                # Only an empty folder can be turned into a link while it is held: another program
+                # must have taken the files out first. Then these names are the target's.
+                _stop_unless(not held_is_link(handle, path), path)
+                _remove_entry(os.unlink, other)
             held.pop()
             release_folder(handle)
-            _remove_entry(os.rmdir, path)  # a link put here just now goes as a link
+            _remove_entry(os.rmdir, path)
     finally:
-        for _path, handle, _folders in held:
-            release_folder(handle)
+        for folder in held:
+            release_folder(folder.handle)
 
 
 def rmtree_reparse_point_safe(path: str) -> None:

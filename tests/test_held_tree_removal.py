@@ -2,8 +2,11 @@ from __future__ import annotations
 
 # A permanent delete stays inside its tree, whatever another program does to the tree meanwhile.
 import _winapi
+import ctypes
 import os
+import shutil
 import stat
+import struct
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -11,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import reclaim.executor as executor
+from reclaim import dirlist
 from reclaim.dirlist import is_link
 from reclaim.scanner import long_path
 
@@ -114,20 +118,93 @@ def test_no_folder_can_be_moved_away_while_it_is_emptied(
     assert sorted(set(refused)) == ["a", "b", "node_modules"]
 
 
-def test_what_a_folder_listed_as_a_link_is_not_deleted(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outside: Path
+def _turn_into_link(folder: Path, target: Path) -> None:
+    """Makes the existing empty `folder` itself a junction. Needs no delete access to it."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = ctypes.c_void_p
+    handle = k32.CreateFileW(str(folder), 0x100, 7, None, 3, 0x02200000, None)
+    name = f"\\??\\{target}".encode("utf-16-le")
+    paths = struct.pack("<HHHH", 0, len(name), len(name) + 2, 0) + name + b"\0" * 4
+    data = struct.pack("<IHH", 0xA0000003, len(paths), 0) + paths
+    done = ctypes.c_ulong()
+    ok = k32.DeviceIoControl(
+        ctypes.c_void_p(handle), 0x900A4, data, len(data), None, 0, ctypes.byref(done), None
+    )
+    error = ctypes.get_last_error()
+    k32.CloseHandle(ctypes.c_void_p(handle))
+    if not ok:
+        raise ctypes.WinError(error)
+
+
+def test_a_held_folder_turned_into_a_link_does_not_lead_outside(
+    monkeypatch: pytest.MonkeyPatch, tree: Path, outside: Path, tmp_path: Path
 ) -> None:
-    """An empty folder can become a link between the first look and the listing."""
-    top = tmp_path / "empty"
-    top.mkdir()
-    real, looks = os.scandir, iter([False, True])
-    monkeypatch.setattr(executor, "held_is_link", lambda _handle, _path: next(looks))
-    monkeypatch.setattr(os, "scandir", lambda _path: real(outside))
-    executor._remove_held_tree(long_path(top))
+    """Emptied by another program after it was listed, then made a link in place: the names listed
+    in it exist in the target as well."""
+    victim = tree / "a"
+    (victim / "two.js").rename(victim / "precious.txt")
+    (victim / "b").rename(victim / "sub")
+
+    def swap() -> None:
+        for entry in list(victim.iterdir()):
+            entry.rename(tmp_path / f"aside-{entry.name}")
+        _turn_into_link(victim, outside)
+
+    _after_listing(monkeypatch, victim, swap)
+    with pytest.raises(OSError, match="replaced"):
+        executor.rmtree_reparse_point_safe(long_path(tree))
     monkeypatch.undo()
 
     assert _untouched(outside)
-    assert not top.exists()
+    assert (tree / "one.js").exists()
+
+
+def test_files_of_a_folder_turned_into_a_link_at_the_end_stay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outside: Path
+) -> None:
+    top = tmp_path / "top"
+    top.mkdir()
+    (top / "a.txt").write_bytes(b"x")
+    (top / "precious.txt").write_bytes(b"x")
+    real = os.unlink
+
+    def unlink(path: str) -> None:
+        real(path)
+        if path.endswith("a.txt"):
+            (top / "precious.txt").rename(tmp_path / "aside.txt")
+            _turn_into_link(top, outside)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(OSError, match="replaced"):
+        executor.rmtree_reparse_point_safe(long_path(top))
+    monkeypatch.undo()
+    assert _untouched(outside)
+
+
+@pytest.mark.parametrize("blocked", ["a", "a/b", "."])
+def test_nothing_is_deleted_while_one_folder_cannot_be_held(
+    monkeypatch: pytest.MonkeyPatch, tree: Path, blocked: str
+) -> None:
+    before = sorted(tree.rglob("*"))
+    real, refused = executor.hold_folder, long_path(tree / blocked)
+
+    def hold(path: str) -> int:
+        if path == refused:
+            raise OSError(None, "in use", path, 32)
+        return real(path)
+
+    monkeypatch.setattr(executor, "hold_folder", hold)
+    monkeypatch.setattr(executor, "_FOLDER_HOLD_WAITS_S", ())
+    with pytest.raises(PermissionError):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+    assert sorted(tree.rglob("*")) == before
+
+
+def test_what_a_file_in_use_leaves_behind_is_the_top(tree: Path) -> None:
+    """A vault copy that is only partly gone can be restored: keep as much as possible."""
+    with (tree / "a" / "b" / "three.js").open("rb"), pytest.raises(PermissionError):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+    assert len([p for p in tree.rglob("*") if p.is_file()]) == 3
 
 
 def test_links_deep_names_and_read_only_entries_all_go(tree: Path, outside: Path) -> None:
@@ -189,3 +266,81 @@ def test_only_what_stands_for_another_folder_is_a_link() -> None:
     assert is_link(0x410, 0xA000000C)  # symlink
     assert not is_link(0x410, 0x9000001A)  # a OneDrive folder
     assert not is_link(0x10, 0xA0000003)
+
+
+def test_a_link_above_the_folder_pointed_elsewhere_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tree: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other" / "node_modules"
+    shutil.copytree(tree, other)
+    link = tmp_path / "link"
+    _winapi.CreateJunction(str(tmp_path), str(link))
+
+    def point_elsewhere() -> None:
+        link.rmdir()
+        _winapi.CreateJunction(str(other.parent), str(link))
+
+    _after_listing(monkeypatch, tree, point_elsewhere)
+    executor.rmtree_reparse_point_safe(long_path(link / "node_modules"))
+    monkeypatch.undo()
+
+    assert len([p for p in other.rglob("*") if p.is_file()]) == 3
+    assert not tree.exists()
+
+
+def test_a_drive_without_links_can_be_cleaned(monkeypatch: pytest.MonkeyPatch, tree: Path) -> None:
+    """FAT answers the question for a link with "invalid parameter"."""
+    k32 = dirlist._kernel32()
+
+    class Fat:
+        def __getattr__(self, name: str) -> object:
+            return getattr(k32, name)
+
+        def GetFileInformationByHandleEx(self, *_args: object) -> int:
+            ctypes.set_last_error(self.error)
+            return 0
+
+    fat = Fat()
+    fat.error = 5
+    monkeypatch.setattr(dirlist, "_kernel32", lambda: fat)
+    with pytest.raises(PermissionError):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+    assert (tree / "a" / "b" / "three.js").exists()
+    fat.error = 87
+    executor.rmtree_reparse_point_safe(long_path(tree))
+    assert not tree.exists()
+
+
+def test_a_folder_that_stays_is_reported(monkeypatch: pytest.MonkeyPatch, tree: Path) -> None:
+    def refuse(path: str) -> None:
+        raise OSError(None, "not empty", path, 145)
+
+    monkeypatch.setattr(os, "rmdir", refuse)
+    with pytest.raises(OSError, match="not empty"):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+
+
+def test_a_failed_listing_lets_go_and_other_errors_are_not_waited_for(
+    monkeypatch: pytest.MonkeyPatch, tree: Path, tmp_path: Path
+) -> None:
+    real, slept = os.scandir, []
+
+    def scandir(path: str) -> object:
+        if path.endswith("\\b"):
+            raise OSError(None, "cannot list", path, 1392)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(OSError, match="cannot list"):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+    monkeypatch.undo()
+    (tree / "a" / "b").rename(tree / "a" / "c")  # refused if it were still held
+
+    def gone(path: str) -> int:
+        raise FileNotFoundError(2, "gone", path)
+
+    monkeypatch.setattr(executor, "hold_folder", gone)
+    monkeypatch.setattr(executor.time, "sleep", slept.append)
+    with pytest.raises(FileNotFoundError):
+        executor.rmtree_reparse_point_safe(long_path(tree))
+    assert slept == []
