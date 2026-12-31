@@ -15,8 +15,7 @@ from __future__ import annotations
 # full tier", which only touches provably-regenerable caches (safe by ADR-0034).
 import contextlib
 import json
-import os
-import tempfile
+import secrets
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -110,7 +109,9 @@ def _parse(data: object, known_tools: Collection[str]) -> AutoCleanState:
 
 def write_state(state: AutoCleanState, path: Path | None = None) -> None:
     """Atomic: temp file in the same directory + `Path.replace` (os.replace), so a crash or a
-    concurrent reader sees either the old or the new file, never a torn one."""
+    concurrent reader sees either the old or the new file, never a torn one. Not
+    `tempfile.mkstemp`: on Windows it takes a folder that refuses new files for a name that is
+    taken and tries two billion others, until Windows ends the weekly clean at its time limit."""
     state_path = path if path is not None else default_state_path()
     assert_not_real_profile_under_pytest(state_path, operation="write the auto-clean state")
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,14 +122,14 @@ def write_state(state: AutoCleanState, path: Path | None = None) -> None:
         else None,
         "pending_tools": sorted(state.pending_tools),
     }
-    fd, tmp = tempfile.mkstemp(dir=state_path.parent, prefix=".autoclean_state_", suffix=".tmp")
+    tmp = state_path.with_name(f".autoclean_state_{secrets.token_hex(8)}.tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with tmp.open("x", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2)
-        Path(tmp).replace(state_path)
+        tmp.replace(state_path)
     except BaseException:
         with contextlib.suppress(OSError):
-            Path(tmp).unlink()
+            tmp.unlink()
         raise
 
 
