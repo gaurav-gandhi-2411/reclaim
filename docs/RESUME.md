@@ -546,6 +546,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Disk hygiene on D::** a read-only inventory of `D:\reclaim-build\tmp` came first (526 entries, 167.1 GiB, no link pointing outside). Then, as a separate command, the generated trees of seven finished full-suite runs were deleted (v29d to v29g, v30a, v30b, v31a), each named in its own job log: 696,820 files, 26.9 GiB, 10,312 links removed as links and not entered. Their result files stay. They held fake folders with the excluded projects' names, made by the tests (GG's rule of 28 December). No excluded project was among anything deleted.
   - **Left alone:** eight similar trees without a job log, `tempfix` (30 GiB, until #336 is merged), and three trees with locked parts.
   - **Running:** the two-hour soak (until about 12:55). Then the test build under the new name.
+- 31 Dec 13:00 checkpoint 46.
+  - **Build 21 is complete: rows 1 to 12 pass.** Row 12, two hours: private memory +0.77 MB/h (build 20: +0.63; limit 5), handles +0.8/h, threads +0.1/h, 12 scans. VERIFIED (`soak21/soak_report.md`). Record: `docs/RELEASE-1.4.0-BUILD21.md`. Row 13 (clean Windows profile) waits for the renamed beta build.
+  - The soak's 36 answers other than 200 are "a scan is running" (409), as in build 20's soak. The 12 answers 403 are the confirmation the app asks for before it scans outside the home folder.
+  - **C: gained 13.8 GB at 12:25 within 15 seconds, not through this session or the app** (no task of the app ran then, its deletion record is unchanged since 26 December). Who did it is not known.
+  - **Test states prepared (local only):** release branch + main + #328, #326, #337 without conflicts (differs from the release branch by #337 and one test); the private rename branch brought to the same state (130 affected tests pass there).
+  - **Running:** the test build under the new name. Then the full suite on both states, one after the other.
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above

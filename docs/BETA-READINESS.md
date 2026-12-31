@@ -36,7 +36,7 @@ registered or posted from this list without the owner.
 
 | # | Must be true | State | Evidence, or what is missing | Owner needed |
 |---|---|---|---|---|
-| 14 | The current code is built, installed and passes rows 1 to 12 | DONE | Build 20 from `cac8399` is installed and passed all twelve (`RELEASE-1.4.0-BUILD20.md`). What main gained since goes into the next build | |
+| 14 | The current code is built, installed and passes rows 1 to 12 | DONE | Build 21 from `95e1da3` (the integration branch) is installed since 31 Dec and passed all twelve (`RELEASE-1.4.0-BUILD21.md`) | |
 | 15 | Clean-profile install, first run and uninstall pass (row 13) | OPEN | Put off to the renamed beta build, by decision. Steps exist: `RELEASE-1.4.0-ROW13.md` | Yes: about 45 minutes |
 | 16 | It was tried on a second PC with other hardware | OPEN | Never done. All measurements are from one PC with 32 GB and SSDs. A PC with 8 GB or a hard disk could behave differently: one candidate run peaked at 1,010 MB. **Known limit (27 Dec 2026): there is no second test PC.** The clean-profile install on this PC (row 15) is the only install test before the beta, so the first testers are the first other hardware | No |
 | 17 | The weekly clean ends well inside its time limit | OPEN | Build 17 took 2,437 s of 2,700 s. #298 stops at 38 minutes and reads far less. The weekly task is on again since build 19; its run on 3 Jan 2027 is the measurement | No |
