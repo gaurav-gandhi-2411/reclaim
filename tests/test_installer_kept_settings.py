@@ -36,6 +36,8 @@ _PROVED = {
     "OtherPlace": "d7175077b4e37c58",
     "ShowFolderHint": "b1e86aa16b757ff1",
     "InitializeSetup": "381d9f50dbab0d37",
+    "StopForAssistant": "99bc1d7b808b8551",
+    "DeinitializeSetup": "96e657ad9d3d0077",
     "PrepareToInstall": "b0fb203d6ba5e50b",
     "CurStepChanged": "3a2ac1a79d551a4d",
     "XmlEscape": "441cbc80ea801383",

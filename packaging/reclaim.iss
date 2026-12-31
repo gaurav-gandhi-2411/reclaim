@@ -549,7 +549,7 @@ begin
   try
     Service := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Service.ConnectServer('.', 'root\CIMV2', '', '', '', '', 128);
-    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE CommandLine LIKE ''% mcp-serve%''');
+    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE CommandLine LIKE ''%mcp-serve%''');
     for I := 0 to Found.Count - 1 do
     begin
       Process := Found.ItemIndex(I);
