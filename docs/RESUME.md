@@ -689,6 +689,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Scratch:** 14 more folders of mine deleted, checked before, verified gone.
   - **Next:** last code review, then #344 ready for GG; soak; renamed test copy removed before 3 January, 10:00.
 
+- **1 Jan 03:12, checkpoint 66.**
+  - **Build 22: every check passed.** Soak of two hours: private memory +0.28 MB/h (limit 5), handles +0.1/h, threads -0.1/h, 12 scans, the server never ended; the refused requests are the same kind and number as with build 21. Record: `docs/RELEASE-1.4.0-BUILD22.md`.
+  - **Worktree restore, reviews of the final code:** the code review said safe and asked for one test (a forged note must not write into another repository; added, fails without the check). By the bar a second code review was missing; a new reviewer did it: safe, 19 of 20 planted faults caught, and one regression: a note nested 200,000 deep raised a `RecursionError` that ended the restore of the whole batch, every time. Fixed in `f3d7bf0`, both new tests fail without it. Three more limits named in the ADR.
+  - **#344 (draft):** `ad113c4` had the full suite (5,997 passed, 52 skipped, 0 failed) and seven of seven CI checks. Now `2f22edd`; suite, CI and two short looks at the small difference are running.
+  - **For later:** a link check before the placeholder folder is made; a read-only part file left by a kill; a second restore when only our copy is left; the hidden attribute of `.git`.
+  - **Clean-up:** ten folders of reviewers deleted and verified, 12 finished job entries removed. `rev-wreck2` needs an admin step (pack 0.5).
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
