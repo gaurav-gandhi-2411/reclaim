@@ -1,5 +1,5 @@
 """A restored git worktree always gets its files back, and git is connected to it only once its own
-entry is in the repository again. At no moment does its pointer lead to another worktree's entry."""
+entry is in the repository again. Until then git refuses to work in the folder."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 from agent_fixtures import commit_file, git, worktree_listed
@@ -15,6 +16,7 @@ from test_agent_artifacts_flow import Setup, _apply, _build, _detect, setup  # n
 
 from reclaim import agent_artifacts as aa
 from reclaim import executor
+from reclaim.config import SafetyConfig
 from reclaim.executor import RestoreReport, restore_batch
 from reclaim.safety import SafetyValidator
 
@@ -187,7 +189,7 @@ def test_the_entry_is_gone_before_the_pointer_is_back(
     _back_without_git(setup)
 
 
-def test_a_kept_entry_that_changes_hands_after_the_look_is_not_written_into(
+def test_a_kept_entry_that_changes_hands_after_the_look_loses_nothing(
     setup: Setup,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -268,7 +270,7 @@ def test_a_pointer_that_cannot_be_renamed_never_costs_the_files(
     real = aa._rename_patiently
 
     def rename(source: Path, target: Path, *, replace: bool = False) -> None:
-        if source.name == ".git":
+        if source.name == "pointer":
             raise PermissionError(13, "denied")
         real(source, target, replace=replace)
 
@@ -321,17 +323,17 @@ def test_a_folder_excluded_since_it_was_vaulted_goes_back_without_git(
     _back_without_git(setup)
 
 
-def test_the_guard_reads_a_renamed_pointer(setup: Setup, tmp_path: Path) -> None:  # noqa: F811
+def test_the_guard_reads_a_renamed_pointer(setup: Setup) -> None:  # noqa: F811
     """What the pointer names decides whether git may run, whatever the pointer is called."""
     _batch, vaulted, _admin = _vaulted(setup)
-    (tmp_path / "again").mkdir()
-    later = _build(
-        tmp_path / "again", setup.root, setup.repo, setup.wt, setup.clone, setup.session,
-        exclusions=(setup.repo.name,),
-    )  # fmt: skip
+    # By its path: the vault's name for the folder holds the repository's name.
+    config = setup.config.model_copy(update={"safety": SafetyConfig(deny=[setup.repo.as_posix()])})
+    later = aa.repo_guard(SafetyValidator(config))
     assert aa.detach_pointer(vaulted)
     assert aa.repo_guard(setup.safety)(vaulted) is False
-    assert aa.repo_guard(later.safety)(vaulted) is True
+    assert later(vaulted) is True
+    (vaulted / aa.DETACHED_POINTER).unlink()  # now nothing says whose it is
+    assert aa.repo_guard(setup.safety)(vaulted) is True
 
 
 def test_a_git_that_cannot_answer_is_not_called_another_repository(
@@ -462,8 +464,16 @@ def test_git_in_a_disconnected_folder_never_reaches_the_repository_around_it(
     for command in (("reset", "--hard"), ("add", "-A"), ("status",)):
         assert git(inner, *command, check=False).returncode != 0
     assert (setup.repo / "README.md").read_text(encoding="utf-8") == "uncommitted work"
+    # And the other way round: git in the main checkout leaves the folder alone.
+    (inner / "loose.txt").write_text("not in git", encoding="utf-8")
     git(setup.repo, "worktree", "prune")
+    git(setup.repo, "clean", "-fdx")
+    git(setup.repo, "stash", "-u")
+    git(setup.repo, "add", "-A", check=False)
+    assert "inner" not in git(setup.repo, "diff", "--cached", "--name-only").stdout
+    assert (inner / "loose.txt").read_text(encoding="utf-8") == "not in git"
     aa.reattach_pointer(inner)
+    assert sorted(p.name for p in inner.iterdir()) == [".git", "README.md", "loose.txt"]
     assert git(inner, "branch", "--show-current").stdout.strip() == "inner"
 
 
@@ -520,3 +530,97 @@ def test_a_folder_without_a_pointer_is_left_alone(tmp_path: Path) -> None:
     (folder / ".git").mkdir()
     assert not aa.detach_pointer(folder)
     assert [p.name for p in folder.iterdir()] == [".git"]
+
+
+@pytest.mark.parametrize("entry_left", [True, False])
+def test_a_copy_cut_off_by_a_full_disk_is_not_taken_for_the_index_later(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    entry_left: bool,
+) -> None:
+    """Data-safety pass, 1 Jan 2027: the second try found a file named `index`, 20 bytes of it, and
+    deleted our good copy."""
+    batch, vaulted, admin = _vaulted(setup)
+    saved = vaulted / aa.ADMIN_BACKUP_DIR / "admin"
+    index = (saved / "index").read_bytes()
+    if entry_left:  # a removal by an older version stopped halfway
+        shutil.copytree(saved, admin, ignore=shutil.ignore_patterns("index"))
+    real = shutil.copyfileobj
+
+    def full(reader: BinaryIO, writer: BinaryIO, *args: int) -> None:
+        if Path(reader.name).name == "index":
+            writer.write(reader.read(20))
+            raise OSError(28, "No space left on device")
+        real(reader, writer, *args)
+
+    with monkeypatch.context() as m:
+        m.setattr(aa.shutil, "copyfileobj", full)
+        assert _restore(setup, batch).files_succeeded == 1
+    _back_without_git(setup)
+    assert (setup.wt / aa.ADMIN_BACKUP_DIR / "admin" / "index").read_bytes() == index
+    _restore(setup, batch)
+    assert (admin / "index").read_bytes() == index
+    assert [p.name for p in admin.iterdir() if "reclaim" in p.name] == []
+    _works(setup)
+
+
+def test_a_note_cut_off_while_it_was_written_does_not_stop_the_restore(
+    setup: Setup,  # noqa: F811
+) -> None:
+    """The power went while the folder was vaulted: the entry is still whole."""
+    batch, vaulted, admin = _vaulted(setup)
+    backup = vaulted / aa.ADMIN_BACKUP_DIR
+    shutil.copytree(backup / "admin", admin)
+    (backup / "meta.json").write_text("", encoding="utf-8")
+    assert _restore(setup, batch).files_succeeded == 1
+    assert not aa.is_disconnected(setup.wt)
+    assert git(setup.wt, "branch", "--show-current").stdout.strip() == "feat"
+
+
+def test_a_worktree_that_works_is_left_alone_when_its_batch_is_restored_again(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    _restore(setup, batch)
+    monkeypatch.setattr(aa, "after_restore", lambda *_a, **_k: pytest.fail("touched"))
+    assert [i.already_restored for i in _restore(setup, batch).items] == [True]
+    _works(setup)
+
+
+def test_the_folder_has_a_git_file_at_every_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gap between two renames left none, and git went on to the repository around."""
+    folder = tmp_path / "wt"
+    folder.mkdir()
+    text = "gitdir: D:/r/.git/worktrees/x"
+    (folder / ".git").write_text(text, encoding="utf-8")
+    (folder / ".git").chmod(0o444)
+
+    def refuse(source: Path, target: Path, *, replace: bool = False) -> None:
+        assert (folder / ".git").read_text(encoding="utf-8") == text and replace
+        raise PermissionError(13, "denied")
+
+    with monkeypatch.context() as m:
+        m.setattr(aa, "_rename_patiently", refuse)
+        assert not aa.detach_pointer(folder)
+    assert [p.name for p in folder.iterdir()] == [".git"]
+    assert (folder / ".git").read_text(encoding="utf-8") == text
+    # Cut off right before that step: the next run uses what is there.
+    (folder / aa.DETACHED_POINTER).write_text(text, encoding="utf-8")
+    (folder / ".git.reclaim-none").mkdir()
+    (folder / ".git.reclaim-none" / "config").write_text("[core]", encoding="utf-8")
+    assert aa.detach_pointer(folder) and aa.is_disconnected(folder)
+    aa.reattach_pointer(folder)
+    assert [p.name for p in folder.iterdir()] == [".git"]
+
+
+def test_somebody_elses_folder_of_our_name_is_not_written_into(tmp_path: Path) -> None:
+    folder = tmp_path / "wt"
+    (folder / ".git.reclaim-none").mkdir(parents=True)
+    (folder / ".git.reclaim-none" / "config").write_text("mine", encoding="utf-8")
+    (folder / ".git").write_text("gitdir: D:/r/.git/worktrees/x", encoding="utf-8")
+    assert not aa.detach_pointer(folder)
+    assert (folder / ".git.reclaim-none" / "config").read_text(encoding="utf-8") == "mine"
+    assert not aa.is_disconnected(folder)
