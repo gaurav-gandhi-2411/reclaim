@@ -77,6 +77,7 @@ def _temp_candidates(index: ScanIndex, root: Path) -> list[str]:
         [str(root)],
         min_temp_root_age_hours=_MIN_TEMP_AGE_HOURS,
         now=time.time(),
+        excluded_patterns=(),
     )
     return sorted(c.path.name for c in found)
 
@@ -351,7 +352,12 @@ def test_restat_count_is_proportional_to_candidates_not_to_index_size(
 
     seen = _count_stats(monkeypatch)
     found = detect_temp_and_browser_caches(
-        index, [], [root], min_temp_root_age_hours=_MIN_TEMP_AGE_HOURS, now=now
+        index,
+        [],
+        [root],
+        min_temp_root_age_hours=_MIN_TEMP_AGE_HOURS,
+        now=now,
+        excluded_patterns=(),
     )
     assert len(found) == 5  # 3 old files + 2 old cache dirs (stat failures keep the listing)
     assert len(seen) == 3 + 2 * 4  # exactly the candidates' files; 500 young + 5,000 other: 0
@@ -370,7 +376,12 @@ def test_temp_child_restat_is_capped_per_directory(
     monkeypatch.setattr(detectors_module, "_TEMP_CHILD_RESTAT_CAP", 7)
     seen = _count_stats(monkeypatch)
     detect_temp_and_browser_caches(
-        index, [], [root], min_temp_root_age_hours=_MIN_TEMP_AGE_HOURS, now=now
+        index,
+        [],
+        [root],
+        min_temp_root_age_hours=_MIN_TEMP_AGE_HOURS,
+        now=now,
+        excluded_patterns=(),
     )
     assert len(seen) == 7
     assert all(s.endswith(tuple(f"f{i}.bin" for i in range(7))) for s in seen)  # newest 7

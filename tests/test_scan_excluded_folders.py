@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 # ADR-0058: a scan records each excluded folder as ONE row and never looks inside it.
+import _winapi
 import os
 import shutil
 import socket
@@ -335,7 +336,7 @@ def test_a_temp_folder_holding_an_excluded_one_is_never_old_enough(
     child = index.get_record(tree / "work")
     assert child is not None
     tripwire.clear()
-    assert _restat_newest_mtime(index, child, 1.0, now=4e9) == 4e9
+    assert _restat_newest_mtime(index, child, 1.0, now=4e9, excluded_patterns=PATTERNS) == 4e9
     assert _touched_inside(tripwire) == []
 
 
@@ -920,25 +921,29 @@ def test_a_clone_inside_a_dependency_tree_is_not_an_agent_artifact(
     assert [path for _kind, path in found] == [tree / "work/pkg-verify1"]
 
 
+@pytest.mark.parametrize("through_link", [False, True])
+@pytest.mark.parametrize("where", ["node_modules/secret-proj", "secret-proj"])
 def test_a_folder_excluded_since_the_scan_is_not_looked_into_again(
-    tmp_path: Path, index: ScanIndex, tripwire: list[str]
+    tmp_path: Path, index: ScanIndex, tripwire: list[str], where: str, through_link: bool
 ) -> None:
     """Old temp folders are measured once more before they are offered. One that holds an excluded
     folder by now is not offered, and nothing in that folder is listed."""
-    temp = tmp_path / "Temp"
-    packages = temp / "sess" / "node_modules"
-    _write(packages / "plain" / "a.js", 40)
-    _write(packages / "secret-proj" / "deep" / "private.txt", 40)
+    temp = real = tmp_path / "Temp"
+    _write(real / "sess" / "node_modules" / "plain" / "a.js", 40)
+    _write(real / "sess" / where / "deep" / "private.txt", 40)
     old = time.time() - 30 * 86400
     for path in sorted(temp.rglob("*"), reverse=True):
         os.utime(path, (old, old))
+    if through_link:
+        temp = tmp_path / "link"
+        _winapi.CreateJunction(str(real), str(temp))
     scan_tree(temp, index, excluded_patterns=NONE_MATCH)
 
-    def offered(names: list[str]) -> list[Path]:
+    def offered(deny: list[str]) -> list[Path]:
         base = Config()
         config = base.model_copy(
             update={
-                "exclusions": base.exclusions.model_copy(update={"project_names": names}),
+                "safety": base.safety.model_copy(update={"deny": deny}),
                 "categories": base.categories.model_copy(
                     update={
                         "temp_and_browser_caches": (
@@ -953,8 +958,8 @@ def test_a_folder_excluded_since_the_scan_is_not_looked_into_again(
         found = generate_candidates(index, config, SafetyValidator(config))
         return [c.path for c in found if c.category_group == "temp_and_browser_caches"]
 
-    assert offered(["no-such-folder-name"]) == [temp / "sess"]
+    assert offered([]) == [temp / "sess"]
     tripwire.clear()
-    assert offered(["secret-proj"]) == []
-    inside = str(packages / "secret-proj").lower()
+    assert offered([f"{(real / 'sess' / where).as_posix()}/*"]) == []
+    inside = str(Path(where) / "deep").lower()
     assert [seen for seen in tripwire if inside in seen.lower().replace("/", "\\")] == []

@@ -23,7 +23,7 @@ from reclaim.models import (
     Verdict,
     is_below_opaque_dir,
 )
-from reclaim.safety import SafetyValidator
+from reclaim.safety import RootedPatterns, SafetyValidator, first_matching_pattern
 from reclaim.scanner import aggregate_tree
 
 logger = structlog.get_logger(__name__)
@@ -347,7 +347,7 @@ def _restat_newest_mtime(
     listing_newest: float,
     *,
     now: float,
-    excluded_patterns: Sequence[str] = (),
+    excluded_patterns: Sequence[str],
 ) -> float:
     """`listing_newest`, raised to the live mtime of whatever could be open for write.
 
@@ -359,7 +359,9 @@ def _restat_newest_mtime(
     `_OPAQUE_RECHECK_MAX_ENTRIES`, real per-file stats) and its newest mtime folded in. A tree that
     cannot be fully re-measured inside the budget returns `now` -- "modified just now" -- so the
     caller's age guard rejects the child (fail closed). So does a tree that is or holds an excluded
-    folder by now: nothing in that folder is listed (ADR-0058)."""
+    folder by now: nothing in that folder is looked at (ADR-0058)."""
+    # A Temp folder reached through a junction: the exclusion may name the real place.
+    excluded_patterns = RootedPatterns.for_root(excluded_patterns, child.path)
     if child.is_dir:
         paths = index.newest_files_under(child.path, limit=_TEMP_CHILD_RESTAT_CAP + 1)
         if len(paths) > _TEMP_CHILD_RESTAT_CAP:
@@ -369,6 +371,8 @@ def _restat_newest_mtime(
             paths = paths[:_TEMP_CHILD_RESTAT_CAP]
     else:
         paths = [child.path]
+    if any(first_matching_pattern(path, excluded_patterns) for path in paths):
+        return max(listing_newest, now)
     newest = listing_newest
     for path in paths:
         fresh = fresh_stat_signature(path)
@@ -402,7 +406,7 @@ def detect_temp_and_browser_caches(
     *,
     min_temp_root_age_hours: float,
     now: float,
-    excluded_patterns: Sequence[str] = (),
+    excluded_patterns: Sequence[str],
 ) -> list[RawCandidate]:
     """Browser cache directories and the Explorer thumbnail cache are proposed whole (matched
     by pattern); `%TEMP%`/`C:\\Windows\\Temp` are never proposed as a whole directory — only
