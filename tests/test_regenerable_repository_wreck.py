@@ -4,6 +4,7 @@ from __future__ import annotations
 # leaves its folders and git's read-only objects. Such a wreck is not a repository any more, yet the
 # folder named `.git` kept it in %TEMP% for ever: 6,861 of them on 30 Dec 2026.
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -855,3 +856,30 @@ def test_a_head_that_cannot_be_looked_at_counts_as_there(
     _after_the_look(monkeypatch, lambda: monkeypatch.setattr(rg.os, "lstat", lstat))
     assert _clean(machine).files_removed == 0
     assert (top / "work" / ".git" / "objects" / OBJECT).exists()
+
+
+def test_a_head_that_is_a_link_counts_as_there(
+    machine: FakeMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import _winapi
+
+    git = _wreck(machine.temp / "w") / "work" / ".git"
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    _after_the_look(monkeypatch, lambda: _winapi.CreateJunction(str(target), str(git / "HEAD")))
+    _clean(machine)
+    assert (git / "objects" / OBJECT).exists()
+
+
+def test_a_repository_that_is_back_without_its_refs_keeps_its_objects(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = _wreck(machine.temp / "w") / "work" / ".git"
+
+    def change() -> None:
+        shutil.rmtree(git / "refs")
+        _write(git / "HEAD", 7, age_days=400)
+
+    _after_the_look(monkeypatch, change)
+    _clean(machine)
+    assert (git / "objects" / OBJECT).exists()
