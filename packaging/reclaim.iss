@@ -218,8 +218,7 @@ begin
 end;
 
 // The program a task runs, XML-escaped like the paths it is compared with. '' when there is no such
-// task: nothing to protect, and a delete is a no-op. '?' when it cannot be told: no path is equal to
-// that, so the task is kept.
+// task, '?' when it cannot be told: no path is equal to either, so nothing is deleted.
 //
 // Asked from the task service itself. The text of `schtasks /query /xml` came through the console's
 // character set, so a folder with a letter like "ö" in it never matched and every uninstall from
@@ -247,6 +246,20 @@ begin
   end;
 end;
 
+// The task of installs from before BE1, under a name all copies shared. It goes when it runs this
+// copy's program, or a program that is no longer there.
+procedure RemoveLegacyDiskSpaceTask();
+var
+  ResultCode: Integer;
+  Owner: String;
+begin
+  Owner := GetRegisteredTaskCommandPath(LegacyDiskSpaceTaskName);
+  if (CompareText(Owner, XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'))) = 0) or
+     (IsFaithfulAsciiPath(Owner) and not FileExists(XmlUnescape(Owner))) then
+    Exec('schtasks.exe', '/delete /tn "' + LegacyDiskSpaceTaskName + '" /f',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 procedure UnregisterDiskSpaceTask();
 var
   ResultCode: Integer;
@@ -264,24 +277,17 @@ begin
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
   // CompareText, not `=`: the app registers its resolved path, whose case may differ from {app}.
-  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then
-    // Empty means the task doesn't exist at all -- this delete is then a harmless no-op, same
-    // "don't fail the uninstall over a best-effort cleanup step" posture as before.
+  if CompareText(CurrentOwnerPath, ThisExePath) = 0 then
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // Legacy shared-name cleanup: unchanged from before this fix. This name has no per-install
-  // ownership concept left to protect -- BE1 already treats it as pure migration dead weight from
-  // pre-BE1 installs, and Windows' own per-task ACL (only the account that created it can delete
-  // it) already makes this safe against a different account's uninstall touching it.
-  Exec('schtasks.exe', '/delete /tn "' + LegacyDiskSpaceTaskName + '" /f',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  RemoveLegacyDiskSpaceTask();
 end;
 
 // ADR-0034 'Upgrade path': the weekly auto-clean task is registered by reclaim.exe itself (the
 // Settings toggle, or the [Run] --reconcile-task step), not by [Code], so nothing removed it on
 // uninstall -- it was left pointing at a deleted exe and every upgrade re-registered it. Same
-// BM3 guard as UnregisterDiskSpaceTask: only delete it when it is unregistered (harmless no-op) or
-// currently points at THIS install's exe; if another still-installed copy owns it, leave it alone.
+// BM3 guard as UnregisterDiskSpaceTask: only delete it when it currently points at
+// THIS install's exe; if another still-installed copy owns it, leave it alone.
 // The name must equal autoclean_schedule.task_name() (tests/test_autoclean_reconcile_task.py).
 procedure UnregisterAutoCleanTask();
 var
@@ -291,7 +297,7 @@ begin
   TaskName := '{#MyAppName} Weekly Auto-Clean (' + ExpandConstant('{username}') + ')';
   ThisExePath := XmlEscape(ExpandConstant('{app}\{#MyAppExeName}'));
   CurrentOwnerPath := GetRegisteredTaskCommandPath(TaskName);
-  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) then
+  if CompareText(CurrentOwnerPath, ThisExePath) = 0 then
     // Best-effort: an absent task or a failed delete never fails the uninstall.
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -313,12 +319,12 @@ begin
   // names expanded), which may differ in case from {app}. An owner path that no longer exists is
   // an orphan, safe to delete (the unescape is only for FileExists; the compare stays escaped),
   // but only when the path was read faithfully (IsFaithfulAsciiPath): otherwise keep the task.
-  if (CurrentOwnerPath = '') or (CompareText(CurrentOwnerPath, ThisExePath) = 0) or
+  if (CompareText(CurrentOwnerPath, ThisExePath) = 0) or
      (IsFaithfulAsciiPath(CurrentOwnerPath) and
       not FileExists(XmlUnescape(CurrentOwnerPath))) then
   begin
-    // Best-effort throughout. `/end` first: a snapshot that started after InitializeUninstall
-    // killed the running processes would otherwise hold reclaim.exe open while files are removed.
+    // Best-effort throughout. `/end` first: a snapshot that started after EndRunningApp
+    // ended the running processes would otherwise hold reclaim.exe open while files are removed.
     Exec('schtasks.exe', '/end /tn "' + TaskName + '"',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec('schtasks.exe', '/delete /tn "' + TaskName + '" /f',
@@ -713,16 +719,11 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
-var
-  ResultCode: Integer;
 begin
   if CurStep = ssPostInstall then
     FilesInstalled := True;
-  // BE1: best-effort cleanup of a pre-BE1 install's task under the old shared fixed name. It does
-  // nothing when there is none or another account owns it.
   if CurStep = ssPostInstall then
-    Exec('schtasks.exe', '/delete /tn "' + LegacyDiskSpaceTaskName + '" /f',
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    RemoveLegacyDiskSpaceTask();
   if (CurStep = ssPostInstall) and (GoneOnWithout <> '') then
     ForgetMissingFolder('{#MyAppName}');
 end;
@@ -736,33 +737,24 @@ end;
 // scan-worker process outlived a killed parent and kept writing to data\logs\reclaim.log for
 // a full minute after the uninstaller's file-removal pass had already run past it.
 //
-// InitializeUninstall is the very first thing Inno calls, before any removal begins -- killing
-// the process tree here, not at usUninstall's start, means the removal pass itself never has to
-// contend with a live process at all.
-function InitializeUninstall(): Boolean;
+// Called at usUninstall: after the user has confirmed, before the first file goes. It was in
+// InitializeUninstall, which runs before that question, so "No" still closed the tray and cut off
+// a clean or a move that was running.
+procedure EndRunningApp();
 var
   ResultCode: Integer;
 begin
-  Result := True;
-  // /T also kills child processes of the tree (a scan/AI worker spawned via multiprocessing)
-  // -- killing only the top-level dashboard process and leaving a worker running is exactly
-  // the incident above. /F force-terminates; taskkill exits 0 (killed) or 128 (nothing was
-  // running, not an error) -- neither is worth surfacing, and this never needs admin rights to
-  // kill a process the current non-elevated user already owns (this installer is always
-  // per-user/non-elevated -- see PrivilegesRequired=lowest above).
+  // /T also ends the workers the app started: one that outlived its parent is the incident above.
+  // Exit code 128 means nothing was running.
   Exec('taskkill.exe', '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // Windows releases a terminated process's file handles as part of process teardown, which is
-  // prompt but not guaranteed synchronous with taskkill.exe's own exit -- and a freshly-freed
-  // reclaim.exe is exactly the kind of file Defender's real-time scanner re-locks transiently
-  // right after a process release it (see packaging/RELEASE_RUNBOOK.md's cold-start scan note).
-  // A short wait here is cheap insurance against exactly that race.
+  // Windows frees a program's files a moment after it ended, and Defender may look at them again.
   Sleep(500);
 end;
 
 // Directory enumeration helper for the leftover-file check in CurUninstallStepChanged below --
 // True if {app} contains anything other than `data\` (which the [Files] section never lists,
 // so Inno's own removal pass never touches it -- see the data-folder-preservation comment
-// further down). A non-empty result here means InitializeUninstall's taskkill above didn't
+// further down). A non-empty result here means EndRunningApp didn't
 // fully do its job.
 function AppDirHasLeftoverFiles(AppDir: String): Boolean;
 var
@@ -802,9 +794,10 @@ begin
     // usUninstall (before file removal / the data-folder prompt below) rather than
     // usPostUninstall -- no ordering dependency on either, but this keeps "undo everything this
     // installer registered outside of {app} itself" together as one step, matching
-    // InitializeUninstall's own "do the OS-level cleanup first" shape. The [Registry] protocol
+    // "do the OS-level cleanup first" shape. The [Registry] protocol
     // handler needs no equivalent call here -- Flags: uninsdeletekey in [Registry] above already
     // removes it automatically.
+    EndRunningApp();
     UnregisterDiskSpaceTask();
     UnregisterAutoCleanTask();
     UnregisterGrowthTask();
@@ -812,7 +805,7 @@ begin
 
   if CurUninstallStep = usPostUninstall then
   begin
-    // Defensive verification, not the primary fix (InitializeUninstall's taskkill above is):
+    // Defensive verification, not the primary fix (EndRunningApp is):
     // confirm the removal pass this step follows actually left {app} clean. One retry after a
     // short wait covers a transient re-lock (e.g. Defender); if it's STILL not clean after
     // that, say so plainly instead of leaving silent orphans with no signal at all -- the

@@ -8,13 +8,19 @@ import hashlib
 import re
 
 import pytest
+import test_installer_kept_settings
 from installer_script import installer_script
 
 _PROVED = {
     "GetRegisteredTaskCommandPath": "0f75cfb230deb52b",
-    "UnregisterDiskSpaceTask": "55c4067a60adddf6",
-    "UnregisterAutoCleanTask": "38662cccba01b141",
-    "UnregisterGrowthTask": "f02cf2e4f7fde55b",
+    "UnregisterDiskSpaceTask": "9ea628769b286416",
+    "UnregisterAutoCleanTask": "6a2d445e5c3d0247",
+    "UnregisterGrowthTask": "c5a6241c201ab8a1",
+    "GetDiskSpaceTaskName": "03855afb3fca9ced",
+    "RemoveLegacyDiskSpaceTask": "e0f61934a8e63a68",
+    "TrayWasStopped": "c689ef595610742f",
+    "EndRunningApp": "faf1628f06138f87",
+    "AppDirHasLeftoverFiles": "d47e7b63bd2af06a",
 }
 
 
@@ -36,3 +42,28 @@ def test_this_part_is_the_one_that_was_proved_with_real_installs(name: str) -> N
         "the uninstall cases (folders with other letters, another copy's tasks) "
         f"with a test installer (own AppId, made-up name), then set this value to {now!r}."
     )
+
+
+def test_every_part_of_the_script_is_pinned() -> None:
+    """A new part, or one that no list names, could erase the data or end another program without
+    any test noticing (planted faults, 31 Dec 2026)."""
+    code = installer_script().split("\n[Code]\n")[1]
+    names = re.findall(r"^\s*(?:procedure|function)\s+(\w+)", code, re.IGNORECASE | re.MULTILINE)
+    assert sorted(names) == sorted([*_PROVED, *test_installer_kept_settings._PROVED])
+    consts = [ln.strip() for ln in code.splitlines() if re.match(r"\s*\w+ = '", ln)]
+    assert consts == ["LegacyDiskSpaceTaskName = 'Reclaim Disk Space Check';"]
+
+
+def test_the_app_is_ended_only_after_the_user_has_confirmed() -> None:
+    """`InitializeUninstall` runs before the question: "No" closed the tray and cut off a clean."""
+    code = "\n".join(line.split("//")[0] for line in installer_script().splitlines())
+    assert "InitializeUninstall" not in code
+    assert code.count("taskkill") == 1 and "taskkill" in _part("EndRunningApp")
+    step = _part("CurUninstallStepChanged")
+    assert code.count("EndRunningApp();") == 2  # its own line and this one
+    assert step.index("= usUninstall then") < step.index("EndRunningApp();")
+    assert step.index("EndRunningApp();") < step.index("UnregisterDiskSpaceTask();")
+
+
+def test_no_task_is_deleted_without_an_owner() -> None:
+    assert "= ''" not in "".join(_part(name) for name in _PROVED if name.startswith("Unregister"))
