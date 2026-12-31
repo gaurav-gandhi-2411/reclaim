@@ -1512,6 +1512,7 @@ _RENAME_WAITS_S = (0.05, 0.2, 0.5)
 
 
 def _rename_patiently(source: Path, target: Path) -> None:
+    assert_not_real_profile_under_pytest(source, operation="rename the git admin dir")
     for wait in _RENAME_WAITS_S:
         try:
             source.rename(target)
@@ -1542,6 +1543,7 @@ def _same_head(admin: Path, saved: Path) -> bool:
 
 
 def _copy_if_missing(source: str, target: str) -> str:
+    assert_not_real_profile_under_pytest(target, operation="restore a git admin file to")
     return target if os.path.lexists(target) else shutil.copy2(source, target)
 
 
