@@ -38,7 +38,6 @@ import structlog
 from reclaim.app_paths import data_root
 from reclaim.branding import PRODUCT_NAME
 from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest, ManifestSummary
-from reclaim.dirlist import held_is_link, held_location, hold_folder, release_folder
 from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.exclusion_locations import place_below
 from reclaim.fsverify import (
@@ -687,23 +686,6 @@ def _resolve_contained(path: Path, root: Path) -> bool:
     return resolved != resolved_root and resolved_root in resolved.parents
 
 
-def _list_in_place(current: str, place: str) -> tuple[list[os.DirEntry[str]] | None, str]:
-    """The entries of `current` and where it really is. `None` instead of the entries when it is a
-    link by now, or lies elsewhere than `place` because a folder above it is one: whatever is in
-    there was never looked at. Held only while it is listed, so nobody can replace it meanwhile."""
-    handle = hold_folder(current)
-    try:
-        found = held_location(handle, current)
-        if held_is_link(handle, current) or found != (place or found):
-            return None, found
-        with os.scandir(current) as it:
-            entries = list(it)
-        # An empty folder can be made a link while it is held.
-        return (None if held_is_link(handle, current) else entries), found
-    finally:
-        release_folder(handle)
-
-
 def _delete_tree_contents(
     top: str,
     *,
@@ -744,27 +726,19 @@ def _delete_tree_contents(
     dirs_to_try: list[str] = []
     unlistable: set[str] = set()  # already counted as cannot_list_directory: counted once
     stack = [ext_top]
-    top_place = ""
     while stack:
         env.check_time()
         current = stack.pop()
         dirs_to_try.append(current)
         try:
-            entries, found = _list_in_place(
-                current, top_place and top_place + current[len(ext_top) :]
-            )
+            with os.scandir(current) as it:
+                entries = list(it)
         except FileNotFoundError:
             continue  # vanished since it was listed: nothing left to delete there
         except OSError as exc:
             # Unlistable: its contents are unknown, so they cannot be reported as cleaned.
             unlistable.add(current)
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
-            continue
-        top_place = top_place or found
-        if entries is None:
-            dirs_to_try.remove(current)
-            reason = "replaced_during_the_clean: the folder is a link or lies elsewhere now"
-            _record_failed(env, result, current, reason, "dir")
             continue
         for entry in entries:
             env.check_time()  # between two files, never inside a delete
