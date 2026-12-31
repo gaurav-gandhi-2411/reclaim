@@ -340,14 +340,15 @@ and the manifest lists what went.
   test's repository from one somebody parked there.
 - A wreck counts from the day Windows emptied it, because that changed its folders' dates. Until it goes, it
   is read in full on every run.
-- If somebody puts the repository back while the wreck is being removed, the objects can be gone already. From
-  the moment its `HEAD` is there, or another file in the git folder when that is listed, the rest stays. The `HEAD`
+- If somebody puts the repository back while the wreck is being removed, objects can be gone already. From
+  the moment its `HEAD` is there the rest stays, folders and submodules included; `HEAD` is looked for right
+  before each delete. Another file in the git folder counts only when that folder is listed. The `HEAD`
   itself stays, like every file that came after the look, whatever its date (31 Dec 2026): only the objects
   the look found a place for may go, and from a tree where it saw no file, no file goes. That holds for this
   run. What is left is judged afresh by the next one, and without a `.git` around it an old file goes after 7 days.
-- A folder that is swapped for a link while the clean runs is left alone: each folder and those above it are
-  checked right before it is opened and right before it is removed. Between that check and the next step a
-  few microseconds remain.
+- A folder that is swapped for a link while the clean runs is left alone: it and those above it, up to the
+  entry itself, are checked right before it is opened, before each file in it goes and before it is removed.
+  Between that check and the next step a few microseconds remain.
 - A link that arrives after the look is removed as a link, never its target, once its own date is old enough.
 - A bare repository that lost its `refs`, its `HEAD` and has only `objects` left is an ordinary old folder: 7 days.
 - A folder with `objects` and `HEAD` counts as a repository without `refs` too: `git pack-refs` empties `refs`,

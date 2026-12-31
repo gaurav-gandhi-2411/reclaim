@@ -585,9 +585,9 @@ def _is_reparse_root(path: str | os.PathLike[str]) -> bool:
 
 
 def _is_below_a_link(top: str, folder: str) -> bool:
-    """True if `folder`, or a folder between it and `top`, is a link by now. It was not when it was
+    """True if `folder`, `top` or a folder between them is a link by now. It was not when it was
     listed; following it would delete what the link points to."""
-    while len(folder) > len(top):
+    while len(folder) >= len(top) and folder:
         if _is_reparse_root(folder):
             return True
         folder = folder.rpartition("\\")[0]
@@ -670,12 +670,24 @@ def _is_object_of(shells: Collection[str], path: str) -> bool:
     return False
 
 
-def _has_head_again(object_path: str) -> bool:
-    """True if the git folder that `object_path` belongs to has a `HEAD` by now."""
-    lowered = object_path.lower()
-    # Counted from the end, which is ASCII: lower() can change the length of what is before it.
-    behind = len(lowered) - lowered.rindex("\\objects\\")
-    return os.path.lexists(object_path[:-behind] + "\\HEAD")
+def _has_head(git_dir: str) -> bool:
+    """True if there is a file or link called `HEAD`, or no way to tell."""
+    try:
+        st = os.lstat(git_dir + "\\HEAD")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return not stat.S_ISDIR(st.st_mode) or _is_reparse(st)
+
+
+def _is_in_a_live_repository(git_dirs: Collection[str], path: str) -> bool:
+    """True if one of `git_dirs`, which had no `HEAD` when it was listed, has one by now and is or
+    holds `path`."""
+    return any(
+        (path == git_dir or path.startswith(git_dir + "\\")) and _has_head(git_dir)
+        for git_dir in git_dirs
+    )
 
 
 def _scan_tree(
@@ -826,6 +838,7 @@ def _delete_tree_contents(
         )
         return
     dirs_to_try: list[str] = []
+    git_dirs: list[str] = []  # of a wreck: asked again before each delete
     unlistable: set[str] = set()  # already counted as cannot_list_directory: counted once
     stack = [ext_top]
     while stack:
@@ -846,9 +859,15 @@ def _delete_tree_contents(
             _record_failed(env, result, current, f"cannot_list_directory: {exc}", "dir")
             continue
         only = env.only_objects_of
-        if only is not None and _is_git_dir(entries) and not _is_git_dir_shell(entries):
-            _record_skip(result, current)  # somebody is putting the repository back
-            continue
+        if only is not None and any(e.name.lower() == "objects" for e in entries):
+            if _is_git_dir(entries) and not all(_is_plain_dir(e) for e in entries):
+                _record_skip(result, current)  # somebody is putting the repository back
+                continue
+            git_dirs.append(current)
+
+        def must_stay(folder: str = current) -> bool:
+            return _is_below_a_link(ext_top, folder) or _is_in_a_live_repository(git_dirs, folder)
+
         for entry in entries:
             env.check_time()  # between two files, never inside a delete
             try:
@@ -859,21 +878,32 @@ def _delete_tree_contents(
                 _record_failed(env, result, entry.path, f"cannot_stat_entry: {exc}", "file")
                 continue
             if _is_reparse(est):
+                if must_stay():
+                    _record_skip(result, entry.path)
+                    continue
                 _remove_reparse_entry(entry.path, est, result, env=env, enforce_age=enforce_age)
                 continue
             if entry.is_dir(follow_symlinks=False):
                 stack.append(entry.path)
                 continue
             if only is not None and (
-                not _is_object_of(only, entry.path.lower()) or _has_head_again(entry.path)
+                not _is_object_of(only, entry.path.lower())
+                or _is_in_a_live_repository(git_dirs, current)
             ):
                 _record_skip(result, entry.path)
                 continue
-            _delete_one_file(entry.path, est, env=env, result=result, enforce_age=enforce_age)
+            _delete_one_file(
+                entry.path,
+                est,
+                env=env,
+                result=result,
+                enforce_age=enforce_age,
+                must_stay=must_stay,
+            )
     for directory in reversed(dirs_to_try):
         if directory == ext_top and not remove_top:
             continue
-        if _is_below_a_link(ext_top, directory):
+        if _is_below_a_link(ext_top, directory) or _is_in_a_live_repository(git_dirs, directory):
             _record_skip(result, directory)
             continue
         dir_stat = _lstat_or_none(directory) if env.manifest is not None else None
@@ -1023,7 +1053,9 @@ def _delete_one_file(
     env: RegenerableEnv,
     result: RegenerableItemResult,
     enforce_age: bool = False,
+    must_stay: Callable[[], bool] = lambda: False,
 ) -> None:
+    """`must_stay` is asked after the slow handle probe, during which anything can change."""
     assert_not_real_profile_under_pytest(path, operation="delete the file")
     path = to_extended(path)  # ADR-0047: delete AND verify on the exact name, past MAX_PATH
     size = planned.st_size
@@ -1035,7 +1067,7 @@ def _delete_one_file(
     changed = _changed_since_plan(path, planned, env=env, enforce_age=enforce_age)
     if changed is None:
         return
-    if changed:
+    if changed or must_stay():
         _record_skip(result, path)
         return
     try:

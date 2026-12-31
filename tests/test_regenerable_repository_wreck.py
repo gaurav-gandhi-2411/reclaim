@@ -579,7 +579,7 @@ def test_a_repository_that_is_back_before_the_first_delete_keeps_its_objects(
     assert all(f.exists() for f in files)
 
 
-def test_a_head_that_comes_back_between_two_objects_keeps_the_second(machine: FakeMachine) -> None:
+def test_a_head_that_comes_back_at_the_first_object_keeps_them_all(machine: FakeMachine) -> None:
     git = _wreck(machine.temp / "w") / "work" / ".git"
     (git / "objects" / OBJECT).chmod(stat.S_IWRITE)
     for i in range(3):
@@ -595,14 +595,14 @@ def test_a_head_that_comes_back_between_two_objects_keeps_the_second(machine: Fa
 
     _clean(machine, has_open_handle=probe)
     assert len(probed) == 1
-    assert len(list((git / "objects" / "ab").iterdir())) == 3
+    assert len(list((git / "objects" / "ab").iterdir())) == 4
     assert (git / "HEAD").exists()
 
 
 @pytest.mark.parametrize("deep", [False, True])
 @pytest.mark.parametrize("kind", ["wreck", "plain"])
 def test_a_waiting_folder_swapped_for_a_link_is_not_followed(
-    machine: FakeMachine, tmp_path: Path, kind: str, deep: bool
+    machine: FakeMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, deep: bool
 ) -> None:
     import _winapi
 
@@ -622,6 +622,9 @@ def test_a_waiting_folder_swapped_for_a_link_is_not_followed(
         kept = [_write(live / inside, 5, age_days=40), live / "x" / "empty"]
         (live / "x" / "empty").mkdir(parents=True)
     swapped: list[Path] = []
+    opened: list[str] = []
+    real = os.scandir
+    monkeypatch.setattr(rg.os, "scandir", lambda p: (opened.append(str(p)), real(p))[1])
 
     def probe(path: str) -> bool:
         if not swapped:
@@ -629,10 +632,12 @@ def test_a_waiting_folder_swapped_for_a_link_is_not_followed(
             waiting.rename(tmp_path / "moved")
             _winapi.CreateJunction(str(live), str(waiting))
             swapped.append(waiting)
+            opened.clear()
         return False
 
     _clean(machine, has_open_handle=probe)
     assert swapped and all(p.exists() for p in kept)
+    assert not [p for p in opened if str(swapped[0]) in p], "not even listed: it can be excluded"
 
 
 @pytest.mark.parametrize("where", ["w/.git", "w/plain"])
@@ -726,3 +731,127 @@ def test_the_first_look_does_not_open_a_guarded_name_that_is_a_link(
     _clean(machine)
     assert opened and not [p for p in opened if "node_modules" in p or "elsewhere" in p]
     assert link.exists()
+
+
+def _at_the_first_probe(change: object) -> tuple[object, list[str]]:
+    """Runs `change` while the first file is probed for open handles, after which it would go."""
+    seen: list[str] = []
+
+    def probe(path: str) -> bool:
+        seen.append(path)
+        if len(seen) == 1:
+            change()  # type: ignore[operator]
+        return False
+
+    return probe, seen
+
+
+@pytest.mark.parametrize("file", ["config", "packed-refs"])
+def test_any_file_that_is_back_in_the_git_folder_keeps_the_objects(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch, file: str
+) -> None:
+    top = _wreck(machine.temp / "w")
+    git = top / "work" / ".git"
+    _after_the_look(monkeypatch, lambda: _write(git / file, 5, age_days=400))
+    _clean(machine)
+    assert (git / "objects" / OBJECT).exists() and (git / file).exists()
+
+
+@pytest.mark.parametrize("above", ["w", "\u0130\u0130", "objects/x"])
+def test_a_repository_that_is_back_during_the_probe_stays_as_it_is(
+    machine: FakeMachine, above: str
+) -> None:
+    """The object being probed, the empty folders git needs, and a submodule's objects."""
+    top = _wreck(machine.temp / above)
+    git = top / "work" / ".git"
+    inner = _write(git / "modules" / "sub" / "objects" / OBJECT, 60, age_days=40)
+    (git / "modules" / "sub" / "refs").mkdir()
+    # Only this repository: whichever object is probed first is one of its own.
+    for path in sorted((top / "remote.git").rglob("*"), reverse=True):
+        path.chmod(stat.S_IWRITE)
+        path.rmdir() if path.is_dir() else path.unlink()
+    (top / "remote.git").rmdir()
+    _age_dirs(machine.temp, 40)
+    probe, seen = _at_the_first_probe(lambda: _write(git / "HEAD", 23, age_days=400))
+    result = _clean(machine, has_open_handle=probe)
+    assert seen and result.files_removed == 0
+    assert (git / "objects" / OBJECT).exists() and inner.exists()
+    assert (git / "refs" / "heads").is_dir() and (git / "HEAD").exists()
+
+
+@pytest.mark.parametrize("swapped", ["w", "w/a"])
+def test_a_folder_swapped_for_a_link_while_it_is_emptied_is_not_followed(
+    machine: FakeMachine, tmp_path: Path, swapped: str
+) -> None:
+    """Moved away with a link left in its place: same names, sizes and dates behind the link."""
+    import _winapi
+
+    for rel in ("w/a/1", "w/a/2", "w/b/1", "w/b/2"):
+        _write(machine.temp / rel, 5, age_days=40)
+    _age_dirs(machine.temp / "w", 40)
+    folder = machine.temp / swapped
+    moved = tmp_path / "moved"
+
+    def swap() -> None:
+        folder.rename(moved)
+        _winapi.CreateJunction(str(moved), str(folder))
+
+    order: list[str] = []
+
+    def probe(path: str) -> bool:
+        order.append(path)
+        if not moved.exists() and f"{os.sep}a{os.sep}" in path:
+            swap()
+        return False
+
+    _clean(machine, has_open_handle=probe)
+    assert moved.exists(), order
+    left = sorted(p.relative_to(moved).as_posix() for p in moved.rglob("*") if p.is_file())
+    assert [x for x in left if "b/" not in x] == (["a/1", "a/2"] if swapped == "w" else ["1", "2"])
+
+
+def test_a_link_inside_a_folder_swapped_for_a_link_stays(
+    machine: FakeMachine, tmp_path: Path
+) -> None:
+    import _winapi
+
+    folder = machine.temp / "w" / "a"
+    _write(folder / "1", 5, age_days=40)
+    (tmp_path / "target").mkdir()
+    _winapi.CreateJunction(str(tmp_path / "target"), str(folder / "2"))
+    _age_dirs(machine.temp / "w", 40)
+    moved = tmp_path / "moved"
+
+    def swap() -> None:
+        folder.rename(moved)
+        _winapi.CreateJunction(str(moved), str(folder))
+
+    probe, seen = _at_the_first_probe(swap)
+    _clean(machine, has_open_handle=probe, now=lambda: NOW + 400 * DAY)
+    assert seen and (moved / "1").exists() and (moved / "2").is_junction()
+
+
+def test_empty_folders_go_whatever_they_are_called(machine: FakeMachine) -> None:
+    """An empty folder called `head` next to `objects` is not a repository that comes back."""
+    top = machine.temp / "w" / "mesh"
+    for name in ("objects", "head", "body"):
+        (top / name).mkdir(parents=True)
+    _age_dirs(machine.temp / "w", 40)
+    _clean(machine)
+    assert not (machine.temp / "w").exists()
+
+
+def test_a_head_that_cannot_be_looked_at_counts_as_there(
+    machine: FakeMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = _wreck(machine.temp / "w")
+    real = os.lstat
+
+    def lstat(path: str) -> os.stat_result:
+        if str(path).endswith("\\HEAD"):
+            raise PermissionError("access denied")
+        return real(path)
+
+    _after_the_look(monkeypatch, lambda: monkeypatch.setattr(rg.os, "lstat", lstat))
+    assert _clean(machine).files_removed == 0
+    assert (top / "work" / ".git" / "objects" / OBJECT).exists()
