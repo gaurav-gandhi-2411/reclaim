@@ -57,6 +57,7 @@ _ALLOWED_HOMES_EXECUTOR = {
     "unlink_clear_readonly",
     "rmtree_reparse_point_safe",
     "apply_batch",
+    "_remove_held_tree",
 }
 # ADR-0047 addendum, per (function, primitive) and NOT a whole-function allowance: the discard of a
 # redundant vault copy may call exactly `os.rmdir` (the empty `<batch>` parent; it refuses a

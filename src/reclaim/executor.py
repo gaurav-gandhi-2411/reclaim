@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME
+from reclaim.dirlist import held_is_link, hold_folder, is_link, release_folder
 from reclaim.exclusion_guard import require_loaded
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
@@ -695,6 +696,79 @@ def _path_exists_no_follow(path: str) -> bool:
     return still_present(path)
 
 
+# A scanner that looks into a folder at this very moment lets go within a second.
+_FOLDER_HOLD_WAITS_S = (0.05, 0.2, 0.5)
+
+
+def _hold_folder_patiently(path: str) -> int:
+    for wait in _FOLDER_HOLD_WAITS_S:
+        try:
+            return hold_folder(path)
+        except OSError as exc:
+            if not is_hold(exc):
+                raise
+            time.sleep(wait)
+    return hold_folder(path)
+
+
+def _remove_entry(remove: Callable[[str], None], path: str) -> None:
+    try:
+        remove(path)
+    except PermissionError as exc:
+        rmtree_clear_readonly(remove, path, exc)
+
+
+def _remove_held_tree(top: str) -> None:
+    r"""Deletes the folder `top` (`\\?\` form) and everything in it, and nothing outside it.
+
+    Each folder is held open while it is looked at and emptied, so nobody can move it away or put a
+    link in its place meanwhile. What turns out to be a link is removed as a link. The first entry
+    that cannot be removed ends it with that error, as before."""
+    held: list[tuple[str, int, list[str]]] = []
+
+    def enter(path: str) -> None:
+        handle = _hold_folder_patiently(path)
+        others: list[str] = []
+        folders: list[str] = []
+        try:
+            link = held_is_link(handle, path)
+            if not link:
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        st = entry.stat(follow_symlinks=False)
+                        real_folder = stat.S_ISDIR(st.st_mode) and not is_link(
+                            st.st_file_attributes, st.st_reparse_tag
+                        )
+                        (folders if real_folder else others).append(entry.path)
+                # An empty folder can be turned into a link even while it is held. What was listed
+                # then may be the target's.
+                link = held_is_link(handle, path)
+        except BaseException:
+            release_folder(handle)
+            raise
+        if link:
+            release_folder(handle)
+            _remove_entry(os.rmdir, path)
+            return
+        held.append((path, handle, folders))
+        for other in others:
+            _remove_entry(os.unlink, other)
+
+    try:
+        enter(top)
+        while held:
+            path, handle, folders = held[-1]
+            if folders:
+                enter(folders.pop())
+                continue
+            held.pop()
+            release_folder(handle)
+            _remove_entry(os.rmdir, path)  # a link put here just now goes as a link
+    finally:
+        for _path, handle, _folders in held:
+            release_folder(handle)
+
+
 def rmtree_reparse_point_safe(path: str) -> None:
     """K2b: the fix for `shutil.rmtree`'s silently-defeated junction guard (see this section's
     module comment above) -- every direct-delete/permanent-removal call site in this module (and
@@ -709,10 +783,9 @@ def rmtree_reparse_point_safe(path: str) -> None:
     on `PermissionError`, mirroring `unlink_clear_readonly`'s own retry shape -- a reparse point
     is not normally read-only, but nothing rules it out on a real, arbitrary user filesystem.
 
-    Falls through to the original `shutil.rmtree(path, onexc=rmtree_clear_readonly)` recursive
-    removal only once `_is_reparse_point` has confirmed `path` is a REAL directory, not a reparse
-    point -- nested reparse points inside that real tree are unaffected by this fix (already
-    handled correctly by `shutil.rmtree` on its own; see this section's module comment).
+    A real directory is emptied by `_remove_held_tree`, not `shutil.rmtree`: that one lists a
+    folder first and opens its subfolders later by name, so a subfolder replaced by a junction in
+    between had its target emptied (review of 31 Dec 2026).
     """
     assert_not_real_profile_under_pytest(path, operation="remove the tree")
     path = to_extended(path)  # idempotent; keeps a trailing dot/space (ADR-0047)
@@ -723,7 +796,7 @@ def rmtree_reparse_point_safe(path: str) -> None:
             os.chmod(path, stat.S_IWRITE)  # noqa: PTH101
             os.rmdir(path)  # noqa: PTH106
         return
-    shutil.rmtree(path, onexc=rmtree_clear_readonly)
+    _remove_held_tree(path)
 
 
 def _remove_source_after_copy(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:

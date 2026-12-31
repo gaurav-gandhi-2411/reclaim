@@ -169,6 +169,7 @@ def test_safe_mode_apply_never_calls_direct_delete_or_vault_primitives(
 
     monkeypatch.setattr("reclaim.executor.unlink_clear_readonly", _boom_unlink)
     monkeypatch.setattr(shutil, "rmtree", _boom_rmtree)
+    monkeypatch.setattr("reclaim.executor._remove_held_tree", _boom_rmtree)
     monkeypatch.setattr(send2trash, "send2trash", _fake_send2trash)
 
     direct_delete_target = tmp_path / "would_direct_delete.bin"
