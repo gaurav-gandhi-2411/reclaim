@@ -1,0 +1,2 @@
+Setup put this file here. It shows that the settings and data in this folder belong to this app.
+Please leave it: without it, a later install may not find them again.
