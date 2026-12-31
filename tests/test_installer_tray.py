@@ -36,3 +36,36 @@ def test_the_tray_is_started_again_only_after_an_upgrade_that_stopped_it() -> No
 def test_the_exe_opens_no_console_window() -> None:
     build = Path(__file__).parent.parent / "packaging" / "build_installer.ps1"
     assert '"--windows-console-mode=attach"' in build.read_text(encoding="utf-8")
+
+
+def test_setup_stops_for_an_assistant_and_never_ends_its_helper() -> None:
+    """`mcp-serve` runs approved deletes and moves itself: ended halfway, a moved folder is missing
+    from its place until somebody runs the recovery."""
+    body = _procedure("StopForAssistant")
+    assert "SELECT * FROM Win32_Process WHERE CommandLine LIKE ''%mcp-serve%''" in body
+    same_copy = "if CompareText(ExtractFileDir(Process.ExecutablePath), Here) = 0 then"
+    assert f"{same_copy}\n        Result := 'An AI assistant is using" in body
+    assert "if VarIsNull(Process.ExecutablePath) then\n        continue;" in body
+    setup = _ISS.split("function InitializeUninstall")[0]  # the uninstaller does end the app
+    code = "\n".join(ln.split("//")[0] for ln in setup.splitlines()).lower()
+    assert not re.search(r"\.terminate|taskkill|terminateprocess", code)
+
+
+def test_setup_looks_for_an_assistant_before_it_closes_the_tray() -> None:
+    body = _procedure("PrepareToInstall")
+    look = body.index("  if Result = '' then\n    Result := StopForAssistant(Here);")
+    assert look < body.index("  if Result <> '' then") < body.index("PostMessage(")
+
+
+def test_a_setup_that_gives_up_starts_the_tray_it_closed() -> None:
+    body = _procedure("DeinitializeSetup")
+    assert "if TrayStopped and not FilesInstalled then" in body and "'tray'" in body
+    assert "ExecAsOriginalUser(" in body
+    done = "if CurStep = ssPostInstall then\n    FilesInstalled := True;"
+    assert done in _procedure("CurStepChanged") and _ISS.count("FilesInstalled := ") == 1
+
+
+def _procedure(name: str) -> str:
+    found = re.search(rf"^(?:procedure|function) {name}\(.*?^end;$", _ISS, re.MULTILINE | re.DOTALL)
+    assert found, name
+    return found.group(0)

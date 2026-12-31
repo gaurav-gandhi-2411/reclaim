@@ -243,6 +243,40 @@ def test_an_opaque_child_of_a_larger_candidate_is_judged_by_its_aggregate(tmp_pa
 # --- unreadable refuses, vanished skips ---------------------------------------------------------
 
 
+def test_a_new_folder_whose_name_only_starts_like_an_opaque_one_refuses(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    nm = _node_modules(root)
+    _age(root)
+    with ScanIndex(tmp_path / "i.sqlite3") as index:
+        scan_tree(root, index)
+        beside = nm.with_name("node_modules-mine")
+        beside.mkdir()
+        (beside / "work.txt").write_bytes(b"mine")
+        result = _apply(_candidate(nm.parent, index), index, tmp_path)
+    assert _refused(result)
+    assert (beside / "work.txt").exists()
+
+
+def test_the_recount_before_a_delete_asks_every_file_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder listing can lag behind a write that is still going on (ADR-0035)."""
+    root = tmp_path / "tree"
+    nm = _node_modules(root)
+    _age(root)
+    real, asked = executor_module.aggregate_tree, []
+
+    def recount(path: Path, **kwargs: object) -> object:
+        asked.append(kwargs.get("use_listing", True))
+        return real(path, **kwargs)  # type: ignore[arg-type]
+
+    with ScanIndex(tmp_path / "i.sqlite3") as index:
+        scan_tree(root, index)
+        monkeypatch.setattr(executor_module, "aggregate_tree", recount)
+        assert _apply(_candidate(nm, index), index, tmp_path).succeeded
+    assert asked and not any(asked)
+
+
 def test_an_unremeasurable_opaque_tree_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

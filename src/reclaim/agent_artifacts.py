@@ -1487,13 +1487,21 @@ def after_vault_move(
         assert_not_real_profile_under_pytest(
             admin, operation="remove one worktree admin entry from"
         )
-        shutil.rmtree(admin)
+        _remove_tree(admin)
     except (OSError, ValueError) as exc:
         return f"could not keep or remove the git admin dir ({exc}); the entry was NOT removed"
     listed = _list_worktrees(run, repo)
     if listed is None or any(_posix_eq(w.path, original) for w in listed):
         return "git still lists the worktree after its admin entry was removed"
     return None
+
+
+def _remove_tree(folder: Path) -> None:
+    # Here, not above: executor and scanner import this module.
+    from reclaim.executor import rmtree_reparse_point_safe
+    from reclaim.fsverify import to_extended
+
+    rmtree_reparse_point_safe(to_extended(folder))
 
 
 DETACHED_POINTER = ".git.reclaim-detached"
@@ -1595,7 +1603,7 @@ def after_restore(
                 admin, operation="restore a worktree admin dir into"
             )
             shutil.copytree(backup / "admin", admin)
-        shutil.rmtree(backup)
+        _remove_tree(backup)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"restored, but the git admin dir could not be put back ({exc})"
     # `repair` rewrites EVERY linked worktree of the repository into the configured path style:

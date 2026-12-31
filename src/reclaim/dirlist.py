@@ -31,11 +31,19 @@ _FILE_LIST_DIRECTORY = 0x0001
 _FILE_READ_ATTRIBUTES = 0x0080
 _SYNCHRONIZE = 0x00100000
 _FILE_SHARE_ALL = 0x1 | 0x2 | 0x4  # READ | WRITE | DELETE: never block anyone else's access
+_FILE_SHARE_READ_WRITE = 0x1 | 0x2  # without DELETE: nobody can rename or remove it meanwhile
 _OPEN_EXISTING = 3
 _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000  # required to open a directory handle
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 _INVALID_HANDLE_VALUE = 0xFFFFFFFFFFFFFFFF
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_NAME_SURROGATE = 0x20000000  # winnt.h, IsReparseTagNameSurrogate
 
 # FILE_INFO_BY_HANDLE_CLASS values (winbase.h)
+_NAME_AS_OPENED = 0x8  # FILE_NAME_OPENED, with the drive letter
+_BY_DEVICE = 0x2  # VOLUME_NAME_NT
+_ERROR_INVALID_PARAMETER = 87
+_FILE_ATTRIBUTE_TAG_INFO = 9
 _FILE_ID_INFO = 18
 _FILE_ID_EXTD_DIRECTORY_INFO = 19
 _FILE_ID_EXTD_DIRECTORY_RESTART_INFO = 20
@@ -70,6 +78,10 @@ class _FileIdInfo(ctypes.Structure):
     _fields_ = (("VolumeSerialNumber", ctypes.c_uint64), ("FileId", ctypes.c_ubyte * 16))
 
 
+class _AttributeTagInfo(ctypes.Structure):
+    _fields_ = (("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD))
+
+
 @functools.cache
 def _kernel32() -> ctypes.WinDLL:
     """The configured kernel32 handle, built on first use rather than at import so importing
@@ -94,6 +106,13 @@ def _kernel32() -> ctypes.WinDLL:
         wintypes.DWORD,
     )
     k32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    k32.GetFinalPathNameByHandleW.argtypes = (
+        ctypes.c_void_p,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    )
+    k32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
     k32.GetVolumeInformationByHandleW.argtypes = (
         ctypes.c_void_p,
         wintypes.LPWSTR,
@@ -165,6 +184,65 @@ def _thread_buffer() -> tuple[ctypes.Array[ctypes.c_char], memoryview]:
         pair = (buffer, memoryview(buffer).cast("B"))
         _buffers.pair = pair
     return pair
+
+
+def is_link(attributes: int, reparse_tag: int) -> bool:
+    """A junction or symlink: it stands for a folder elsewhere. Other reparse points, such as a
+    OneDrive folder, are real folders."""
+    return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT and reparse_tag & _NAME_SURROGATE)
+
+
+def hold_folder(path: str) -> int:
+    r"""Opens the folder at `path` (`\\?\` form) itself, never what a link points at, so that until
+    `release_folder` nobody can rename, move or delete it: Windows refuses all three while a handle
+    without delete sharing is open."""
+    kernel32 = _kernel32()
+    handle = kernel32.CreateFileW(
+        path,
+        _FILE_LIST_DIRECTORY | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE,
+        _FILE_SHARE_READ_WRITE,
+        None,
+        _OPEN_EXISTING,
+        _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if handle is None or handle == _INVALID_HANDLE_VALUE:
+        _raise_last_error(path, ctypes.get_last_error())
+    return int(handle)
+
+
+def held_is_link(handle: int, path: str) -> bool:
+    info = _AttributeTagInfo()
+    if not _kernel32().GetFileInformationByHandleEx(
+        handle, _FILE_ATTRIBUTE_TAG_INFO, ctypes.byref(info), ctypes.sizeof(info)
+    ):
+        error = ctypes.get_last_error()
+        if error == _ERROR_INVALID_PARAMETER:
+            return False  # a file system without links, such as FAT, does not know the question
+        _raise_last_error(path, error)
+    return is_link(info.FileAttributes, info.ReparseTag)
+
+
+def held_location(handle: int, path: str) -> str:
+    r"""The `\\?\` path of the held folder without any link on the way. It stays right while the
+    folder is held: nobody can move the folders above it either."""
+    size, form, prefix = 512, _NAME_AS_OPENED, ""
+    while True:
+        buffer = ctypes.create_unicode_buffer(size)
+        needed = _kernel32().GetFinalPathNameByHandleW(handle, buffer, size, form)
+        if needed == 0:
+            if prefix:
+                _raise_last_error(path, ctypes.get_last_error())
+            # No drive letter to give, as on some RAM disks: name the device instead.
+            form, prefix = _NAME_AS_OPENED | _BY_DEVICE, r"\\?\GLOBALROOT"
+        elif needed < size:
+            return prefix + buffer.value
+        else:
+            size = needed + 1
+
+
+def release_folder(handle: int) -> None:
+    _kernel32().CloseHandle(handle)
 
 
 def list_directory(path: str, volume_serial: int | None = None) -> tuple[int, list[ListedEntry]]:

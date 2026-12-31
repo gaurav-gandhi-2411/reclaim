@@ -18,7 +18,8 @@ AppId={{B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\{#MyAppName}
+; {autopf}\{#MyAppName}, or the folder an earlier uninstall left the user's settings in.
+DefaultDirName={code:DefaultInstallDir}
 ; Per-user default (no admin dialog, no UAC prompt) — matches the "never elevated" invariant.
 PrivilegesRequired=lowest
 ; Inno 7 turns on Windows' RedirectionGuard for Setup, and every program Setup starts INHERITS it: the tray
@@ -73,6 +74,8 @@ Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 ; config" entry -- so the repo-tracked source file needs a different name). onlyifdoesntexist:
 ; an upgrade over an existing install must never clobber a user's already-customized config.toml.
 Source: "config.default.toml"; DestDir: "{app}"; DestName: "config.toml"; Flags: onlyifdoesntexist uninsneveruninstall
+; How Setup knows this folder again (HoldsSettings below). It stays and goes with the data.
+Source: "made-by-setup.txt"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 ; "Start in" is deliberately {app} (not {userdocs} or anything else) — reclaim's CLI defaults
@@ -137,6 +140,8 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#MyAppName}.DiskCleanup"; 
 ; Startup, where the user can switch it off; an upgrade does not switch it back on (Windows keeps
 ; that choice in a value of its own).
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" tray"; Flags: uninsdeletevalue
+; Installed: the note about kept settings has done its job (see NoteKeptFolder below).
+Root: HKCU; Subkey: "Software\{#MyAppName}"; ValueType: none; ValueName: "KeptFolder"; Flags: deletevalue dontcreatekey uninsdeletekeyifempty; Check: IsNotedFolder('{#MyAppName}')
 
 [Code]
 // R5 (80%-threshold disk-space notification): a per-user, non-elevated Task Scheduler entry
@@ -321,12 +326,244 @@ begin
   end;
 end;
 
+// True when Folder holds this app's own settings or data; they include the folders the user protected.
+// Setup leaves a file of its own there (see [Files]); copies from before that are known by the files
+// the app writes. Another program's folder may well have a `data` folder and a `config.toml` with a
+// section of the same name, and "also delete the data" would then erase that program's files.
+function HoldsSettings(const Folder: String): Boolean;
 var
-  TrayStopped: Boolean;
+  Text: AnsiString;
+  Data: String;
+begin
+  Result := False;
+  if Folder = '' then
+    exit;
+  Data := Folder + '\data\';
+  Result := FileExists(Data + 'made-by-setup.txt') or FileExists(Data + 'logs\reclaim.log') or
+    FileExists(Data + 'reclaim_index.sqlite3') or FileExists(Data + 'growth.sqlite3') or
+    FileExists(Data + 'mode_log.jsonl') or FileExists(Data + 'regenerable_audit.jsonl') or
+    FileExists(Data + 'task_registration_diagnostic.log') or FileExists(Data + 'notification_state.json') or
+    DirExists(Data + 'quarantine') or DirExists(Data + 'deletion_manifests');
+  if not Result and LoadStringFromFile(Folder + '\config.toml', Text) then
+    // The first line of config.default.toml, or our own key in a file the user has rewritten.
+    Result := (Pos('default config.toml, installed into {app}\config.toml', Text) > 0) or
+      ((Pos('[exclusions]', Text) > 0) and (Pos('project_names', Text) > 0));
+end;
+
+function HoldsProgram(const Folder: String): Boolean;
+begin
+  Result := FileExists(Folder + '\{#MyAppExeName}');
+end;
+
+// False also for a link whose target is away: DirExists says True for that one.
+function IsThere(const Folder: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := FindFirst(AddBackslash(Folder) + '*', Found);
+  if Result then
+    FindClose(Found);
+end;
+
+function IsEmpty(const Folder: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := True;
+  if not FindFirst(AddBackslash(Folder) + '*', Found) then
+    exit;
+  repeat
+    if (Found.Name <> '.') and (Found.Name <> '..') then
+      Result := False;
+  until not FindNext(Found);
+  FindClose(Found);
+end;
+
+function DriveIsThere(const Folder: String): Boolean;
+begin
+  Result := DirExists(AddBackslash(ExtractFileDrive(Folder)));
+end;
+
+// The folder on record for an installed copy, or ''.
+function InstalledFolder(): String;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+     ExpandConstant('{#SetupSetting("AppId")}') + '_is1', 'Inno Setup: App Path', Result) then
+    Result := '';
+  Result := RemoveBackslashUnlessRoot(Result);
+end;
+
+// The folder an uninstall noted because the user's settings stayed in it, or ''.
+function KeptFolder(const Name: String): String;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\' + Name, 'KeptFolder', Result) then
+    Result := '';
+end;
+
+function SameFolder(const A, B: String): Boolean;
+begin
+  Result := (CompareText(AnsiLowercase(A), AnsiLowercase(B)) = 0) or
+    (DirExists(A) and DirExists(B) and (CompareText(GetShortName(A), GetShortName(B)) = 0));
+end;
+
+// Two copies share one uninstall entry, one set of tasks and one sign-in entry. Installed beside a copy
+// in another folder, this one would take them over, and the settings with the user's protected folders
+// would stay behind without a word. So: stop before anything is changed, and say what to do.
+function StopForOtherCopy(const Here: String): String;
+var
+  Earlier: String;
+begin
+  Result := '';
+  Earlier := InstalledFolder();
+  if (Earlier = '') or SameFolder(Earlier, Here) then
+    exit;
+  // The program may be gone (quarantined, deleted) while the settings are still there.
+  if HoldsProgram(Earlier) or HoldsSettings(Earlier) then
+    Result := '{#MyAppName} is already installed in another folder:' + #13#10 +
+      Earlier + #13#10#13#10 +
+      'To update it and keep your settings, protected folders and vault, run Setup again without giving it a folder (no /DIR).' + #13#10 +
+      'To move it, uninstall it first in Windows Settings > Apps. That keeps your settings and vault in that folder.' + #13#10#13#10 +
+      'Nothing was changed.'
+  else if not DriveIsThere(Earlier) then
+    Result := '{#MyAppName} is installed on a drive that is not connected:' + #13#10 +
+      Earlier + #13#10#13#10 +
+      'Connect the drive and run Setup again. If that copy is gone for good, remove {#MyAppName} in Windows Settings > Apps first.' + #13#10#13#10 +
+      'Nothing was changed.';
+end;
+
+// Setup overwrites files with the names of its own, and an uninstall deletes them; the app keeps its data
+// in {app}\data and its settings in {app}\config.toml. In another program's folder all of that would hit
+// that program's files. So: only a new or empty folder, or one of ours.
+function StopForOtherProgram(const Here: String): String;
+var
+  Usual: Boolean;
+begin
+  Result := '';
+  if SameFolder(InstalledFolder(), Here) or HoldsProgram(Here) or HoldsSettings(Here) then
+    exit;
+  // In the folder that has our name, program files may be left over from an uninstall that could not
+  // delete them all. There only the data and the settings count.
+  Usual := SameFolder(Here, ExpandConstant('{autopf}\{#MyAppName}'));
+  if FileExists(Here + '\config.toml') or not IsEmpty(Here + '\data') or not (Usual or IsEmpty(Here)) then
+    Result := 'This folder already has files that {#MyAppName} did not make:' + #13#10 +
+      Here + #13#10#13#10 +
+      'They may belong to another program. Please choose a new or empty folder.' + #13#10#13#10 +
+      'Nothing was changed.';
+end;
+
+var
+  GoneOnWithout: String;  // the folders the user said to go on without, each between bars
+
+// The user's settings were in Folder and it is not there: a drive that is not connected, or a folder that
+// was moved or deleted. Going on means new settings without the protected folders, so the user decides.
+function GoOnWithout(const Folder: String): Boolean;
+begin
+  Result := True;
+  if (Folder = '') or IsThere(Folder) then
+    exit;
+  Log('The settings of an earlier install were in ' + Folder + ', which is not there now.');
+  if WizardSilent() then
+  begin
+    // Nobody to ask. A folder that is gone from a drive that is there was removed; anything else may
+    // come back. /DIR=... installs anyway.
+    Result := DriveIsThere(Folder) and not DirExists(Folder);
+    if not Result then
+      Log('Stopped: connect it and run Setup again, or choose a folder for a new start with /DIR.');
+    exit;
+  end;
+  Result := MsgBox('Your settings, protected folders and vault from an earlier install were in this folder, which is not there now:' + #13#10 +
+    Folder + #13#10#13#10 +
+    'If it is on another drive, choose No, connect the drive and start Setup again.' + #13#10#13#10 +
+    'Go on without them? {#MyAppName} then starts with new settings, and the folders you protected are not protected.',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if Result then
+    GoneOnWithout := GoneOnWithout + '|' + Folder + '|';
+end;
+
+// Settings in the usual folder, or ''. An older version can have been used there after the note was made.
+function UsualFolderWithSettings(): String;
+begin
+  Result := ExpandConstant('{autopf}\{#MyAppName}');
+  if not HoldsSettings(Result) then
+    Result := '';
+end;
+
+function EarlierSettingsAreSettled(): Boolean;
+var
+  Recorded, Text: String;
+begin
+  Result := True;
+  if ExpandConstant('{param:DIR|}') <> '' then
+    exit;
+  Recorded := InstalledFolder();
+  if (Recorded = '') and (UsualFolderWithSettings() <> '') then
+    // These are offered, and the folder page names the other place.
+    Log('Settings found in ' + UsualFolderWithSettings())
+  else if Recorded = '' then
+    Result := GoOnWithout(KeptFolder('{#MyAppName}'))
+  else if DriveIsThere(Recorded) then
+    Result := GoOnWithout(Recorded)
+  else
+  begin
+    Text := StopForOtherCopy('');
+    Log('Stopped: ' + Text);
+    if not WizardSilent() then
+      MsgBox(Text, mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+// After an install that the user started without the settings in a noted folder: that note is settled.
+procedure ForgetMissingFolder(const Name: String);
+begin
+  if (KeptFolder(Name) <> '') and (Pos('|' + KeptFolder(Name) + '|', GoneOnWithout) > 0) then
+  begin
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\' + Name, 'KeptFolder');
+    RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\' + Name);
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := EarlierSettingsAreSettled();
+end;
+
+var
+  TrayStopped, FilesInstalled: Boolean;
 
 function TrayWasStopped(): Boolean;
 begin
   Result := TrayStopped;
+end;
+
+// An AI assistant keeps `mcp-serve` running and with it the program's files. It has no window, so
+// Windows cannot ask it to close, and Setup gave up halfway with "unable to automatically close all
+// applications". It may be cleaning or moving a folder for the assistant right now, so it is never
+// ended from here: the user closes the assistant. 128: give up when Windows does not answer.
+function StopForAssistant(const Here: String): String;
+var
+  Service, Found, Process: Variant;
+  I: Integer;
+begin
+  Result := '';
+  try
+    Service := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Service.ConnectServer('.', 'root\CIMV2', '', '', '', '', 128);
+    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE CommandLine LIKE ''%mcp-serve%''');
+    for I := 0 to Found.Count - 1 do
+    begin
+      Process := Found.ItemIndex(I);
+      if VarIsNull(Process.ExecutablePath) then
+        continue;
+      if CompareText(ExtractFileDir(Process.ExecutablePath), Here) = 0 then
+        Result := 'An AI assistant is using {#MyAppName} right now.' + #13#10#13#10 +
+          'If it is cleaning or moving something, let it finish. Then close the assistant completely ' +
+          '(also its icon next to the clock) and run Setup again.' + #13#10#13#10 +
+          'Nothing was changed.';
+    end;
+  except
+    Log('Could not look for an assistant: ' + GetExceptionMessage);
+  end;
 end;
 
 // The tray keeps {app}'s files open for the whole session, so an upgrade has to end it first. It is
@@ -334,10 +571,22 @@ end;
 // also takes its icon away; nothing is force-ended here. 16 is WM_CLOSE.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
+  Here: String;
   Wnd: HWND;
   Tries: Integer;
 begin
   Result := '';
+  Here := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Result := StopForOtherCopy(Here);
+  if Result = '' then
+    Result := StopForOtherProgram(Here);
+  if Result = '' then
+    Result := StopForAssistant(Here);
+  if Result <> '' then
+  begin
+    Log('Stopped: ' + Result);
+    exit;
+  end;
   Wnd := FindWindowByClassName('DiskSpaceTrayWindow');
   if Wnd = 0 then
     exit;
@@ -352,15 +601,130 @@ begin
   Sleep(500);  // the process ends, and frees its files, a moment after its window
 end;
 
+// Setup was cancelled or failed after it had closed the tray: the installed copy gets it back.
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+begin
+  if TrayStopped and not FilesInstalled then
+    ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), 'tray', '', SW_HIDE, ewNoWait, Code);
+end;
+
+// When the app last wrote File, if that is later than Last.
+procedure TakeLaterTime(const File: String; var Last: TFileTime);
+var
+  Found: TFindRec;
+begin
+  if not FindFirst(File, Found) then
+    exit;
+  if (Found.LastWriteTime.dwHighDateTime > Last.dwHighDateTime) or
+     ((Found.LastWriteTime.dwHighDateTime = Last.dwHighDateTime) and
+      (Found.LastWriteTime.dwLowDateTime > Last.dwLowDateTime)) then
+    Last := Found.LastWriteTime;
+  FindClose(Found);
+end;
+
+// Folder becomes Best when it holds settings that were used later than those in Best.
+procedure Consider(const Folder: String; var Best: String; var BestUsed: TFileTime);
+var
+  Used, Later: TFileTime;
+begin
+  if not HoldsSettings(Folder) then
+    exit;
+  TakeLaterTime(Folder + '\config.toml', Used);
+  TakeLaterTime(Folder + '\data\logs\reclaim.log', Used);
+  Later := BestUsed;
+  if Best <> '' then
+  begin
+    if (Used.dwHighDateTime < Later.dwHighDateTime) or
+       ((Used.dwHighDateTime = Later.dwHighDateTime) and (Used.dwLowDateTime <= Later.dwLowDateTime)) then
+      exit;
+  end;
+  Best := Folder;
+  BestUsed := Used;
+end;
+
+// An upgrade finds its folder by the AppId. An uninstall removes that record, so somebody who had
+// chosen their own folder got a new, empty one on the next install, without the folders they had
+// protected. The uninstaller now notes such a folder and this offers it again. A note can be out of
+// date (an older version does not know it), so the settings used last win.
+function DefaultInstallDir(Param: String): String;
+var
+  Used: TFileTime;
+begin
+  Result := '';
+  Consider(KeptFolder('{#MyAppName}'), Result, Used);
+  Consider(ExpandConstant('{autopf}\{#MyAppName}'), Result, Used);
+  if Result = '' then
+    Result := ExpandConstant('{autopf}\{#MyAppName}');
+end;
+
+// Is the note about the folder Setup installs into? Any other note stays: its drive may be back later.
+function IsNotedFolder(Name: String): Boolean;
+begin
+  Result := CompareText(KeptFolder(Name), ExpandConstant('{app}')) = 0;
+end;
+
+// Only for a folder of the user's own choice: the usual one is found without a note.
+procedure NoteKeptFolder(const Folder: String);
+begin
+  if HoldsSettings(Folder) and
+     (CompareText(Folder, ExpandConstant('{autopf}\{#MyAppName}')) <> 0) then
+    if not RegWriteStringValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder', Folder) then
+      Log('The folder with the kept settings could not be noted.');
+end;
+
+// A line under the folder box. A silent install shows no page: there it is only in the log.
+procedure ShowFolderHint(const Text: String);
+var
+  Hint: TNewStaticText;
+begin
+  Log(Text);
+  Hint := TNewStaticText.Create(WizardForm);
+  Hint.Parent := WizardForm.SelectDirPage;
+  Hint.AutoSize := False;
+  Hint.WordWrap := True;
+  Hint.Left := WizardForm.DirEdit.Left;
+  Hint.Top := WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(16);
+  Hint.Width := WizardForm.SelectDirPage.Width - Hint.Left;
+  Hint.Height := ScaleY(80);
+  Hint.Caption := Text;
+end;
+
+// Another place with settings of an earlier install than the folder on the page, as a sentence, or ''.
+function OtherPlace(): String;
+var
+  Other: String;
+begin
+  Result := '';
+  Other := KeptFolder('{#MyAppName}');
+  if (Other <> '') and not SameFolder(Other, WizardDirValue()) and
+     (HoldsSettings(Other) or not IsThere(Other)) and (Pos('|' + Other + '|', GoneOnWithout) = 0) then
+    Result := #13#10#13#10 + 'Older settings with their own protected folders are in ' + Other + '.';
+end;
+
+procedure InitializeWizard();
+begin
+  if InstalledFolder() <> '' then
+    exit;
+  if HoldsSettings(WizardDirValue()) then
+    ShowFolderHint('Your settings, protected folders and vault from an earlier install are in this folder. ' +
+      'Setup will say that the folder already exists: choose Yes to go on with them.' + OtherPlace());
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
 begin
+  if CurStep = ssPostInstall then
+    FilesInstalled := True;
   // BE1: best-effort cleanup of a pre-BE1 install's task under the old shared fixed name. It does
   // nothing when there is none or another account owns it.
   if CurStep = ssPostInstall then
     Exec('schtasks.exe', '/delete /tn "' + LegacyDiskSpaceTaskName + '" /f',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if (CurStep = ssPostInstall) and (GoneOnWithout <> '') then
+    ForgetMissingFolder('{#MyAppName}');
 end;
 
 // fix/uninstaller-terminate-running-process: a Reclaim server process (the dashboard, or a
@@ -454,6 +818,8 @@ begin
     // that, say so plainly instead of leaving silent orphans with no signal at all -- the
     // original bug this whole change fixes.
     AppDir := ExpandConstant('{app}');
+    // Before the question below: Setup may be ended while it is open. "Yes" removes the note again.
+    NoteKeptFolder(AppDir);
     if AppDirHasLeftoverFiles(AppDir) then
     begin
       Sleep(1000);
@@ -496,6 +862,15 @@ begin
         // so without this an empty {app} folder is left behind (seen after a real uninstall,
         // 2026-10-10). RemoveDir fails on a non-empty directory, so it cannot delete anything.
         RemoveDir(AppDir);
+        if not HoldsSettings(AppDir) and (CompareText(KeptFolder('{#MyAppName}'), AppDir) = 0) then
+        begin
+          RegDeleteValue(HKEY_CURRENT_USER, 'Software\{#MyAppName}', 'KeptFolder');
+          RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\{#MyAppName}');
+        end;
+        // The user asked for everything to go: say so when something was locked or write-protected.
+        if DirExists(DataDir) or FileExists(AppDir + '\config.toml') then
+          MsgBox('Some of the data could not be deleted, because it is in use or write-protected:' + #13#10 + #13#10 +
+            AppDir + #13#10 + #13#10 + 'Restart your PC, then delete this folder by hand.', mbInformation, MB_OK);
       end;
     end;
   end;
