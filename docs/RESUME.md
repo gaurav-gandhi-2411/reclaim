@@ -840,6 +840,15 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - Open: a picture of the "Scan cancelled" text, which now says when a change of the exclusions was the reason.
   - The second review started at 00:50, alone. Next, one after the other: data-safety pass, review of the worktree restore, review of the growth report.
 
+- **2 Jan 01:23.** Second review of the exclusions in Settings (`a7ba7b7`): **NOT SAFE**. I checked the four main points in the code; they are right. Being fixed on the same branch.
+  - High: Apply removes the vault copy of a large rebuildable folder (from 1 GB) without looking at the exclusions again, and `purge --apply` never looks again. In both, the vault copy is the only copy.
+  - Medium: a slow move to the vault on another drive goes on after the exclusion (nothing lost, restorable); "already excluded" can rest on a link that is removed later.
+  - Lower: one excluded item blocks the whole `purge`; duplicate check, AI start and growth snapshot can read on with the old list; a folder named like `%NAME%` can cover another one.
+  - Of 44 new planted faults 21 were caught and 23 missed: 19 need a test, 4 change nothing that matters.
+  - Of the first review's ten fixed findings, nine hold; number 5 (a permanent delete stops inside a folder) held only for one of the two routes.
+  - No deadlock and no lost exclusion found (80 writes by two processes, 0 lost). For users without exclusions no changed result was found.
+  - Picture of a scan stopped by a new exclusion added (`9f1a362`): real run on made-up folders, one row left in the index for the folder.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
