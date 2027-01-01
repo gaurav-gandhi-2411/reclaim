@@ -744,6 +744,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Number corrected:** the private merge had 6,174 passed, not 6,171; the three time-budget tests run separately and were left out.
   - **Installed app:** disk check of 09:00 fine. **#344** open and clean.
 
+- **1 Jan 10:22, checkpoint 74, the review pack checked as an instruction.**
+  - Every path that both packs tell the owner to open or run exists; paths with an excluded name were not looked at. The two scripts to run have no syntax error (not run). The setup files of builds 21 and 22 match their checksums and name the right commits.
+  - The test Setup the owner is asked to start as administrator has a made-up name and its own app ID, and it refuses before it writes anything. Checked because of this morning's incident.
+  - Private copy: one outdated sentence about #344 corrected.
+  - **#344** open and clean.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
