@@ -30,7 +30,8 @@ Measured on that PC (build 22, read-only):
    folder covers the rest as well. Subfolders that hold other measured folders are split at once; every
    byte has one key. What the parts are is decided once: a later new subfolder counts as rest, so that
    no byte changes keys and reads as growth. A folder with more than 200 subfolders is not split into
-   them; only what is measured on its own is taken out of it.
+   them; only what is measured on its own is taken out of it. If that cannot be finished either, it is
+   tried again a week later: in every round it would only cost a whole snapshot.
 4. **A third of the time goes to what moves:** the folders whose last two sizes differ most (100 MiB or
    more), each in every second snapshot at most. The rest goes stalest-first as before. More than a
    third would make the full round longer than the 48 h that point 1 allows.

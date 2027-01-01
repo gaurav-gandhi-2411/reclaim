@@ -86,6 +86,8 @@ _PARTS_MAX = 200
 # Key of what is left of a split folder. It lies inside the folder, so every exclusion that covers
 # the folder covers the key, and "*" cannot be a real file name.
 _REST = "*"
+# One that cannot be split either would only use up a whole snapshot: it is tried this often.
+_HOPELESS_EVERY_S = 7 * 86400.0
 _MOVING_SHARE = 1 / 3  # of a snapshot's budget, for the folders that changed most
 _MOVING_MIN = 100 * 1024**2
 # The view's longer periods: newest measurement at most this old, period at most this much longer
@@ -621,6 +623,15 @@ def collect_snapshot(
     snap.sizes.extend(sysfiles)
     kind_rank = {"cache": 0, "scratch": 0, "toplevel": 1}
     walked.sort(key=lambda r: (last_seen.get(norm(r.path), 0.0), kind_rank.get(r.kind, 2), r.path))
+    hopeless = {
+        r.path
+        for r in walked
+        if cut_off.get(norm(r.path), 0) >= SPLIT_AFTER_CUT_OFFS
+        and snap.taken_at - last_seen.get(norm(r.path), 0.0) < _HOPELESS_EVERY_S
+    }
+    if hopeless:
+        walked = [r for r in walked if r.path not in hopeless]
+        snap.complete = False
     newest = max(last_seen.values(), default=0.0)
     moving = [
         r
@@ -1216,7 +1227,7 @@ def older_growth(
         if end is None or now - end[0] > OLDER_END_AGE_S:
             continue
         start = value_at_or_before(ks.points, end[0] - (window_s - OLDER_SHORTER_S))
-        if start is None or end[0] - start[0] > window_s + OLDER_EXTRA_S or end[1] <= start[1]:
+        if start is None or end[0] - start[0] > window_s + OLDER_EXTRA_S:
             continue
         r = ks.root
         row = GrowthRow(r.path, r.kind, r.label, r.project, r.session, end[1] - start[1], end[1])

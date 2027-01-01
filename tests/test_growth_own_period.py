@@ -197,6 +197,62 @@ def test_a_folder_with_very_many_subfolders_gets_no_key_for_each(tmp_path: Path)
     assert keys == {"big", "*", tmp_path.name.lower(), tmp_path.name.lower() + "|total"}
 
 
+def test_a_folder_that_can_neither_be_finished_nor_split_waits_a_week(tmp_path: Path) -> None:
+    disk = Disk(tmp_path)
+    for i in range(growth._PARTS_MAX + 1):
+        disk.files[f"big/d{i}/f"] = 1
+    for i in range(6):
+        disk.files[f"small{i}/f"] = 1
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=230)  # listing it takes 202, the rest 402
+    cut = []
+    for _ in range(40):
+        snap = r.take()
+        cut.append(any(m.partial for m in snap.sizes))
+    assert cut[:4].count(True) >= 3  # twice as a whole, then the rest
+    assert not any(cut[6:40])  # less than a week of snapshots
+    assert not snap.complete  # it is missing, and the snapshot says so
+    assert any(any(m.partial for m in r.take().sizes) for _ in range(8))  # then once more
+    assert set(r.sizes()) == {f"small{i}" for i in range(6)}
+
+
+@pytest.mark.parametrize("command", ["task", "by hand"])
+def test_every_snapshot_is_told_what_the_store_knows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from reclaim import cli, growth_alerts
+
+    db = tmp_path / "growth.sqlite3"
+    path, moved = str(tmp_path / "moved"), 3 * GIB
+    with GrowthStore(db) as store:
+        for n, (size, partial) in enumerate([(0, False), (moved, False), (1, True), (1, True)]):
+            row = growth.Measurement(Root(path, "toplevel", "moved"), size, partial)
+            store.write(growth.Snapshot(NOW + n * 4 * H, 120.0, False, [row]))
+    told: dict[str, object] = {}
+
+    def collect(_env: Environment, **kw: object) -> growth.Snapshot:
+        told.update(kw)
+        return growth.Snapshot(NOW + 99 * H, 120.0, True)
+
+    def env(*_: object) -> Environment:
+        return _env(tmp_path)
+
+    if command == "task":
+        done = growth_alerts.scheduled_snapshot(
+            Config(), db, now=NOW + 99 * H, collect=collect, env_factory=env
+        )
+        assert done == "taken"
+    else:
+        monkeypatch.setattr(growth, "collect_snapshot", collect)
+        monkeypatch.setattr(growth, "environment_from_config", env)
+        config = tmp_path / "config.toml"
+        config.write_text("", encoding="utf-8")
+        args = ["growth", "--config", str(config), "--db", str(db), "snapshot"]
+        assert cli.main([*args, "--index", str(tmp_path / "none.sqlite3")]) == 0
+    key = growth.norm(path)
+    assert (told["cut_off"], told["changes"]) == ({key: 2}, {key: moved})
+    assert told["last_seen"] == {key: NOW + 12 * H}
+
+
 def test_an_unreadable_part_does_not_hold_back_the_rest(tmp_path: Path) -> None:
     disk = Disk(tmp_path)
     _big(disk, "big")
