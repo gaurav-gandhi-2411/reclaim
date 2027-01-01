@@ -28,7 +28,10 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    leaves those out when it opens a path, so `foo.` would exclude or be taken for `foo`; a no-break
    space is kept by Windows and is accepted). The stored path is the folder as written; where that is really
    somewhere else, the answer shows the real place too. Adding one that is already covered changes
-   nothing and says which entry covers it.
+   nothing and says which entry covers it. Covered means by what an entry says: a folder that is
+   covered only through a junction or a short name is written, because the link can be pointed
+   elsewhere. A `%` is written as `[%]`, so a folder named `%TEMP%` does not also exclude what the
+   variable names.
 3. **What may be removed.** Only entries that name one plain folder. Names (`[exclusions]
    project_names`), patterns and `re:` entries are listed as "locked: set in config.toml" and have no
    Remove button; the server refuses them too. Removing needs a second step that names the folder and
@@ -46,7 +49,8 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    so a process that ended in between leaves nothing behind. A hand edit that adds an entry is marked in
    the same way. A marker that cannot be written does not stop the exclusion.
    **Writers:** one at a time, also across processes (a lock on `config.toml.lock`, waited for 5 s, then
-   the change is refused). While the file is held by another program the write waits, and looks again
+   the change is refused; a lock that can never be made, for lack of rights or because a folder has
+   its name, is said at once). While the file is held by another program the write waits, and looks again
    before each try: a change made meanwhile is kept and this change is made on top of it.
 5. **A change made by another process counts as well.** Before each request the server compares the
    file's time and size with what it loaded and reads it again when they differ. The assistant server
@@ -62,8 +66,23 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    - Apply (dashboard, assistant, command line): items moved to the vault or the Recycle Bin are checked
      one by one against the current list right before each move. A permanent delete stops at any added
      exclusion, and looks before every file and folder inside a folder; an item stopped half way is
-     reported as partly removed, with what is gone. A vault copy that is to be purged at once is kept
-     when its folder has been excluded meanwhile.
+     reported as partly removed, with what is gone.
+   - A copy to another drive (a vault on another drive) looks before each file and last before the
+     source is removed. It stops when this item is excluded or the file cannot be read: the copy is
+     taken away, the source is untouched and the item counts as skipped. Removal of the source,
+     once begun, finishes. Restore copies back without this stop.
+   - Purges, the one right after an apply and `purge`, treat the vault copy as what it is: the
+     only copy. Neither starts on an item once any folder was added or the file cannot be read,
+     and both look before every file and folder. A purge that ends after removing a part (a stop,
+     or a file that would not go) is never recorded as purged: the manifest entry gets
+     `vault_lost_entries` and `vault_lost_bytes` (manifest schema 3), and apply, `purge`, undo and
+     the vault list say how much is gone and that the rest is still in the vault.
+   - `purge` keeps an item that is excluded, itself or something in its copy, and purges the
+     others; it says which it kept. This replaces ADR-0001's whole-run abort for the user's own
+     exclusions only. Any other block still aborts the whole run.
+   - The duplicate check (dashboard, assistant, `apply --include-duplicates`) looks at every
+     batch and stops without a result. A growth snapshot lists no further folder, keeps only the
+     drives' figures and is not marked complete.
    - Relocation, "delete old copy": looks before the comparison, during it, and before every
      removal. A stop removes nothing more. A half removed old copy stays in the journal as
      `deleting_old`, which `relocate delete-old` finishes, unless it is excluded itself.
@@ -80,6 +99,34 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
 - What remains: a move past its rename finishes. Undoing a move is not watched (it only brings files
   back). A move started by the assistant server is watched, but the dashboard's answer has no note about
   it. The page has no button for an old copy left in `deleting_old`.
+- Rows inside a folder that was excluded by hand while no process of this app was running stay in
+  the index until the next scan. The candidate list, the duplicate review, the summary and the
+  one-click summary were checked to name nothing inside them, and after a restart the treemap is
+  empty until a scan. Other readers of the index were not checked.
+- While an addition waits for a running scan to stop (up to 20 s), other requests wait too.
+- A change that puts a file of the same size and time back in place, writing into the same file,
+  is not noticed until the next change or start.
+- A process that is killed in the middle of a purge leaves no count of what went: crash recovery
+  calls the copy not purged, and it can be a part of one.
+
+## Who removes files, and who looks first
+
+Every caller of the three removers in `src/` (`purge_expired`, `rmtree_reparse_point_safe`,
+`unlink_clear_readonly`):
+
+| Caller | What it removes | Looks at config.toml |
+| --- | --- | --- |
+| `cli._run_purge` → `purge.purge_expired` | vault copies | yes |
+| `purge.purge_expired` → the two removers | vault copies | yes, per item and inside |
+| `executor.apply_batch`, permanent delete | the user's files | yes, per item and inside |
+| `executor.apply_batch`, purge at once | vault copy | yes, per item and inside |
+| `executor._remove_source_after_copy` (a copy to another drive) | source of a proved copy | last look before it starts, then finishes; restore: no |
+| `executor._atomic_move`, cleanup | our own unfinished copy | no: not the user's data |
+| `executor._discard_redundant_vault_copy` | our copy, byte for byte the source | no: the source stays |
+| `relocate._finish_delete` | old copy after a move | yes, before each removal |
+| `relocate._remove_our_restore`, `_rebuild_restore` | our unfinished copy made by an undo | no: not the user's data |
+| `relocate._discard_target` | the moved copy, once the original is back and compared | no: part of an undo |
+| `agent_artifacts._remove_tree` | git's admin entry of a worktree just vaulted (a copy is kept in the vault) | yes, before it starts |
 - A tool's own clean (npm, pip, uv) that has already started is not interrupted; those tools empty only
   their own cache folders, and a cache that is or contains an excluded folder is not started (ADR-0039).
 - The list in Settings shows names of the user's folders. They stay on the PC; the beta report and the
