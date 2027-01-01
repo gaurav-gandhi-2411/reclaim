@@ -3176,11 +3176,166 @@ async function loadSettingsView() {
 
   // Independent of the category-toggle fetch above (separate endpoint, separate status element)
   // -- fire-and-forget, same "non-fatal status refresh" posture as loadModeStatus elsewhere.
+  loadExclusionSettings();
   loadAnthropicKeyStatus();
   loadNotificationsSettings();
   loadGrowthAlertSettings();
   loadAssistantSetup();
   loadAutoCleanSettings();
+}
+
+// --- ADR-0059: excluded folders. Paths are only ever set as text. -------------------------------
+
+// What a change did, in the words shown under the list.
+export function describeExclusionChange(data, removed) {
+  const parts = [];
+  if (removed) {
+    parts.push(
+      data.covered_by
+        ? `Removed from the list. ${data.folder} stays excluded because of ${data.covered_by}.`
+        : `${data.folder} is no longer excluded. Scans and cleans will look inside it again.`,
+    );
+  } else {
+    parts.push(
+      data.changed
+        ? `${data.folder} is now excluded.`
+        : `${data.folder} was already excluded by ${data.covered_by}. Nothing was changed.`,
+    );
+    if (data.real_place) {
+      parts.push(`The folder is really at ${data.real_place}; that is excluded too.`);
+    }
+  }
+  return [...parts, ...(data.notes ?? [])].join(" ");
+}
+
+function setExclusionStatus(text, isError = false) {
+  const statusEl = document.getElementById("exclusions-status");
+  statusEl.className = isError ? "rc-settings-card-status rc-form-error" : "rc-settings-card-status";
+  statusEl.textContent = text;
+}
+
+function setExclusionFormEnabled(enabled) {
+  document.getElementById("exclusions-input").disabled = !enabled;
+  document.getElementById("exclusions-add-btn").disabled = !enabled;
+}
+
+function renderExclusions(data) {
+  const stateEl = document.getElementById("exclusions-state");
+  const list = document.getElementById("exclusions-list");
+  const locked = Boolean(data.problem);
+  stateEl.innerHTML = "";
+  if (locked) {
+    renderState(stateEl, "error", {
+      title: "The list cannot be changed right now",
+      message: data.problem,
+      actionLabel: "Retry",
+      onAction: loadExclusionSettings,
+    });
+  } else if (data.entries.length === 0) {
+    renderState(stateEl, "empty", {
+      title: "No excluded folders",
+      message: "Add a folder below.",
+    });
+  }
+  list.innerHTML = "";
+  for (const entry of data.entries) {
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "rc-exclusion-path";
+    name.textContent = entry.is_name ? `Any folder named like "${entry.shown}"` : entry.shown;
+    item.appendChild(name);
+    if (entry.removable) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "rc-btn rc-btn-secondary";
+      button.textContent = "Remove";
+      button.setAttribute("aria-label", `Remove ${entry.shown} from the excluded folders`);
+      button.disabled = locked;
+      button.addEventListener("click", () => removeExclusion(entry, button));
+      item.appendChild(button);
+    } else {
+      const note = document.createElement("span");
+      note.className = "rc-meta";
+      note.textContent = "Set in config.toml";
+      item.appendChild(note);
+    }
+    list.appendChild(item);
+  }
+  setExclusionFormEnabled(!locked);
+}
+
+export async function loadExclusionSettings() {
+  const stateEl = document.getElementById("exclusions-state");
+  const form = document.getElementById("exclusions-form");
+  if (!form) return;
+  if (!form.dataset.listenerAttached) {
+    form.dataset.listenerAttached = "true";
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      addExclusion();
+    });
+  }
+  setExclusionFormEnabled(false);
+  document.getElementById("exclusions-list").innerHTML = "";
+  setExclusionStatus("");
+  renderState(stateEl, "loading", { title: "Loading excluded folders…" });
+  try {
+    renderExclusions(await api("/api/settings/exclusions"));
+  } catch (err) {
+    renderState(stateEl, "error", {
+      title: "Could not load the excluded folders",
+      message: err.message,
+      actionLabel: "Retry",
+      onAction: loadExclusionSettings,
+    });
+  }
+}
+
+async function addExclusion() {
+  const input = document.getElementById("exclusions-input");
+  const path = input.value.trim();
+  if (!path) {
+    setExclusionStatus("Type the full path of a folder, for example D:\\Photos.", true);
+    input.focus();
+    return;
+  }
+  setExclusionFormEnabled(false);
+  setExclusionStatus("Saving…");
+  try {
+    const data = await api("/api/settings/exclusions", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+    input.value = "";
+    renderExclusions(data);
+    setExclusionStatus(describeExclusionChange(data, false));
+  } catch (err) {
+    setExclusionFormEnabled(true);
+    setExclusionStatus(err.message, true);
+  }
+  input.focus();
+}
+
+async function removeExclusion(entry, button) {
+  const sure = window.confirm(
+    `Stop excluding ${entry.shown}?\n\nScans and cleans will look inside it again.`,
+  );
+  if (!sure) return;
+  button.disabled = true;
+  setExclusionStatus("Saving…");
+  try {
+    const data = await api("/api/settings/exclusions/remove", {
+      method: "POST",
+      body: JSON.stringify({ entry: entry.entry }),
+    });
+    renderExclusions(data);
+    setExclusionStatus(describeExclusionChange(data, true));
+    // the row and its button are gone: keep the keyboard in the panel
+    document.getElementById("exclusions-input").focus();
+  } catch (err) {
+    button.disabled = false;
+    setExclusionStatus(err.message, true);
+  }
 }
 
 // --- BH5 (2026-08-26 audit): low disk space alert toggle -- R5 shipped with no way for a real

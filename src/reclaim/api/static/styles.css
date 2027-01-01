@@ -692,6 +692,28 @@ a:active {
   gap: var(--rc-space-3);
 }
 
+/* ADR-0059: one excluded folder per row; a long path wraps instead of pushing its button away. */
+.rc-exclusion-list {
+  list-style: none;
+  margin: 0 0 var(--rc-space-3);
+  padding: 0;
+}
+
+.rc-exclusion-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rc-space-3);
+  padding: var(--rc-space-2) 0;
+  border-bottom: 1px solid var(--rc-border);
+}
+
+.rc-exclusion-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--rc-text-sm);
+}
+
 /* --- Quick Clean (one-click, categorically-safe groups only) ----------------------------------- */
 
 .rc-quick-clean {
