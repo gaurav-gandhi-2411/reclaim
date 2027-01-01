@@ -469,6 +469,8 @@ class ItemApplyResultOut(BaseModel):
     # caller of `POST /api/apply` can only detect "silent no-op" by string-matching `error`
     # rather than checking a structured field. Always `False` when `succeeded` is `True`.
     postcondition_verification_failed: bool = False
+    # ADR-0059: set when a purge of the vault copy ended after removing a part of it.
+    vault_copy_note: str | None = None
 
 
 class CategoryBreakdownOut(BaseModel):
@@ -545,6 +547,7 @@ class QuarantineItemOut(BaseModel):
     method: QuarantineMethod
     restored: bool
     restored_at: float | None
+    note: str | None = None  # ADR-0059: the vault copy is incomplete
 
 
 class QuarantineBatchOut(BaseModel):
@@ -622,6 +625,7 @@ class RestoreItemOut(BaseModel):
     already_restored: bool
     error: str | None
     restore_unsupported: bool = False
+    incomplete: str | None = None  # ADR-0059: only this part was left to restore
 
 
 class RestoreResponse(BaseModel):

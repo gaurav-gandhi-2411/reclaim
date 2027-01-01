@@ -98,6 +98,11 @@ class ExclusionWatch:
             raise ExclusionStopError(reason)
 
     @property
+    def newer_list(self) -> object:
+        """Changes identity whenever a newer list was read."""
+        return self._newer
+
+    @property
     def newer_patterns(self) -> tuple[str, ...] | None:
         """The newest list that could be read, once folders were added; else None."""
         return None if self._newer is None else self._newer.exclusion_patterns

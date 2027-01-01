@@ -910,6 +910,7 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
             skipped_by_reason=dict(
                 Counter(item.skip_reason for item in response.items if item.skip_reason)
             ),
+            partly_removed_vault_copies=sum(1 for item in response.items if item.vault_copy_note),
         )
         _finish_quietly(approval_id, status="executed", result=result.model_dump())
         return result

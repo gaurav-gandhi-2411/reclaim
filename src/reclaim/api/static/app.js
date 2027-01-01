@@ -1393,14 +1393,12 @@ function renderQuickCleanResult(container, report) {
     `${report.files_failed} failed.`;
   panel.appendChild(detail);
 
-  const failures = report.items.filter((item) => !item.succeeded);
+  const failures = report.items.filter((item) => !item.succeeded || item.vault_copy_note);
   if (failures.length > 0) {
     const failList = document.createElement("ul");
     for (const item of failures) {
       const li = document.createElement("li");
-      li.textContent = item.skip_reason
-        ? `SKIPPED: ${item.path} — ${item.skip_reason}`
-        : `FAILED: ${item.path} — ${item.error}`;
+      li.textContent = applyItemLine(item);
       failList.appendChild(li);
     }
     panel.appendChild(failList);
@@ -2661,6 +2659,13 @@ function applyReportBytesPhrase(report) {
   return parts.join(" ");
 }
 
+function applyItemLine(item) {
+  if (item.vault_copy_note) return `PARTLY REMOVED: ${item.path} — ${item.vault_copy_note}`;
+  return item.skip_reason
+    ? `SKIPPED: ${item.path} — ${item.skip_reason}`
+    : `FAILED: ${item.path} — ${item.error}`;
+}
+
 function renderApplyReport(container, report) {
   container.innerHTML = "";
   const panel = document.createElement("div");
@@ -2703,14 +2708,12 @@ function renderApplyReport(container, report) {
     panel.appendChild(disk);
   }
 
-  const failures = report.items.filter((item) => !item.succeeded);
+  const failures = report.items.filter((item) => !item.succeeded || item.vault_copy_note);
   if (failures.length > 0) {
     const failList = document.createElement("ul");
     for (const item of failures) {
       const li = document.createElement("li");
-      li.textContent = item.skip_reason
-        ? `SKIPPED: ${item.path} — ${item.skip_reason}`
-        : `FAILED: ${item.path} — ${item.error}`;
+      li.textContent = applyItemLine(item);
       failList.appendChild(li);
     }
     panel.appendChild(failList);
@@ -3096,6 +3099,13 @@ function renderBatchList(batches) {
       card.appendChild(blocked);
     }
 
+    for (const item of (batch.items ?? []).filter((each) => each.note)) {
+      const note = document.createElement("p");
+      note.className = "rc-restore-blocked";
+      note.textContent = `${item.original_path}: ${item.note}`;
+      card.appendChild(note);
+    }
+
     list.appendChild(card);
   }
 }
@@ -3106,6 +3116,12 @@ export function renderRestoreFailures(report) {
   const failed = (report?.items ?? []).filter((item) => !item.succeeded && !item.restore_unsupported);
   const box = document.getElementById("restore-failures");
   box.replaceChildren();
+  for (const item of (report?.items ?? []).filter((each) => each.incomplete)) {
+    const note = document.createElement("p");
+    note.className = "rc-restore-blocked";
+    note.textContent = `${item.original_path}: ${item.incomplete}`;
+    box.appendChild(note);
+  }
   if (failed.length === 0) return;
   const title = document.createElement("p");
   title.className = "rc-restore-blocked";

@@ -1444,6 +1444,8 @@ def _run_apply(args: argparse.Namespace) -> int:
             )
         elif not item.succeeded:
             print(f"  FAILED: {item.path} — {item.error}", file=sys.stderr)  # noqa: T201
+        elif item.vault_copy_note is not None:
+            print(f"  PARTLY REMOVED: {item.path} — {item.vault_copy_note}", file=sys.stderr)  # noqa: T201
     return 0 if report.files_failed == 0 else 1
 
 
@@ -2328,6 +2330,8 @@ def _run_undo(args: argparse.Namespace) -> int:
         f"unsupported={report.files_unsupported} bytes_restored={report.bytes_restored}"
     )
     for item in report.items:
+        if item.incomplete is not None:
+            print(f"  INCOMPLETE: {item.original_path} — {item.incomplete}", file=sys.stderr)  # noqa: T201
         if item.restore_unsupported:
             print(f"  SKIPPED (not restorable): {item.original_path} — {item.error}")  # noqa: T201
         elif not item.succeeded:
@@ -2345,9 +2349,11 @@ def _run_purge(args: argparse.Namespace) -> int:
     config_path: Path = args.config
     mode_log: Path = args.mode_log if args.mode_log is not None else DEFAULT_MODE_LOG_PATH
     live_mode = current_mode(mode_log)
+    signature = config_signature(config_path)
     config = _load_config_or_none("purge", config_path, mode=live_mode, effective=True)
     if config is None:
         return 1
+    watch = ExclusionWatch(config_path, config, signature)  # before any pattern is read
     safety = SafetyValidator(config)
 
     if args.apply:
@@ -2366,6 +2372,7 @@ def _run_purge(args: argparse.Namespace) -> int:
             only_rebuildable=args.rebuildable_only,
             mode=live_mode,
             on_progress=_cli_progress_printer("purge"),
+            watch=watch,
         )
     except (SafetyInvariantError, SafeModeViolationError) as exc:
         print(f"{COMMAND_NAME} purge: {exc}", file=sys.stderr)  # noqa: T201
@@ -2376,7 +2383,12 @@ def _run_purge(args: argparse.Namespace) -> int:
         f"{COMMAND_NAME} purge [{mode}] processed={report.files_processed} "
         f"succeeded={report.files_succeeded} failed={report.files_failed} "
         f"bytes_freed={report.bytes_freed}"
+        + (f" kept={report.files_kept}" if report.files_kept else "")
     )
+    if report.stopped is not None:
+        print(  # noqa: T201
+            f"{COMMAND_NAME} purge: {report.stopped}. Run the purge again.", file=sys.stderr
+        )
     if report.stale_count > 0:
         print(  # noqa: T201
             f"  stale (original path re-occupied, never restorable): "
@@ -2392,9 +2404,11 @@ def _run_purge(args: argparse.Namespace) -> int:
     for item in report.items:
         if item.succeeded and item.stale:
             print(f"  STALE: {item.original_path} (original path re-occupied)")  # noqa: T201
+        elif item.kept:
+            print(f"  KEPT: {item.original_path} — {item.error}")  # noqa: T201
         elif not item.succeeded:
             print(f"  FAILED: {item.original_path} — {item.error}", file=sys.stderr)  # noqa: T201
-    return 0 if report.files_failed == 0 else 1
+    return 0 if report.files_failed == 0 and report.stopped is None else 1
 
 
 def _run_recover(args: argparse.Namespace) -> int:

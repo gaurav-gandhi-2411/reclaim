@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import msvcrt
 import os
@@ -265,7 +266,7 @@ ManifestOperation = Literal["apply", "restore", "purge"]
 # needed; the one existing fresh-construction call site (`apply_batch`'s intent-entry) passes this
 # constant explicitly rather than relying on the field's own default, precisely so the two can
 # diverge (see `QuarantineManifestEntry.schema_version`'s own comment for why).
-QUARANTINE_MANIFEST_SCHEMA_VERSION = 2
+QUARANTINE_MANIFEST_SCHEMA_VERSION = 3
 
 
 class QuarantineManifestEntry(BaseModel):
@@ -387,6 +388,10 @@ class QuarantineManifestEntry(BaseModel):
     # literal) and `read_manifest_entries` warns (never raises) on any entry whose recorded
     # version is newer than the code knows.
     schema_version: int = Field(default=1)
+    # Schema v3 (ADR-0059): what a purge that ended early had already removed from the vault copy.
+    # The entry stays vaulted and restorable, but is no longer whole.
+    vault_lost_entries: int = 0
+    vault_lost_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,8 +435,10 @@ class ItemApplyResult:
     # can do so. Always `False` when `succeeded` is `True`.
     postcondition_verification_failed: bool = False
     # ADR-0059: a permanent delete of a folder that was stopped part-way: the bytes that are gone.
-    # `succeeded` is False, and they count as freed.
+    # `succeeded` is False, and they count as freed. With `vault_copy_note` set, `succeeded` is
+    # True: they are gone from the vault copy of a purge that ended early.
     partly_removed_bytes: int = 0
+    vault_copy_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -501,6 +508,8 @@ class RestoreItemResult:
     # error, a destination collision) that's actually worth investigating. Always `False` when
     # `succeeded` is `True`.
     restore_unsupported: bool = False
+    # ADR-0059: set when part of the vault copy had already been purged; `size_bytes` is the rest.
+    incomplete: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -781,6 +790,45 @@ def _hold_tree(top: str, held: list[_HeldFolder]) -> None:
         held.append(folder)
 
 
+def incomplete_copy_note(entry: QuarantineManifestEntry) -> str | None:
+    """What to tell the user about a vault copy that a purge removed a part of; else None."""
+    if not entry.vault_lost_entries:
+        return None
+    return (
+        f"incomplete: {entry.vault_lost_entries} files and folders ({entry.vault_lost_bytes} "
+        "bytes) of it were permanently removed when a purge of it ended early; the rest is all "
+        "that is left"
+    )
+
+
+def _record_stopped_purge(
+    manifest_fh: TextIO,
+    intent_entry: QuarantineManifestEntry,
+    removal: Removal | None,
+    why: str,
+) -> str:
+    """Closes a purge that ended early; the entry is never marked purged. When files of the copy
+    are gone, a second `done` line says how many: undo and the vault list read that one. Returns
+    what to tell the user."""
+    lost: dict[str, object] = {}
+    if removal is not None and removal.entries:
+        lost = {
+            "vault_lost_entries": intent_entry.vault_lost_entries + removal.entries,
+            "vault_lost_bytes": intent_entry.vault_lost_bytes + removal.bytes,
+        }
+    _append_and_sync(
+        manifest_fh,
+        intent_entry.model_copy(update={**lost, "phase": "aborted", "failure_reason": why}),
+    )
+    if not lost or removal is None:
+        return why
+    _append_and_sync(manifest_fh, intent_entry.model_copy(update={**lost, "phase": "done"}))
+    return (
+        f"partly removed: {why}; {removal.entries} files and folders ({removal.bytes} bytes) of "
+        "the vault copy are gone, the rest is still in the vault"
+    )
+
+
 def _remove_held_file(path: str, removal: Removal | None) -> None:
     size = 0
     if removal is not None:
@@ -898,6 +946,7 @@ def _atomic_move(
     is_dir: bool,
     allow_copy_fallback: bool = True,
     hold_waits: Iterable[float] | None = None,
+    look: Callable[[], None] | None = None,
 ) -> None:
     r"""Moves `src` to `dst` with an "either fully succeeds, or `src` is left completely
     untouched with zero orphaned debris at `dst`" guarantee — never a partial state, and never
@@ -923,6 +972,10 @@ def _atomic_move(
     `hold_waits` (a restore passes it): a rename that Windows refuses because something under `src`
     is open is tried again after each of these waits (ADR-0048). If it is still refused, the error
     is raised and nothing is copied: `src` stays whole where it is.
+
+    `look` (ADR-0059) raises to end a copy: before each file, and last before the source is
+    removed. The copy is taken away again and `src` is untouched. The removal of the source, once
+    begun, finishes. A rename is one step and does not look.
     """
     require_loaded("move a folder")
     assert_not_real_profile_under_pytest(src, operation="move away")
@@ -1009,11 +1062,30 @@ def _atomic_move(
         raise
     dst_is_ours[0] = True
 
+    def _copy_looking(source: str, target: str) -> object:
+        if look is not None:
+            look()
+        return shutil.copy2(source, target)
+
+    def _last_look() -> None:
+        if look is None:
+            return
+        try:
+            look()
+        except Exception:
+            _cleanup_dst_and_empty_parent()
+            raise
+
     def _copy_verify_remove() -> None:
         if is_dir:
             try:
                 pre_stats = _tree_stats(long_src)
-                shutil.copytree(long_src, long_dst, dirs_exist_ok=True)
+                if look is None:
+                    shutil.copytree(long_src, long_dst, dirs_exist_ok=True)
+                else:
+                    shutil.copytree(
+                        long_src, long_dst, dirs_exist_ok=True, copy_function=_copy_looking
+                    )
             except Exception:
                 _cleanup_dst_and_empty_parent()
                 raise
@@ -1031,11 +1103,12 @@ def _atomic_move(
             # hitting this cross-volume copy fallback). Plain `shutil.rmtree` would silently no-op
             # on that case (see this module's K2b section comment above
             # `rmtree_reparse_point_safe`).
+            _last_look()
             _remove_source_after_copy(src, dst, long_src, is_dir=True)
         else:
             try:
                 pre_size = os.path.getsize(long_src)  # noqa: PTH202
-                shutil.copy2(long_src, long_dst)
+                _copy_looking(long_src, long_dst)
             except Exception:
                 _cleanup_dst_and_empty_parent()
                 raise
@@ -1046,6 +1119,7 @@ def _atomic_move(
                     f"copy size mismatch moving {src} -> {dst}: source {pre_size} bytes, "
                     f"destination {post_size} bytes"
                 )
+            _last_look()
             _remove_source_after_copy(src, dst, long_src, is_dir=False)
 
     try:
@@ -1144,13 +1218,22 @@ def _is_moved_not_freed(item: ItemApplyResult) -> bool:
     return item.method in ("recycle_bin", "vault") and not item.synchronously_purged
 
 
+def _moved_bytes(item: ItemApplyResult) -> int:
+    if not item.succeeded or not _is_moved_not_freed(item):
+        return 0
+    return max(0, item.size_bytes - item.partly_removed_bytes)
+
+
 def _category_breakdown(items: Sequence[ItemApplyResult]) -> dict[str, CategoryBreakdown]:
     breakdown: dict[str, CategoryBreakdown] = {}
     for item in items:
         if not item.succeeded and not item.partly_removed_bytes:
             continue
-        moved = item.size_bytes if item.succeeded and _is_moved_not_freed(item) else 0
-        freed = item.size_bytes - moved if item.succeeded else item.partly_removed_bytes
+        moved = _moved_bytes(item)
+        if item.succeeded and not _is_moved_not_freed(item):
+            freed = item.size_bytes
+        else:
+            freed = item.partly_removed_bytes
         existing = breakdown.get(item.category)
         if existing is None:
             breakdown[item.category] = CategoryBreakdown(
@@ -2090,6 +2173,60 @@ def _stopped_delete_result(
     )
 
 
+def _move_look(watch: ExclusionWatch, candidate: Candidate) -> Callable[[], None]:
+    """For a move that copies: raises once `candidate` must stay where it is. The folder is only
+    asked about again when the list has changed."""
+    asked: object = None
+
+    def look() -> None:
+        nonlocal asked
+        why = watch.stop_reason()
+        if why is None or (why == "added" and watch.newer_list is asked):
+            return
+        if watch.skip_reason(candidate.path, is_dir=candidate.is_dir) is not None:
+            raise ExclusionStopError(why)
+        asked = watch.newer_list
+
+    return look
+
+
+def _stopped_move_result(
+    candidate: Candidate,
+    stop: ExclusionStopError,
+    intent_entry: QuarantineManifestEntry,
+    manifest_fh: TextIO,
+) -> ItemApplyResult:
+    """A move to another drive that the exclusions stopped while it copied: nothing moved."""
+    _append_and_sync(
+        manifest_fh, _failed_manifest_entry(intent_entry, str(stop), keep_vault_copy=False)
+    )
+    logger.info("executor.apply_move_stopped", path=str(candidate.path), reason=stop.reason)
+    return ItemApplyResult(
+        path=candidate.path,
+        category=candidate.category,
+        category_group=candidate.category_group,
+        size_bytes=candidate.size_bytes,
+        tier=candidate.tier,
+        method="vault",
+        succeeded=False,
+        error=None,
+        vault_path=None,
+        skip_reason=(
+            "settings_file_unreadable"
+            if stop.reason == "unreadable"
+            else "excluded_during_this_run"
+        ),
+    )
+
+
+def _repo_guard(safety: SafetyValidator, watch: ExclusionWatch | None) -> Callable[[Path], bool]:
+    """`agent_artifacts.repo_guard`, also against the exclusions as they are now."""
+    guard = agent_artifacts.repo_guard(safety)
+    if watch is None:
+        return guard
+    return lambda repo: watch.skip_reason(repo, is_dir=True) is not None or guard(repo)
+
+
 def _verify_apply_postcondition(
     original_path: Path, *, item_method: QuarantineMethod, vault_path: Path | None
 ) -> str | None:
@@ -2493,7 +2630,14 @@ def apply_batch(
             try:
                 if item_method == "vault":
                     resolved_vault_path = _require_vault_path(vault_path)
-                    _atomic_move(
+                    move = (
+                        _atomic_move
+                        if exclusion_watch is None
+                        else functools.partial(
+                            _atomic_move, look=_move_look(exclusion_watch, candidate)
+                        )
+                    )
+                    move(
                         candidate.path,
                         resolved_vault_path,
                         is_dir=candidate.is_dir,
@@ -2520,7 +2664,10 @@ def apply_batch(
                         if removal is not None:
                             removal.look()
                         unlink_clear_readonly(long_path(candidate.path))
-            except ExclusionStopError as exc:  # ADR-0059: only a permanent delete raises it
+            except ExclusionStopError as exc:  # ADR-0059: a permanent delete, or a copy
+                if item_method == "vault":
+                    items.append(_stopped_move_result(candidate, exc, intent_entry, manifest_fh))
+                    continue
                 items.append(
                     _stopped_delete_result(
                         candidate, exc, removal or Removal(lambda: None), intent_entry, manifest_fh
@@ -2649,7 +2796,7 @@ def apply_batch(
                 note = agent_artifacts.after_vault_move(
                     candidate.path,
                     _require_vault_path(vault_path),
-                    repo_excluded=agent_artifacts.repo_guard(safety),
+                    repo_excluded=_repo_guard(safety, exclusion_watch),
                 )
                 if note is not None:
                     logger.warning(
@@ -2695,10 +2842,9 @@ def apply_batch(
                 purge_vault_path = vault_done_entry.vault_path
                 if purge_vault_path is None:  # unreachable: only "vault" entries were collected
                     continue
-                # ADR-0059: excluded since it was moved: the copy stays in the vault, restorable.
-                if exclusion_watch is not None and exclusion_watch.skip_reason(
-                    vault_done_entry.original_path, is_dir=vault_done_entry.is_dir
-                ):
+                # ADR-0059: as a permanent delete, it does not start once a folder was added or
+                # config.toml cannot be used: the copy stays in the vault, whole.
+                if exclusion_watch is not None and exclusion_watch.stop_reason() is not None:
                     logger.info(
                         "executor.apply_synchronous_purge_left",
                         path=str(vault_done_entry.original_path),
@@ -2712,18 +2858,24 @@ def apply_batch(
                     }
                 )
                 _append_and_sync(manifest_fh, purge_intent)
+                removal = None if exclusion_watch is None else Removal(exclusion_watch.check)
                 try:
                     if vault_done_entry.is_dir:
                         # K2b: a vaulted candidate whose `os.rename` succeeded (the common,
                         # same-volume case in `_atomic_move`) moves a reparse point AS a reparse
                         # point -- so `purge_vault_path` can itself be a junction here. Plain
                         # `shutil.rmtree` would silently no-op on that case.
-                        rmtree_reparse_point_safe(long_path(purge_vault_path))
+                        if removal is None:
+                            rmtree_reparse_point_safe(long_path(purge_vault_path))
+                        else:
+                            rmtree_reparse_point_safe(long_path(purge_vault_path), removal)
                     else:
+                        if removal is not None:
+                            removal.look()
                         unlink_clear_readonly(long_path(purge_vault_path))
                     # ADR-0047: purged only if the vault copy is provably gone.
                     verify_removed(long_path(purge_vault_path), "the synchronous vault purge")
-                except OSError as exc:
+                except (OSError, ExclusionStopError) as exc:
                     # Not a failure of the apply itself -- the item is still validly vaulted and
                     # restorable; it simply stays a normal, retention_days=0 vault entry,
                     # eligible for the next `reclaim purge` run same as before this fix existed.
@@ -2733,9 +2885,13 @@ def apply_batch(
                         vault_path=str(purge_vault_path),
                         error=str(exc),
                     )
-                    _append_and_sync(
-                        manifest_fh, purge_intent.model_copy(update={"phase": "aborted"})
-                    )
+                    why = _record_stopped_purge(manifest_fh, purge_intent, removal, str(exc))
+                    if removal is not None and removal.entries:
+                        items[item_index] = replace(
+                            items[item_index],
+                            vault_copy_note=why,
+                            partly_removed_bytes=removal.bytes,
+                        )
                     continue
                 except RealProfileAccessError:
                     # Same as the apply loop's refusal handler: pre-mutation, close, re-raise.
@@ -2792,7 +2948,7 @@ def apply_batch(
         disk_free_delta_bytes=disk_free_delta,
         synchronously_purged_count=len(purged_items),
         bytes_synchronously_purged=sum(item.size_bytes for item in purged_items),
-        bytes_moved=sum(item.size_bytes for item in succeeded_items if _is_moved_not_freed(item)),
+        bytes_moved=sum(_moved_bytes(item) for item in items),
     )
 
 
@@ -3165,6 +3321,17 @@ def restore_batch(
         if manifest_fh is not None:
             _close_manifest_for_sync(manifest_fh)
 
+    lost = {e.original_path: e for e in vault_entries if e.vault_lost_entries}
+    items = [
+        replace(
+            item,
+            size_bytes=max(0, item.size_bytes - lost[item.original_path].vault_lost_bytes),
+            incomplete=incomplete_copy_note(lost[item.original_path]),
+        )
+        if item.original_path in lost
+        else item
+        for item in items
+    ]
     succeeded_items = [item for item in items if item.succeeded]
     unsupported_items = [item for item in items if item.restore_unsupported]
     failed_items = [item for item in items if not item.succeeded and not item.restore_unsupported]

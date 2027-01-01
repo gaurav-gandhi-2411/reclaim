@@ -10,6 +10,7 @@ from pathlib import Path
 
 import structlog
 
+from reclaim.exclusion_watch import STOP_DETAIL, ExclusionStopError, ExclusionWatch
 from reclaim.executor import (
     _HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_MANIFEST_PATH,
@@ -17,12 +18,14 @@ from reclaim.executor import (
     CategoryBreakdown,
     ProgressCallback,
     QuarantineManifestEntry,
+    Removal,
     SafeModeViolationError,
     SafetyInvariantError,
     _append_and_sync,
     _close_manifest_for_sync,
     _due,
     _open_manifest_for_sync,
+    _record_stopped_purge,
     fold_latest_manifest_entries,
     long_path,
     rmtree_reparse_point_safe,
@@ -30,7 +33,12 @@ from reclaim.executor import (
 )
 from reclaim.fsverify import verify_removed
 from reclaim.models import REBUILDABLE_CATEGORY_GROUPS, FileRecord, Mode, Verdict
-from reclaim.safety import UNREADABLE_PREFIX, SafetyValidator
+from reclaim.safety import (
+    REASON_USER_DENY_LIST,
+    REASON_USER_EXCLUSION,
+    UNREADABLE_PREFIX,
+    SafetyValidator,
+)
 from reclaim.safety_env import RealProfileAccessError
 
 logger = structlog.get_logger(__name__)
@@ -52,6 +60,10 @@ class PurgeItemResult:
     # via genuine `retention_until` expiry. Surfaced so a report never conflates "this expired
     # normally" with "this was dead weight from the moment something else took its place."
     stale: bool = False
+    # ADR-0059: left in the vault on purpose (excluded, or the run was stopped): not a failure.
+    kept: bool = False
+    # Bytes gone from a vault copy whose purge ended early.
+    partly_removed_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +91,9 @@ class PurgeReport:
     disk_free_before_bytes: int | None
     disk_free_after_bytes: int | None
     disk_free_delta_bytes: int | None
+    files_kept: int = 0
+    # ADR-0059: why the run stopped before it was done; None when it did not.
+    stopped: str | None = None
 
 
 def _is_stale_original_reoccupied(entry: QuarantineManifestEntry) -> bool:
@@ -208,6 +223,7 @@ def purge_expired(
     only_rebuildable: bool = False,
     mode: Mode = Mode.POWER,
     on_progress: ProgressCallback | None = None,
+    watch: ExclusionWatch | None = None,
 ) -> PurgeReport:
     """Permanently deletes vaulted items (`method="vault"` manifest entries) whose retention
     window has passed, OR whose `original_path` is now stale (ADR-0005: re-occupied by
@@ -252,7 +268,13 @@ def purge_expired(
     against a `FileRecord` reconstructed from the manifest's own recorded fields (see
     `_fresh_record_for_purge` for what this can and can't catch) using `safety` — which must be
     built from the *live* config, there is no default. Any single fresh `Verdict.BLOCKED`
-    aborts the *entire* purge run, deleting nothing.
+    aborts the *entire* purge run, deleting nothing -- except a block that is the user's own
+    exclusion, on the entry or on something in its copy: that one item is kept and the others
+    are purged (ADR-0059).
+
+    `watch` (ADR-0059) is looked at before each item and before each file and folder in it. Once a
+    folder was added to the exclusions, or config.toml cannot be used, nothing more is purged.
+    Build it before `safety`.
     """
     if mode == Mode.SAFE:
         raise SafeModeViolationError(
@@ -275,11 +297,15 @@ def purge_expired(
 
     blocked: list[str] = []
     unchecked: dict[Path, str] = {}
-    for entry, _stale in eligible:
+    excluded: dict[int, str] = {}  # position in `eligible` -> why it stays
+    for position, (entry, _stale) in enumerate(eligible):
         # Not what is at the old path now, if anything: that is not what is about to be deleted.
         result = safety.evaluate(_fresh_record_for_purge(entry), look_inside=False)
         if result.verdict == Verdict.BLOCKED:
-            blocked.append(f"{entry.original_path} ({result.reason_code})")
+            if result.reason_code in (REASON_USER_DENY_LIST, REASON_USER_EXCLUSION):
+                excluded[position] = "kept: it is excluded in your settings"
+            else:
+                blocked.append(f"{entry.original_path} ({result.reason_code})")
         elif entry.is_dir and entry.vault_path is not None:
             # What is about to go for good is the vault copy: something in it may have been
             # excluded since.
@@ -289,7 +315,7 @@ def purge_expired(
                 # one such folder must not keep the rest of the vault from being emptied.
                 unchecked[entry.vault_path] = hit
             elif hit is not None:
-                blocked.append(f"{entry.original_path} (holds a match of {hit})")
+                excluded[position] = f"kept: something in it is excluded (matches {hit})"
     if blocked:
         raise SafetyInvariantError(
             f"purge_expired's pre-purge safety re-check found {len(blocked)} purge-eligible "
@@ -307,6 +333,21 @@ def purge_expired(
     manifest_fh = _open_manifest_for_sync(resolved_manifest_path) if apply and eligible else None
     total_eligible = len(eligible)
     last_heartbeat = time.monotonic()
+    stopped: str | None = None
+
+    def kept(entry: QuarantineManifestEntry, stale: bool, why: str) -> PurgeItemResult:
+        return PurgeItemResult(
+            original_path=entry.original_path,
+            vault_path=entry.vault_path,
+            category=entry.category,
+            category_group=entry.category_group,
+            size_bytes=max(0, entry.size_bytes - entry.vault_lost_bytes),
+            succeeded=False,
+            error=why,
+            stale=stale,
+            kept=True,
+        )
+
     try:
         for index, (entry, stale) in enumerate(eligible, start=1):
             # fix/apply-progress-feedback: interval-gated, not per-item (see
@@ -342,6 +383,11 @@ def purge_expired(
                 )
                 continue
             vault_path = entry.vault_path
+            size_left = max(0, entry.size_bytes - entry.vault_lost_bytes)
+
+            if index - 1 in excluded:
+                items.append(kept(entry, stale, excluded[index - 1]))
+                continue
 
             if vault_path in unchecked:
                 logger.warning(
@@ -371,12 +417,18 @@ def purge_expired(
                         vault_path=vault_path,
                         category=entry.category,
                         category_group=entry.category_group,
-                        size_bytes=entry.size_bytes,
+                        size_bytes=size_left,
                         succeeded=True,
                         error=None,
                         stale=stale,
                     )
                 )
+                continue
+
+            why_stop = None if watch is None else watch.stop_reason()
+            if why_stop is not None:
+                stopped = STOP_DETAIL[why_stop]
+                items.append(kept(entry, stale, f"kept: {stopped}"))
                 continue
 
             if manifest_fh is None:  # unreachable: opened above whenever apply=True and eligible
@@ -389,6 +441,7 @@ def purge_expired(
                 update={"phase": "intent", "intent_id": uuid.uuid4().hex, "operation": "purge"}
             )
             _append_and_sync(manifest_fh, intent_entry)
+            removal = None if watch is None else Removal(watch.check)
 
             try:
                 if entry.is_dir:
@@ -398,30 +451,37 @@ def purge_expired(
                     # plain `shutil.rmtree` silently no-ops on that case; see
                     # `executor.rmtree_reparse_point_safe`'s own module comment for the full
                     # reproduction.
-                    rmtree_reparse_point_safe(long_path(vault_path))
+                    if removal is None:
+                        rmtree_reparse_point_safe(long_path(vault_path))
+                    else:
+                        rmtree_reparse_point_safe(long_path(vault_path), removal)
                 else:
+                    if removal is not None:
+                        removal.look()
                     unlink_clear_readonly(long_path(vault_path))
                 # ADR-0047: purged only if the vault copy is provably gone. A delete that raised
                 # nothing but left the entry is a FAILED item: intent aborted, bytes not freed.
                 verify_removed(long_path(vault_path), "the vault purge")
-            except OSError as exc:
+            except (OSError, ExclusionStopError) as exc:
                 logger.warning("purge.item_failed", path=str(vault_path), error=str(exc))
-                _append_and_sync(
-                    manifest_fh,
-                    intent_entry.model_copy(
-                        update={"phase": "aborted", "failure_reason": str(exc)}
-                    ),
-                )
+                why = _record_stopped_purge(manifest_fh, intent_entry, removal, str(exc))
+                gone = 0 if removal is None else removal.bytes
+                if isinstance(exc, ExclusionStopError):
+                    stopped = STOP_DETAIL[exc.reason]
+                    if removal is None or not removal.entries:  # whole: kept, not failed
+                        items.append(kept(entry, stale, f"kept: {stopped}"))
+                        continue
                 items.append(
                     PurgeItemResult(
                         original_path=entry.original_path,
                         vault_path=vault_path,
                         category=entry.category,
                         category_group=entry.category_group,
-                        size_bytes=entry.size_bytes,
+                        size_bytes=size_left,
                         succeeded=False,
-                        error=str(exc),
+                        error=why,
                         stale=stale,
+                        partly_removed_bytes=gone,
                     )
                 )
                 continue
@@ -447,7 +507,7 @@ def purge_expired(
                     vault_path=vault_path,
                     category=entry.category,
                     category_group=entry.category_group,
-                    size_bytes=entry.size_bytes,
+                    size_bytes=size_left,
                     succeeded=True,
                     error=None,
                     stale=stale,
@@ -467,7 +527,7 @@ def purge_expired(
     )
 
     succeeded_items = [item for item in items if item.succeeded]
-    failed_items = [item for item in items if not item.succeeded]
+    failed_items = [item for item in items if not item.succeeded and not item.kept]
     stale_succeeded_items = [item for item in succeeded_items if item.stale]
     return PurgeReport(
         apply=apply,
@@ -479,9 +539,12 @@ def purge_expired(
         files_failed=len(failed_items),
         stale_count=len(stale_succeeded_items),
         stale_bytes=sum(item.size_bytes for item in stale_succeeded_items),
-        bytes_freed=sum(item.size_bytes for item in succeeded_items),
+        bytes_freed=sum(item.size_bytes for item in succeeded_items)
+        + sum(item.partly_removed_bytes for item in items),
         category_breakdown=_category_breakdown(items),
         disk_free_before_bytes=disk_free_before,
         disk_free_after_bytes=disk_free_after,
         disk_free_delta_bytes=disk_free_delta,
+        files_kept=sum(1 for item in items if item.kept),
+        stopped=stopped,
     )

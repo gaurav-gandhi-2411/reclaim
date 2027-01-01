@@ -135,6 +135,7 @@ from reclaim.executor import (
     RestoreReport,
     SafeModeViolationError,
     apply_batch,
+    incomplete_copy_note,
     read_manifest_entries,
     resolve_restorable_entries,
     restore_batch,
@@ -1872,6 +1873,7 @@ def _apply_response(report: BatchApplyReport) -> ApplyResponse:
             skip_reason=item.skip_reason,
             synchronously_purged=item.synchronously_purged,
             postcondition_verification_failed=item.postcondition_verification_failed,
+            vault_copy_note=item.vault_copy_note,
         )
         for item in report.items
     ]
@@ -2508,11 +2510,16 @@ def _direct_delete_restore_message(count: int) -> str:
     )
 
 
+def _bytes_left(entry: QuarantineManifestEntry) -> int:
+    return max(0, entry.size_bytes - entry.vault_lost_bytes)
+
+
 def _quarantine_item_out(entry: QuarantineManifestEntry) -> QuarantineItemOut:
     return QuarantineItemOut(
         original_path=entry.original_path.as_posix(),
-        size_bytes=entry.size_bytes,
-        size_human=format_bytes(entry.size_bytes),
+        size_bytes=_bytes_left(entry),
+        size_human=format_bytes(_bytes_left(entry)),
+        note=incomplete_copy_note(entry),
         category=entry.category,
         category_group=entry.category_group,
         rationale=entry.rationale,
@@ -2587,7 +2594,7 @@ def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
         vault_entries = [e for e in batch_entries if e.method == "vault"]
         recycle_bin_entries = [e for e in batch_entries if e.method == "recycle_bin"]
         direct_delete_entries = [e for e in batch_entries if e.method == "direct_delete"]
-        bytes_total = sum(e.size_bytes for e in batch_entries)
+        bytes_total = sum(_bytes_left(e) for e in batch_entries)
         if vault_entries:
             # `restore_batch` (ADR-0004) restores every vault entry in a batch even if it also
             # contains direct_delete/recycle_bin entries — those are reported per-item as
@@ -2630,6 +2637,7 @@ def restore_response(report: RestoreReport) -> RestoreResponse:
             already_restored=item.already_restored,
             error=item.error,
             restore_unsupported=item.restore_unsupported,
+            incomplete=item.incomplete,
         )
         for item in report.items
     ]
