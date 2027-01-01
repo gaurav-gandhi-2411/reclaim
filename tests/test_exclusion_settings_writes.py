@@ -156,3 +156,13 @@ def test_spaces_and_quotes_around_the_whole_path_are_still_taken_off(tmp_path: P
     folder = _folder(tmp_path)
 
     assert add_excluded_folder(config_path, f'  "{folder}"  \r\n').folder == folder.as_posix()
+
+
+def test_the_places_of_a_pattern_are_worked_out_once() -> None:
+    """They are asked for at every path: without the cache each look reads the text again."""
+    from reclaim.exclusion_locations import _places
+
+    _places("C:/made-up/only-in-this-test")
+    hits = _places.cache_info().hits
+    _places("C:/made-up/only-in-this-test")
+    assert _places.cache_info().hits == hits + 1
