@@ -780,6 +780,11 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - The pack's step now says which line, makes a copy first, and ends with a check by me.
   - **#344** open and clean; #338's CI was green on `4dfc041`.
 
+- **1 Jan 15:20, checkpoint 79, the whole review pack proofread.**
+  - Corrected after a look at GitHub: #322 and #324 were missing in "What shipped", an empty line broke that table, #316 was merged on 30 December at 00:50 IST (not the 29th), the `Test-Path` gap in the smoke guard's test is closed in #344, and the install of build 22 was missing in one decision. VERIFIED.
+  - A line at the top now points to what the owner has to do.
+  - **#344** open and clean; #338's CI was green on `d894794`. C: 220 GiB free.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
