@@ -858,6 +858,10 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - It had also brought in, found and fixed a deadlock (warm-up against an addition).
   - This push is late: it was due at 03:25.
 
+- **2 Jan 05:05.** Full suite verify01j on the exclusions branch (`1ace4df`): 6,274 run, 6,221 passed, 53 skipped, 0 failed, rc 0 (`tmp/v01j/par.txt`, `bud.txt`). Third review with the data-safety pass started, as the only helper.
+  - The ADR's table of who removes files covers three functions only. It leaves out the weekly clean's own removal, parts of relocation and the Recycle Bin call; the reviewer checks each.
+  - Trial merge: the worktree-restore branch conflicts in four files (`executor.py`, `schemas.py`, `service.py`, `app.js`), the growth branch in two (`growth.py`, the ADR list). To be resolved on the release branch, then reviewed and tested there.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
