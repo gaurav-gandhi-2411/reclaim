@@ -88,6 +88,26 @@ $ErrorActionPreference = "Stop"
 Assert-NotExcluded $BuildVenvPath, $LogPath, $TelemetryPath
 $RepoRoot = Resolve-Path "$PSScriptRoot\.."
 Set-Location $RepoRoot
+# --- Which product (before anything is removed or built) -------------------------------------------
+# The exe's name: generated from src/reclaim/identity.py, shared with the installer script.
+if ((Get-Content "$PSScriptRoot\identity.iss" -Raw) -notmatch '#define MyAppExeName "([^"]+)"') {
+    throw "packaging\identity.iss does not name the exe -- run: python -m reclaim.identity packaging/identity.iss"
+}
+$exeName = $Matches[1]
+# A file left over from another name would give an exe the app itself does not look for.
+$branding = Get-Content "$PSScriptRoot\..\src\reclaim\branding.py" -Raw
+if ($branding -notmatch '(?m)^PRODUCT_NAME = "([^"]+)"' -or $exeName -cne "$($Matches[1].ToLowerInvariant()).exe") {
+    throw "packaging\identity.iss does not match src\reclaim\branding.py -- run: python -m reclaim.identity packaging/identity.iss"
+}
+$productName = $Matches[1]
+$makesTestBuild = (Get-Content "$PSScriptRoot\identity.iss" -Raw) -match '#define AsksForTheTestAccount'
+if ($makesTestBuild -ne [bool]$TestBuild) {
+    throw "PRODUCT_NAME '$productName' makes a test build: $makesTestBuild, asked for with -TestBuild: $TestBuild. A rename of the product also changes _REAL_NAME in src\reclaim\identity.py and keeps the AppId."
+}
+# A test build never takes the place of the release installer in dist\.
+$setupName = if ($TestBuild) { "testbuild-setup" } else { "reclaim-setup" }
+# --- Which product: end ---------------------------------------------------------------------------
+
 New-Item -ItemType Directory -Force -Path "$PSScriptRoot\build" | Out-Null
 
 function Get-FreeRamGb {
@@ -430,21 +450,6 @@ if (Test-Path $LogPath) { Remove-Item $LogPath -Force }
 # and refused to start: "specify only one positional argument"). `ProcessStartInfo.ArgumentList`
 # (a real, ordered collection, not a string to re-parse) is the correct, quoting-bug-free way to
 # pass argv on .NET -- used here instead.
-# The exe's name: generated from src/reclaim/identity.py, shared with the installer script.
-if ((Get-Content "$PSScriptRoot\identity.iss" -Raw) -notmatch '#define MyAppExeName "([^"]+)"') {
-    throw "packaging\identity.iss does not name the exe -- run: python -m reclaim.identity packaging/identity.iss"
-}
-$exeName = $Matches[1]
-# A file left over from another name would give an exe the app itself does not look for.
-$branding = Get-Content "$PSScriptRoot\..\src\reclaim\branding.py" -Raw
-if ($branding -notmatch '(?m)^PRODUCT_NAME = "([^"]+)"' -or $exeName -cne "$($Matches[1].ToLowerInvariant()).exe") {
-    throw "packaging\identity.iss does not match src\reclaim\branding.py -- run: python -m reclaim.identity packaging/identity.iss"
-}
-$productName = $Matches[1]
-$makesTestBuild = (Get-Content "$PSScriptRoot\identity.iss" -Raw) -match '#define AsksForTheTestAccount'
-if ($makesTestBuild -ne [bool]$TestBuild) {
-    throw "PRODUCT_NAME '$productName' makes a test build: $makesTestBuild, asked for with -TestBuild: $TestBuild. A rename of the product also changes _REAL_NAME in src\reclaim\identity.py and keeps the AppId."
-}
 $nuitkaArgs = @(
     "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
     "--low-memory", # Real, targeted fix (not a contention workaround -- see $NuitkaJobs comment
@@ -749,10 +754,10 @@ if (-not (Test-Path $InnoSetupCompiler)) {
 }
 # The script refuses to make the installer of the real app without this define, so that a test tool
 # that calls the compiler itself cannot make one by mistake.
-& $InnoSetupCompiler "/DTheInstalledProduct" "$PSScriptRoot\reclaim.iss"
+& $InnoSetupCompiler "/DTheInstalledProduct" "/F$setupName" "$PSScriptRoot\reclaim.iss"
 if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed (exit $LASTEXITCODE)" }
 
-$installerPath = "$PSScriptRoot\dist\reclaim-setup.exe"
+$installerPath = "$PSScriptRoot\dist\$setupName.exe"
 if (-not (Test-Path $installerPath)) { throw "Expected installer not found at $installerPath" }
 $installerSizeBytes = (Get-Item $installerPath).Length
 

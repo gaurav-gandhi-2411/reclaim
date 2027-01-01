@@ -210,13 +210,63 @@ def test_the_script_asks_twice_which_product_it_is_for() -> None:
 
 def test_only_the_release_build_may_make_the_installer_of_the_real_app() -> None:
     build = (_ROOT / "packaging" / "build_installer.ps1").read_text("utf-8")
-    line = '& $InnoSetupCompiler "/DTheInstalledProduct" "$PSScriptRoot\\reclaim.iss"'
+    line = (
+        '& $InnoSetupCompiler "/DTheInstalledProduct" "/F$setupName" "$PSScriptRoot\\reclaim.iss"'
+    )
     assert build.splitlines().count(line) == 1
-    # A new name without the rest of a rename is a test build: say so before hours of building.
-    asked = build.index("if ($makesTestBuild -ne [bool]$TestBuild) {")
-    assert asked < build.index("$nuitkaArgs = @(")
     assert "#define TheInstalledProduct" not in installer_defines(CURRENT)
     assert "#define AsksForTheTestAccount" in installer_defines(Identity("Codename"))
+
+
+_ASKED = "# --- Which product"
+
+
+@pytest.mark.parametrize(
+    ("name", "generated_for", "switch", "answer"),
+    [
+        ("Reclaim", "Reclaim", "$false", "reclaim-setup"),
+        ("Codename", "Codename", "$true", "testbuild-setup"),
+        ("Reclaim", "Reclaim", "$true", None),
+        ("Codename", "Codename", "$false", None),
+        ("Codename", "Reclaim", "$true", None),
+        ("Later", "Codename", "$true", None),
+        ("Reclaim", "Codename", "$false", None),
+        ("Reclaim", "", "$false", None),
+    ],
+)
+def test_the_release_script_stops_before_it_removes_or_builds_anything(
+    tmp_path: Path, name: str, generated_for: str, switch: str, answer: str | None
+) -> None:
+    """A new name without the rest of a rename is a test build, and so is a names file that was not
+    generated again: say so before hours of building, and before the last build is removed."""
+    build = (_ROOT / "packaging" / "build_installer.ps1").read_text("utf-8")
+    before, block, after = build.split(_ASKED)
+    assert "Remove-Item" not in before
+    assert "Remove-Item" in after
+    for folder in ("packaging", "src/reclaim"):
+        (tmp_path / folder).mkdir(parents=True)
+    if generated_for:
+        names = installer_defines(Identity(generated_for))
+        (tmp_path / "packaging" / "identity.iss").write_text(names, "utf-8")
+    (tmp_path / "src/reclaim/branding.py").write_text(f'PRODUCT_NAME = "{name}"\n', "utf-8")
+    script = tmp_path / "packaging" / "asked.ps1"
+    script.write_text(
+        f'$ErrorActionPreference = "Stop"\n$TestBuild = {switch}\n{_ASKED}{block}\n'
+        'Write-Output "went on: $productName $exeName $setupName"\n',
+        "utf-8",
+    )
+    done = subprocess.run(  # noqa: S603 -- a fixed command on a script written above
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if answer is None:
+        assert done.returncode != 0
+        assert "went on" not in done.stdout
+    else:
+        assert done.stdout.strip() == f"went on: {name} {name.lower()}.exe {answer}", done.stderr
 
 
 @pytest.mark.parametrize("name", ["reclaim", "RECLAIM", "Reclaim ", "Re claim", "", "A-b"])
