@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 import structlog
 
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import (
     Config,
     Written,
@@ -41,8 +42,8 @@ INDEX_NOT_UPDATED = (
     "before the next scan or list."
 )
 TIDYING = (
-    "Reclaim is still removing a newly excluded folder's entries from its index. Wait a moment "
-    "and try again."
+    f"{PRODUCT_NAME} is still removing a newly excluded folder's entries from its index. "
+    "Wait a moment and try again."
 )
 
 _WORK_ROUTES = frozenset(
@@ -124,9 +125,9 @@ def refresh_config(state: AppState) -> list[str]:
             if state.config_problem is None or signature != state.config_signature:  # once
                 logger.warning("config.reload_failed", error_type=type(exc).__name__)
             state.config_problem = (
-                "Reclaim cannot use its settings file, so it will not scan or clean until the "
-                f"file is fixed. Open {state.config_path}, correct it and try again. Folders "
-                f"excluded before stay excluded. ({str(exc)[:200]})"
+                f"{PRODUCT_NAME} cannot use its settings file, so it will not scan or clean "
+                f"until the file is fixed. Open {state.config_path}, correct it and try again. "
+                f"Folders excluded before stay excluded. ({str(exc)[:200]})"
             )
             state.config_signature = signature
             return []

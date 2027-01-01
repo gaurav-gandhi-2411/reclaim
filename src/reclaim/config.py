@@ -18,6 +18,7 @@ import structlog
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from reclaim.branding import PRODUCT_NAME
 from reclaim.exclusion_guard import usable
 from reclaim.exclusion_locations import is_remote_drive, real_locations, with_real_locations
 from reclaim.mode import current_mode
@@ -1487,7 +1488,8 @@ def _refuse_too_wide(places: list[str]) -> None:
             raise ExclusionChangeError("A whole drive cannot be excluded. Choose a folder on it.")
         if folded in systems:
             raise ExclusionChangeError(
-                "The Windows and Program Files folders cannot be added. Reclaim already "
+                "The Windows and Program Files folders cannot be added. "
+                f"{PRODUCT_NAME} already "
                 "protects them."
             )
         if any(h == folded or h.startswith(folded + "/") for h in homes):
@@ -1603,7 +1605,8 @@ def remove_excluded_folder(config_path: Path, entry: str) -> RemovedExclusion:
         left = [e for e in config.safety.deny if e != entry]
         if not usable([*left, *config.exclusions.project_names]):
             raise ExclusionChangeError(
-                "This is the last excluded folder. Reclaim does not run without at least one; "
+                "This is the last excluded folder. "
+                f"{PRODUCT_NAME} does not run without at least one; "
                 "add another folder first."
             )
         after = config.model_copy(
