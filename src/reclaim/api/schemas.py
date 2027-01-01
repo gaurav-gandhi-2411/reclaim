@@ -556,6 +556,8 @@ class QuarantineBatchOut(BaseModel):
     bytes_total: int
     bytes_total_human: str
     restored_count: int
+    # Restored worktrees git is not connected to: restoring the batch again tries it again.
+    without_git_count: int = 0
     can_restore: bool
     restore_blocked_reason: str | None
     items: list[QuarantineItemOut]
@@ -621,6 +623,7 @@ class RestoreItemOut(BaseModel):
     already_restored: bool
     error: str | None
     restore_unsupported: bool = False
+    note: str | None = None  # restored, but the user has to know this
 
 
 class RestoreResponse(BaseModel):

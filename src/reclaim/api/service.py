@@ -18,6 +18,7 @@ from typing import Literal
 import structlog
 
 from reclaim import (
+    agent_artifacts,
     anthropic_key_store,
     autoclean_schedule,
     disk_schedule,
@@ -2500,6 +2501,16 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
     )
 
 
+def _without_git(state: AppState, entry: QuarantineManifestEntry) -> bool:
+    """Decided from the path before the folder is looked at: it can be excluded by now."""
+    return (
+        entry.restored
+        and entry.category == agent_artifacts.CAT_WORKTREE
+        and state.safety.exclusion_match(entry.original_path, is_dir=True) is None
+        and agent_artifacts.lacks_git(entry.original_path)
+    )
+
+
 def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
     """Reads the manifest directly via the public `QuarantineManifestEntry` model (the same
     JSONL shape `executor.py` writes) and folds to latest-per-(batch_id, path) for display.
@@ -2551,6 +2562,7 @@ def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
                 bytes_total=bytes_total,
                 bytes_total_human=format_bytes(bytes_total),
                 restored_count=sum(1 for e in batch_entries if e.restored),
+                without_git_count=sum(1 for e in batch_entries if _without_git(state, e)),
                 can_restore=restore_blocked_reason is None,
                 restore_blocked_reason=restore_blocked_reason,
                 items=[_quarantine_item_out(e) for e in batch_entries],
@@ -2569,6 +2581,7 @@ def restore_response(report: RestoreReport) -> RestoreResponse:
             already_restored=item.already_restored,
             error=item.error,
             restore_unsupported=item.restore_unsupported,
+            note=item.note,
         )
         for item in report.items
     ]

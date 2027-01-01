@@ -15,7 +15,9 @@ from agent_fixtures import commit_file, git, worktree_listed
 from test_agent_artifacts_flow import Setup, _apply, _build, _detect, setup  # noqa: F401
 
 from reclaim import agent_artifacts as aa
-from reclaim import executor
+from reclaim import cli, executor
+from reclaim.api.service import list_quarantine_batches, restore_response
+from reclaim.api.state import AppState
 from reclaim.config import SafetyConfig
 from reclaim.executor import RestoreReport, restore_batch
 from reclaim.safety import SafetyValidator
@@ -716,3 +718,115 @@ def test_a_folder_that_lost_its_pointer_is_not_called_connected(
     (vaulted / aa.DETACHED_POINTER).unlink()
     shutil.rmtree(vaulted / aa.ADMIN_BACKUP_DIR)
     assert "does not name" in str(aa.after_restore(vaulted, repo_excluded=lambda _p: False))
+
+
+# ------------------------------------------------- the user is told, and can try again
+
+
+def _state(s: Setup) -> AppState:
+    state = AppState.__new__(AppState)
+    state.manifest_path = s.manifest
+    state.safety = s.safety
+    return state
+
+
+def test_the_report_says_that_a_folder_came_back_without_git(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    away = setup.repo.with_name("away")
+    setup.repo.rename(away)
+    (first,) = _restore(setup, batch).items
+    assert first.succeeded and not first.already_restored
+    assert first.note is not None and "no longer at" in first.note
+    (shown,) = list_quarantine_batches(_state(setup)).batches
+    assert (shown.restored_count, shown.item_count, shown.without_git_count) == (1, 1, 1)
+    (again,) = _restore(setup, batch).items  # still not: and it still says so
+    assert again.already_restored and again.note == first.note
+    assert restore_response(_restore(setup, batch)).items[0].note == first.note
+    away.rename(setup.repo)
+    (last,) = _restore(setup, batch).items
+    assert last.succeeded and last.note is None
+    _works(setup)
+    (shown,) = list_quarantine_batches(_state(setup)).batches
+    assert shown.without_git_count == 0
+
+
+def test_an_ordinary_restore_has_nothing_to_say(setup: Setup) -> None:  # noqa: F811
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    assert [i.note for i in _restore(setup, batch).items] == [None]
+
+
+def test_a_removed_placeholder_can_be_connected_again(setup: Setup) -> None:  # noqa: F811
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    away = setup.repo.with_name("away")
+    setup.repo.rename(away)
+    _restore(setup, batch)
+    away.rename(setup.repo)
+    (setup.wt / ".git").unlink()
+    assert aa.lacks_git(setup.wt)
+    assert [i.note for i in _restore(setup, batch).items] == [None]
+    _works(setup)
+
+
+def test_a_worktree_that_moved_on_is_not_connected_a_second_time(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Connected, but our copy could not be removed; then the user changed the branch. The old copy
+    no longer matches, and another try would take the folder's git away."""
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    real = aa._remove_tree
+
+    def held(path: Path) -> None:
+        if path.name == aa.ADMIN_BACKUP_DIR:
+            raise OSError(32, "in use")
+        real(path)
+
+    monkeypatch.setattr(aa, "_remove_tree", held)
+    (first,) = _restore(setup, batch).items
+    assert first.note is not None and "restored and connected" in first.note
+    git(setup.wt, "switch", "-c", "later")
+    assert not aa.lacks_git(setup.wt)
+    assert [i.note for i in _restore(setup, batch).items] == [None]
+    assert git(setup.wt, "branch", "--show-current").stdout.strip() == "later"
+
+
+def test_the_list_does_not_look_into_a_folder_excluded_since(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    setup.repo.rename(setup.repo.with_name("away"))
+    _restore(setup, batch)
+    state = _state(setup)
+    config = setup.config.model_copy(deep=True)
+    config.safety.deny = [setup.wt.as_posix()]
+    state.safety = SafetyValidator(config)
+    monkeypatch.setattr(aa, "lacks_git", lambda _p: pytest.fail("looked"))
+    (shown,) = list_quarantine_batches(state).batches
+    assert shown.without_git_count == 0
+
+
+def test_undo_on_the_command_line_prints_the_note(
+    setup: Setup,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = RestoreReport(
+        batch_id="b",
+        started_at=0.0,
+        finished_at=1.0,
+        items=(executor.RestoreItemResult(setup.wt, 1, True, False, None, note="no git: why"),),
+        files_processed=1,
+        files_succeeded=1,
+        files_failed=0,
+        files_unsupported=0,
+        bytes_restored=1,
+    )
+    monkeypatch.setattr(cli, "restore_batch", lambda *_a, **_k: report)
+    config = setup.repo.parent / "config.toml"
+    config.write_text('[safety]\ndeny = ["D:/x"]\n', encoding="utf-8")
+    assert cli.main(["undo", "b", "--config", str(config), "--manifest", str(setup.manifest)]) == 0
+    assert "no git: why" in capsys.readouterr().err

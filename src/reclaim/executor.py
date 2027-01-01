@@ -497,6 +497,9 @@ class RestoreItemResult:
     # error, a destination collision) that's actually worth investigating. Always `False` when
     # `succeeded` is `True`.
     restore_unsupported: bool = False
+    # The files are back, but something the user has to know did not work: a worktree that git
+    # could not be connected to again.
+    note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2784,7 +2787,7 @@ def resolve_restorable_entries(
     return vault_entries, direct_delete_entries, recycle_bin_entries
 
 
-def _connect_worktree(restored: Path, safety: SafetyValidator) -> None:
+def _connect_worktree(restored: Path, safety: SafetyValidator) -> str | None:
     try:
         note = agent_artifacts.after_restore(
             restored, repo_excluded=agent_artifacts.repo_guard(safety)
@@ -2793,6 +2796,7 @@ def _connect_worktree(restored: Path, safety: SafetyValidator) -> None:
         note = f"restored, but git could not be connected ({type(exc).__name__})"
     if note is not None:
         logger.warning("executor.agent_worktree_repair_note", path=str(restored), note=note)
+    return note
 
 
 def restore_batch(
@@ -2901,11 +2905,11 @@ def restore_batch(
                 last_heartbeat = heartbeat_now
 
             if entry.restored:
-                if (
-                    entry.category == agent_artifacts.CAT_WORKTREE
-                    and agent_artifacts.is_disconnected(entry.original_path)
+                note = None
+                if entry.category == agent_artifacts.CAT_WORKTREE and agent_artifacts.lacks_git(
+                    entry.original_path
                 ):  # the files came back then, git could not be connected
-                    _connect_worktree(entry.original_path, safety)
+                    note = _connect_worktree(entry.original_path, safety)
                 items.append(
                     RestoreItemResult(
                         original_path=entry.original_path,
@@ -2913,6 +2917,7 @@ def restore_batch(
                         succeeded=True,
                         already_restored=True,
                         error=None,
+                        note=note,
                     )
                 )
                 continue
@@ -3040,8 +3045,7 @@ def restore_batch(
                     update={"phase": "done", "restored": True, "restored_at": now_ts}
                 ),
             )
-            if is_worktree:
-                _connect_worktree(entry.original_path, safety)
+            note = _connect_worktree(entry.original_path, safety) if is_worktree else None
             items.append(
                 RestoreItemResult(
                     original_path=entry.original_path,
@@ -3049,6 +3053,7 @@ def restore_batch(
                     succeeded=True,
                     already_restored=False,
                     error=None,
+                    note=note,
                 )
             )
     finally:
