@@ -24,7 +24,7 @@ from test_exclusion_settings_api import (  # noqa: F401 -- fixtures
 )
 from test_exclusion_settings_config import _folder, _junction
 from test_exclusion_settings_running_clean import _candidate, _old_files, _watch, _write_config
-from test_exclusion_settings_stops import _after_unlink, _delete_old, _moved
+from test_exclusion_settings_stops import _after_unlink, _delete_old, _moved, _stage
 from test_mcp_relocation import _click_when_pending, _ids, _plan, _request, env  # noqa: F401
 from test_relocate_api import setup  # noqa: F401 -- a fixture
 from test_relocate_cli import _cli, layout  # noqa: F401 -- a fixture
@@ -46,6 +46,7 @@ from reclaim.api import exclusions, relocate_mcp, service
 from reclaim.api.state import ScanStatus
 from reclaim.config import (
     ConfigEditError,
+    Written,
     add_excluded_folder,
     config_signature,
     load_config,
@@ -56,8 +57,8 @@ from reclaim.executor import apply_batch, restore_batch
 from reclaim.index import ScanIndex
 from reclaim.mcp.server import build_mcp_server
 from reclaim.mode import REQUIRED_POWER_MODE_CONFIRMATION, switch_to_power_mode
-from reclaim.models import Candidate
-from reclaim.safety import SafetyValidator, directory_is_excluded
+from reclaim.models import Candidate, FileRecord
+from reclaim.safety import REASON_USER_DENY_LIST, SafetyValidator, directory_is_excluded
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 
@@ -195,24 +196,23 @@ def test_a_purge_after_an_apply_that_ends_part_way_says_what_is_gone(
     watch, config_path = _watch(tmp_path)
     top, candidate = _folder_candidate(tmp_path)
 
-    def change() -> None:
-        if how == "locked file":
-            raise OSError("in use")
-        _write_config(config_path, _deny(top) if how == "excluded" else "not toml [")
+    real = executor.unlink_clear_readonly
+    removed: list[str] = []
 
-    if how == "locked file":
-        real = executor.unlink_clear_readonly
-        gone: list[str] = []
-
-        def unlink(path: str) -> None:
-            if len(gone) == 3:
-                change()
+    def unlink(path: str) -> None:
+        # only the purge's own removals: a rename that Windows refuses for a moment makes the
+        # move copy instead, which removes the source's files through here too
+        if f"{os.sep}vault{os.sep}" not in path:
             real(path)
-            gone.append(path)
+            return
+        if how == "locked file" and len(removed) == 3:
+            raise OSError("in use")
+        real(path)
+        removed.append(path)
+        if how != "locked file" and len(removed) == 3:
+            _write_config(config_path, _deny(top) if how == "excluded" else "not toml [")
 
-        monkeypatch.setattr(executor, "unlink_clear_readonly", unlink)
-    else:
-        _after_unlink(monkeypatch, 3, change)
+    monkeypatch.setattr(executor, "unlink_clear_readonly", unlink)
 
     report = _apply(tmp_path, config_path, [candidate], watch, direct_delete_size_guard_bytes=1)
 
@@ -310,6 +310,9 @@ def test_reclaim_purge_stops_inside_a_folder_and_says_what_is_gone(
     assert len(_files(first)) == 12 and len(_files(second)) == 15
     entry = executor.fold_latest_manifest_entries(_manifest(tmp_path))[0]
     assert (entry.purged, entry.vault_lost_bytes) == (False, 30)
+    lines = [json.loads(line) for line in _manifest(tmp_path).read_text("utf-8").splitlines()]
+    started = [x for x in lines if (x["operation"], x["phase"]) == ("purge", "intent")]
+    assert len(started) == 1  # the second was never started
 
     # what is left can still be purged, and only that is counted
     _write_config(config_path, KEPT)
@@ -418,11 +421,20 @@ def test_a_copy_to_another_drive_stops_and_leaves_the_source(
     _another_drive(monkeypatch, top)
     text = _deny(top) if change == "add" else "not toml ["
     _after_copy(monkeypatch, after, lambda: _write_config(config_path, text))
+    copy = executor.shutil.copy2
+    copied: list[object] = []
+
+    def counted(*args: object, **kwargs: object) -> object:
+        copied.append(args[0])
+        return copy(*args, **kwargs)
+
+    monkeypatch.setattr(executor.shutil, "copy2", counted)
 
     report = _apply(tmp_path, config_path, [candidate], watch)
 
     item = report.items[0]
     assert (item.succeeded, item.skip_reason, item.error) == (False, reason, None)
+    assert len(copied) == after  # no further file is copied
     assert len(_files(top)) == 15
     assert _files(tmp_path / "vault") == [_manifest(tmp_path)]
     assert executor.fold_latest_manifest_entries(_manifest(tmp_path)) == []
@@ -470,6 +482,30 @@ def test_a_permanent_delete_of_one_file_looks_last_thing(
     report = _apply(tmp_path, config_path, [replace(_candidate(file), retention_days=None)], watch)
 
     assert file.exists() and not report.items[0].succeeded
+
+
+def test_no_permanent_delete_starts_after_an_unrelated_addition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch, config_path = _watch(tmp_path)
+    files = _old_files(tmp_path / "m", 2)
+    real = executor.unlink_clear_readonly
+
+    def unlink(path: str) -> None:
+        real(path)
+        _write_config(config_path, _deny(tmp_path / "unrelated"))
+
+    monkeypatch.setattr(executor, "unlink_clear_readonly", unlink)
+
+    report = _apply(
+        tmp_path, config_path, [replace(_candidate(f), retention_days=None) for f in files], watch
+    )
+
+    assert [item.skip_reason for item in report.items] == [None, "stopped_exclusions_changed"]
+    assert files[1].exists()
+    lines = [json.loads(line) for line in _manifest(tmp_path).read_text("utf-8").splitlines()]
+    begun = {x["original_path"] for x in lines if x["phase"] == "intent"}
+    assert begun == {str(files[0])}  # the second was never started
 
 
 def test_removing_an_exclusion_does_not_stop_a_run(tmp_path: Path) -> None:
@@ -589,6 +625,15 @@ def test_a_run_started_while_the_file_cannot_be_used_stops(tmp_path: Path) -> No
     assert state.config_problem is not None
 
     assert exclusions.watch_for_run(state).stop_reason() == "unreadable"
+
+
+def test_the_servers_own_switch_does_not_mark_a_broken_file_as_seen() -> None:
+    """The refused file was read under one signature; a switch written over it is still news."""
+    state = SimpleNamespace(config_problem="broken", config_signature=(1, 2, 3))
+
+    exclusions.own_write(state, Written(before=(1, 2, 3), after=(4, 5, 6)))
+
+    assert state.config_signature == (1, 2, 3)
 
 
 def test_no_warm_up_starts_while_the_file_cannot_be_used(tmp_path: Path, disk: Path) -> None:
@@ -862,13 +907,14 @@ def test_a_folder_covered_only_through_a_link_is_written(tmp_path: Path) -> None
     assert not add_excluded_folder(config_path, str(link / "sub")).changed
 
 
+@pytest.mark.parametrize("name", ["%PROJ%", "$PROJ%"])
 def test_a_folder_named_like_a_variable_excludes_only_itself(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     monkeypatch.setenv("PROJ", "alpha")
     config_path = tmp_path / "config.toml"
     config_path.write_text(KEPT, "utf-8")
-    folder = _folder(tmp_path, "%PROJ%")
+    folder = _folder(tmp_path, name)
     _folder(tmp_path, "alpha")
 
     added = add_excluded_folder(config_path, str(folder))
@@ -877,6 +923,7 @@ def test_a_folder_named_like_a_variable_excludes_only_itself(
     assert directory_is_excluded(folder.as_posix(), patterns)
     assert directory_is_excluded((folder / "sub").as_posix(), patterns)
     assert not directory_is_excluded((tmp_path / "alpha").as_posix(), patterns)
+    assert not directory_is_excluded((tmp_path / "alpha%").as_posix(), patterns)
     (listed,) = [e for e in config_module.listed_exclusions(load_config(config_path))][1:]
     assert listed.shown == str(folder) and listed.removable
     assert not add_excluded_folder(config_path, str(folder)).changed
@@ -992,13 +1039,14 @@ def test_the_command_line_move_and_delete_old_are_watched(
     old = source.with_name(source.name + ".reclaim-moved")
     _wrapped(
         monkeypatch,
-        "delete_old_copy",
-        lambda: _write_config(config_path, _deny(layout["hub"])),
+        "delete_old_copy",  # an unrelated folder: the policy does not refuse it, the watch stops
+        lambda: _write_config(config_path, _deny(layout["d"] / "unrelated")),
     )
     capsys.readouterr()
 
-    assert _cli(layout, "delete-old", journal.stem, "--confirm") == 1
+    assert _cli(layout, "delete-old", journal.stem.removeprefix("relocate-"), "--confirm") == 1
     assert (old / "a.bin").is_file()
+    assert "nothing more was deleted" in capsys.readouterr().err
 
 
 async def test_the_assistants_move_is_watched(
@@ -1026,3 +1074,54 @@ async def test_the_assistants_move_is_watched(
     assert "a folder was excluded" in str(result.content)
     assert not relocate._is_reparse(str(env.hub))
     assert relocate_mcp.execute_relocation.__name__  # the move above is the assistant's own
+
+
+def test_the_old_copy_is_not_marked_as_being_deleted_after_a_late_change(
+    setup: tuple[object, Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The addition lands after the last compared file, before the delete is journaled."""
+    client, source, _ = setup
+    move = _moved(client, source)
+    state = client.app.state.reclaim
+    (tmp_path / "late").mkdir()
+    real = relocate._listing
+    listed: list[int] = []
+
+    def listing(root: str) -> object:
+        result = real(root)
+        if os.path.normcase(str(root).removeprefix("\\\\?\\")) != os.path.normcase(move["moved"]):
+            listed.append(1)
+            if len(listed) == 2:  # the live copy, listed again for its folders
+                service.add_exclusion(state, str(tmp_path / "late"))
+        return result
+
+    monkeypatch.setattr(relocate, "_listing", listing)
+
+    _delete_old(client, move)
+
+    assert len(listed) >= 2
+    assert _stage(client) == "done"
+
+
+def test_a_taken_over_validator_forgets_a_removed_deny_pattern(tmp_path: Path) -> None:
+    old = tmp_path / "old.toml"
+    new = tmp_path / "new.toml"
+    _write_config(old, _deny("D:/kept", (tmp_path / "a" / "f.tmp").as_posix()))
+    _write_config(new, _deny("D:/kept"))
+    record = FileRecord(
+        path=tmp_path / "a" / "f.tmp",
+        is_dir=False,
+        size_bytes=1,
+        attributes=0,
+        ext=".tmp",
+        mtime=0.0,
+        ctime=0.0,
+        git_repo_root=None,
+        git_repo_clean=False,
+    )
+    validator = SafetyValidator(load_config(old))
+    assert validator.evaluate(record).reason_code == REASON_USER_DENY_LIST
+
+    validator.take_over(SafetyValidator(load_config(new)))
+
+    assert validator.evaluate(record).reason_code != REASON_USER_DENY_LIST
