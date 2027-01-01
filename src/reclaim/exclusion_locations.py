@@ -89,9 +89,9 @@ def _steps(folder: str) -> list[str]:
 
 def _is_one_letter(text: str) -> bool:
     """Whether `[text]` stands for that one letter of a name: a wildcard taken literally, or a
-    `;`, `,` or unusual space as it is written for a folder added in Settings."""
+    `;`, `,`, `%` or unusual space as it is written for a folder added in Settings."""
     odd_space = text != " " and text.isspace()
-    return len(text) == 1 and (text in _WILDCARDS or text in ";," or odd_space)
+    return len(text) == 1 and (text in _WILDCARDS or text in ";,%" or odd_space)
 
 
 @functools.lru_cache(maxsize=16_384)

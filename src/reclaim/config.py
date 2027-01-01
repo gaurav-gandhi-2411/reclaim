@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import tomllib
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -936,7 +937,7 @@ _SEPARATOR = re.compile(
     r"""(?!(?<=\[)[;,]\])(?:[;,](?=[\s"']*(?:[A-Za-z]:[/\\]|[~%]|//|\\\\))|;|,\s*$)"""
 )
 # a `;`, `,` or a space that is not the plain one, written as itself: see `_entry_for`
-_ESCAPED = re.compile(r"\[([;,]|[^\S ])\]")
+_ESCAPED = re.compile(r"\[([;,%]|[^\S ])\]")
 # `"D:\temp"` in double quotes is TOML for "D:", a tab and "emp". No name on Windows can hold one.
 _EATEN_BY_TOML = str.maketrans({"\b": "/b", "\t": "/t", "\n": "/n", "\f": "/f", "\r": "/r"})
 
@@ -975,7 +976,7 @@ def _other_regexes(raw: str, entry: str) -> list[str]:
 
 
 def _expanded(text: str) -> str:
-    if "%" in text:
+    if "%" in text.replace("[%]", ""):  # `[%]` is a `%` in a folder's name
         text = os.path.expandvars(text).replace("\\", "/")
     if text == "~" or text.startswith("~/"):
         text = os.path.expanduser(text).replace("\\", "/")  # noqa: PTH111 -- a pattern, not a path
@@ -1205,6 +1206,21 @@ def _locked_against_other_processes(target: Path) -> Iterator[None]:
             lock.unlink()
 
 
+def _why_never_locked(lock: Path) -> str | None:
+    """Why waiting would not help; None when the refusal can be another writer's doing."""
+    if lock.is_dir():
+        return f"there is a folder named {lock.name} beside it"
+    probe = lock.with_name(f"{lock.name}.{uuid.uuid4().hex}")
+    try:
+        probe.open("xb").close()
+        probe.unlink()
+    except PermissionError:
+        return "Windows does not let this account create files in its folder"
+    except OSError:
+        return None
+    return None
+
+
 def _open_locked(lock: Path) -> BinaryIO:
     deadline = time.monotonic() + _CONFIG_LOCK_WAIT_S
     while True:
@@ -1218,6 +1234,9 @@ def _open_locked(lock: Path) -> BinaryIO:
                 raise
             return fh  # noqa: TRY300 -- the loop ends here
         except OSError as exc:
+            why = _why_never_locked(lock) if isinstance(exc, PermissionError) else None
+            if why is not None:
+                raise ConfigEditError(f"config.toml cannot be saved: {why}") from exc
             if time.monotonic() >= deadline:
                 raise ConfigEditError(
                     "config.toml is being saved by another program; try again"
@@ -1487,9 +1506,13 @@ def listed_exclusions(config: Config) -> list[ListedExclusion]:
     return out
 
 
-def covering_entry(config: Config, folder: str, *, folders_only: bool = False) -> str | None:
+def covering_entry(
+    config: Config, folder: str, *, folders_only: bool = False, written: bool = False
+) -> str | None:
     """The first entry of the list that already excludes `folder`. `folders_only` looks at the
-    entries that name one folder, not at names and patterns."""
+    entries that name one folder, not at names and patterns. `written` goes by what the entries
+    say, not by where a link or a short name in one leads."""
+    patterns_of = written_exclusion_patterns if written else exclusion_patterns
     # safety.py imports this module
     from reclaim.safety import directory_is_excluded
 
@@ -1504,7 +1527,7 @@ def covering_entry(config: Config, folder: str, *, folders_only: bool = False) -
             for name in config.exclusions.project_names
         ]
     for entry, one in ones:
-        if directory_is_excluded(folder, exclusion_patterns(one)):
+        if directory_is_excluded(folder, patterns_of(one)):
             return entry
     return None
 
@@ -1544,7 +1567,8 @@ def _entry_for(folder: str) -> str:
     """The `[safety] deny` entry that names `folder` and nothing else. `[` is special in a
     pattern, a `;` or `,` can be read as the border between two folders, and an entry is stripped
     of outer spaces when it is read."""
-    entry = _SEPARATOR.sub(lambda m: f"[{m[0][0]}]{m[0][1:]}", folder.replace("[", "[[]"))
+    entry = folder.replace("[", "[[]").replace("%", "[%]")
+    entry = _SEPARATOR.sub(lambda m: f"[{m[0][0]}]{m[0][1:]}", entry)
     return f"{entry[:-1]}[{entry[-1]}]" if entry[-1].isspace() else entry
 
 
@@ -1586,7 +1610,7 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
         _refuse_too_wide([folder])
     if is_remote_drive(folder[:2]):
         raise ExclusionChangeError("A network drive cannot be added. Choose a folder on this PC.")
-    covered = covering_entry(config, folder, folders_only=True)
+    covered = covering_entry(config, folder, folders_only=True, written=True)
     if covered is not None:
         return AddedExclusion(entry, folder, changed=False, covered_by=covered)
     try:
@@ -1605,9 +1629,13 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
     _refuse_too_wide([folder, *places])
     real = os.path.realpath(folder).replace("\\", "/").removeprefix("//?/").rstrip("/")
     real_place = None if real.casefold() == folder.casefold() else real
-    by = [covering_entry(config, place) for place in places or [folder]]
-    if all(e is not None for e in by):
-        return AddedExclusion(entry, folder, changed=False, covered_by=by[0], real_place=real_place)
+    # Covered only through a link or a short name: it is written, as that can be pointed
+    # elsewhere. A name or a pattern counts when it covers the real place too.
+    covered = covering_entry(config, folder, written=True)
+    if covered is not None and all(covering_entry(config, p) is not None for p in places):
+        return AddedExclusion(
+            entry, folder, changed=False, covered_by=covered, real_place=real_place
+        )
     return AddedExclusion(entry, folder, changed=True, real_place=real_place)
 
 
