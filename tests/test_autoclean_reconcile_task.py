@@ -14,6 +14,7 @@ from structlog.testing import capture_logs
 from reclaim import autoclean_schedule as sched
 from reclaim import cli
 from reclaim.autoclean_schedule import SchtasksOutcome
+from reclaim.branding import PRODUCT_NAME
 
 # ADR-0034 'Upgrade path': `reclaim auto-clean --reconcile-task` is what the installer runs on
 # every install/upgrade. No test here touches the real Task Scheduler: schtasks is an injected fake.
@@ -175,7 +176,7 @@ def test_not_an_installed_build_prints_message_and_does_not_crash(
 
     assert code == 0  # a source run has nothing to schedule: not a failure
     assert fake.calls == []
-    assert "installed Reclaim app" in capsys.readouterr().err
+    assert f"installed {PRODUCT_NAME} app" in capsys.readouterr().err
 
 
 def test_reconcile_twice_issues_identical_create_calls(tmp_path: Path) -> None:
@@ -355,7 +356,7 @@ def test_json_not_an_installed_build_is_nothing_to_do(
     doc, err = _one_doc(capsys)
     assert code == 0
     assert doc == {"status": "skipped", "reason": "nothing_to_do", "applied": False}
-    assert "installed Reclaim app" in err
+    assert f"installed {PRODUCT_NAME} app" in err
 
 
 def test_json_registration_failure_has_class_name_only(

@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, TextIO, TypedDict
+from typing import Literal, NamedTuple, TextIO, TypedDict
 
 import send2trash
 import structlog
@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from reclaim import agent_artifacts
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME
+from reclaim.dirlist import held_is_link, held_location, hold_folder, is_link, release_folder
 from reclaim.exclusion_guard import require_loaded
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
@@ -695,6 +696,105 @@ def _path_exists_no_follow(path: str) -> bool:
     return still_present(path)
 
 
+# A scanner that looks into a folder at this very moment lets go within a second.
+_FOLDER_HOLD_WAITS_S = (0.05, 0.2, 0.5)
+
+
+def _hold_folder_patiently(path: str) -> int:
+    for wait in _FOLDER_HOLD_WAITS_S:
+        try:
+            return hold_folder(path)
+        except OSError as exc:
+            if not is_hold(exc):
+                raise
+            time.sleep(wait)
+    return hold_folder(path)
+
+
+def _rmdir_clear_readonly(path: str) -> None:
+    """An empty folder, or a link to a folder: never what is in it."""
+    assert_not_real_profile_under_pytest(path, operation="remove the folder", link_itself=True)
+    try:
+        os.rmdir(path)  # noqa: PTH106 -- \\?\ str, not Path; see module note above
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)  # noqa: PTH101
+        os.rmdir(path)  # noqa: PTH106
+
+
+def _stop_unless(in_place: bool, path: str) -> None:
+    if not in_place:
+        raise OSError(None, "another program replaced the folder during the delete", path)
+
+
+class _HeldFolder(NamedTuple):
+    path: str
+    handle: int
+    others: list[str]  # files and links
+
+
+def _hold_tree(top: str, held: list[_HeldFolder]) -> None:
+    """Opens and lists `top` and every folder below it, into `held`, parents first. Nothing is
+    deleted here. A folder that turns out to be a link is not listed: it counts as an entry of
+    the folder it is in. `held` stays empty if `top` itself is one."""
+    require_loaded("remove a folder")
+    todo: list[tuple[str, _HeldFolder | None]] = [(top, None)]
+    while todo:
+        path, parent = todo.pop()
+        handle = _hold_folder_patiently(path)
+        try:
+            place = held_location(handle, path)
+            # From here on without the links above `top`, which can be pointed elsewhere. A folder
+            # below it that is found elsewhere: one above it was a link for a moment.
+            _stop_unless(not held or place == path, path)
+            if held_is_link(handle, path):
+                release_folder(handle)
+                if parent is not None:
+                    parent.others.append(path)
+                continue
+            path = place
+            folder = _HeldFolder(path, handle, [])
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    st = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode) and not is_link(
+                        st.st_file_attributes, st.st_reparse_tag
+                    ):
+                        todo.append((entry.path, folder))
+                    else:
+                        folder.others.append(entry.path)
+        except BaseException:
+            release_folder(handle)
+            raise
+        held.append(folder)
+
+
+def _remove_held_tree(top: str) -> None:
+    r"""Deletes the folder `top` (`\\?\` form) and everything in it.
+
+    The whole tree is held open before the first entry goes. Nobody can move or replace a folder
+    in it from then on, and a folder that cannot be held ends the delete while everything is still
+    there. Then the deepest folders go first, so what a file in use leaves behind is the top."""
+    held: list[_HeldFolder] = []
+    try:
+        _hold_tree(top, held)
+        if not held:
+            _rmdir_clear_readonly(top)
+        while held:
+            path, handle, others = held[-1]
+            for other in others:
+                # Only an empty folder can be turned into a link while it is held: another program
+                # must have taken the files out first. Then these names are the target's.
+                _stop_unless(not held_is_link(handle, path), path)
+                with contextlib.suppress(FileNotFoundError):  # gone already
+                    unlink_clear_readonly(other)
+            held.pop()
+            release_folder(handle)
+            _rmdir_clear_readonly(path)
+    finally:
+        for folder in held:
+            release_folder(folder.handle)
+
+
 def rmtree_reparse_point_safe(path: str) -> None:
     """K2b: the fix for `shutil.rmtree`'s silently-defeated junction guard (see this section's
     module comment above) -- every direct-delete/permanent-removal call site in this module (and
@@ -709,21 +809,16 @@ def rmtree_reparse_point_safe(path: str) -> None:
     on `PermissionError`, mirroring `unlink_clear_readonly`'s own retry shape -- a reparse point
     is not normally read-only, but nothing rules it out on a real, arbitrary user filesystem.
 
-    Falls through to the original `shutil.rmtree(path, onexc=rmtree_clear_readonly)` recursive
-    removal only once `_is_reparse_point` has confirmed `path` is a REAL directory, not a reparse
-    point -- nested reparse points inside that real tree are unaffected by this fix (already
-    handled correctly by `shutil.rmtree` on its own; see this section's module comment).
+    A real directory is emptied by `_remove_held_tree`, not `shutil.rmtree`: that one lists a
+    folder first and opens its subfolders later by name, so a subfolder replaced by a junction in
+    between had its target emptied (review of 31 Dec 2026).
     """
     assert_not_real_profile_under_pytest(path, operation="remove the tree")
     path = to_extended(path)  # idempotent; keeps a trailing dot/space (ADR-0047)
     if _is_reparse_point(path):
-        try:
-            os.rmdir(path)  # noqa: PTH106 -- \\?\ str, not Path; see module note above
-        except PermissionError:
-            os.chmod(path, stat.S_IWRITE)  # noqa: PTH101
-            os.rmdir(path)  # noqa: PTH106
+        _rmdir_clear_readonly(path)
         return
-    shutil.rmtree(path, onexc=rmtree_clear_readonly)
+    _remove_held_tree(path)
 
 
 def _remove_source_after_copy(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
@@ -812,7 +907,7 @@ def _atomic_move(
         try:
             if dst_is_ours[0] and os.path.exists(long_dst):  # noqa: PTH110
                 if os.path.isdir(long_dst):  # noqa: PTH112
-                    shutil.rmtree(long_dst, onexc=rmtree_clear_readonly)
+                    _remove_held_tree(long_dst)
                 else:
                     unlink_clear_readonly(long_dst)
             if (
@@ -2689,6 +2784,17 @@ def resolve_restorable_entries(
     return vault_entries, direct_delete_entries, recycle_bin_entries
 
 
+def _connect_worktree(restored: Path, safety: SafetyValidator) -> None:
+    try:
+        note = agent_artifacts.after_restore(
+            restored, repo_excluded=agent_artifacts.repo_guard(safety)
+        )
+    except Exception as exc:  # the files are back, and the rest of the batch must follow
+        note = f"restored, but git could not be connected ({type(exc).__name__})"
+    if note is not None:
+        logger.warning("executor.agent_worktree_repair_note", path=str(restored), note=note)
+
+
 def restore_batch(
     batch_id: str,
     *,
@@ -2795,6 +2901,11 @@ def restore_batch(
                 last_heartbeat = heartbeat_now
 
             if entry.restored:
+                if (
+                    entry.category == agent_artifacts.CAT_WORKTREE
+                    and agent_artifacts.is_disconnected(entry.original_path)
+                ):  # the files came back then, git could not be connected
+                    _connect_worktree(entry.original_path, safety)
                 items.append(
                     RestoreItemResult(
                         original_path=entry.original_path,
@@ -2866,7 +2977,12 @@ def restore_batch(
             )
             _append_and_sync(manifest_fh, intent_entry)
 
+            is_worktree = entry.category == agent_artifacts.CAT_WORKTREE
             try:
+                if is_worktree:
+                    # Its admin entry's name may be another worktree's by now: git must not find
+                    # the folder at the old place before `after_restore` has looked.
+                    agent_artifacts.detach_pointer(entry.vault_path)
                 _atomic_move(
                     entry.vault_path,
                     entry.original_path,
@@ -2876,6 +2992,10 @@ def restore_batch(
                 )
             except (OSError, VaultIntegrityError) as exc:
                 error_text = str(exc)
+                if is_worktree:
+                    # If this fails the next restore finds the pointer all the same.
+                    with contextlib.suppress(OSError):
+                        agent_artifacts.reattach_pointer(entry.vault_path)
                 # Say "safe in the vault" only when the disk shows it: there, and not also at
                 # the old place (a copy from another drive that could not be cleaned up).
                 if (
@@ -2920,16 +3040,8 @@ def restore_batch(
                     update={"phase": "done", "restored": True, "restored_at": now_ts}
                 ),
             )
-            if entry.category == agent_artifacts.CAT_WORKTREE:
-                note = agent_artifacts.after_restore(
-                    entry.original_path, repo_excluded=agent_artifacts.repo_guard(safety)
-                )
-                if note is not None:
-                    logger.warning(
-                        "executor.agent_worktree_repair_note",
-                        path=str(entry.original_path),
-                        note=note,
-                    )
+            if is_worktree:
+                _connect_worktree(entry.original_path, safety)
             items.append(
                 RestoreItemResult(
                     original_path=entry.original_path,

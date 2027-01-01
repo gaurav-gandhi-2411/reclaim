@@ -9,24 +9,29 @@ from fastapi.testclient import TestClient
 from reclaim.api import security
 from reclaim.api.app import create_app
 from reclaim.assistant_setup import assistant_setup
+from reclaim.branding import COMMAND_NAME
 from reclaim.config import Config
 
 
 def test_installed_snippets_name_the_exe_and_parse(tmp_path: Path) -> None:
     exe_dir = Path(r"C:\Users\some one\AppData\Local\Programs\Reclaim")
     s = assistant_setup(exe_dir=exe_dir)
-    exe = str(exe_dir / "reclaim.exe")
+    exe = str(exe_dir / f"{COMMAND_NAME}.exe")
     assert s.installed and s.command == exe and s.args == ("mcp-serve",)
     desktop = json.loads(s.claude_desktop_json)
-    assert desktop == {"mcpServers": {"reclaim": {"command": exe, "args": ["mcp-serve"]}}}
+    assert desktop == {"mcpServers": {COMMAND_NAME: {"command": exe, "args": ["mcp-serve"]}}}
     codex = tomllib.loads(s.codex_toml)
-    assert codex == {"mcp_servers": {"reclaim": {"command": exe, "args": ["mcp-serve"]}}}
-    assert s.claude_code_command == f'claude mcp add --scope user reclaim -- "{exe}" mcp-serve'
+    assert codex == {"mcp_servers": {COMMAND_NAME: {"command": exe, "args": ["mcp-serve"]}}}
+    assert (
+        s.claude_code_command == f'claude mcp add --scope user {COMMAND_NAME} -- "{exe}" mcp-serve'
+    )
 
 
 def test_a_quote_in_the_path_still_gives_valid_toml() -> None:
     s = assistant_setup(exe_dir=Path(r"C:\Users\o'neil\Reclaim"))
-    assert tomllib.loads(s.codex_toml)["mcp_servers"]["reclaim"]["command"].endswith("reclaim.exe")
+    assert tomllib.loads(s.codex_toml)["mcp_servers"][COMMAND_NAME]["command"].endswith(
+        f"{COMMAND_NAME}.exe"
+    )
 
 
 def test_a_source_checkout_uses_the_interpreter() -> None:
@@ -34,7 +39,8 @@ def test_a_source_checkout_uses_the_interpreter() -> None:
     assert not s.installed
     assert s.args == ("-m", "reclaim.cli", "mcp-serve")
     assert (
-        json.loads(s.claude_desktop_json)["mcpServers"]["reclaim"]["command"] == r"C:\py\python.exe"
+        json.loads(s.claude_desktop_json)["mcpServers"][COMMAND_NAME]["command"]
+        == r"C:\py\python.exe"
     )
 
 

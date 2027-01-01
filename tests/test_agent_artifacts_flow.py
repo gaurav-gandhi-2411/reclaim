@@ -22,6 +22,7 @@ from agent_fixtures import (
 
 from reclaim import agent_artifacts as aa
 from reclaim import executor
+from reclaim.branding import COMMAND_NAME
 from reclaim.config import (
     AgentArtifactsConfig,
     CategoriesConfig,
@@ -477,7 +478,7 @@ def test_cli_dry_run_without_an_index_is_a_clear_error(
 
     rc = main(["agent-artifacts", "--db", str(tmp_path / "missing.sqlite3")])
     assert rc == 1
-    assert "run `reclaim scan` first" in capsys.readouterr().err
+    assert f"run `{COMMAND_NAME} scan` first" in capsys.readouterr().err
 
 
 def test_detection_marks_excluded_projects_and_offers_nothing_from_them(setup: Setup) -> None:
@@ -629,6 +630,197 @@ def test_review_a_the_move_note_names_what_happened_when_prune_is_not_needed(set
     shutil.move(str(setup.wt), str(moved))
     assert aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE) is None
     assert not worktree_listed(setup.repo, setup.wt)
+
+
+def _refuse_to_remove(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Removing a folder whose name starts with `name` stops after one file, as when another file
+    in it is in use."""
+    real = aa._remove_tree
+
+    def remove(folder: Path) -> None:
+        if not folder.name.startswith(name):
+            return real(folder)
+        next(p for p in folder.rglob("HEAD") if p.is_file()).unlink()
+        raise PermissionError(f"in use: {folder.name}")
+
+    monkeypatch.setattr(aa, "_remove_tree", remove)
+
+
+def _worktree_put_back_by_hand(s: Setup) -> None:
+    report = _apply(s, [_detect(s)[aa.CAT_WORKTREE]])
+    vaulted = next(i.vault_path for i in report.items if i.category == aa.CAT_WORKTREE)
+    assert vaulted is not None
+    shutil.move(str(vaulted), str(s.wt))
+
+
+def test_a_copy_that_cannot_be_removed_does_not_stop_the_restore(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _worktree_put_back_by_hand(setup)
+    _refuse_to_remove(monkeypatch, aa.ADMIN_BACKUP_DIR)
+    note = aa.after_restore(setup.wt, repo_excluded=_FREE)
+    assert worktree_listed(setup.repo, setup.wt)
+    assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "initial"
+    assert note is not None and note.startswith("restored and connected, but our copy")
+    assert "put back" not in note
+
+
+def test_our_copy_stays_when_git_does_not_list_the_worktree(setup: Setup) -> None:
+    _worktree_put_back_by_hand(setup)
+
+    def run(args: tuple[str, ...], cwd: Path) -> aa.GitResult:
+        return aa.GitResult(1, "", "broke") if "list" in args else aa.run_git(args, cwd)
+
+    note = aa.after_restore(setup.wt, run, repo_excluded=_FREE)
+    assert note is not None and "does not list" in note and "our copy stays" in note
+    assert (setup.wt / aa.ADMIN_BACKUP_DIR / "admin" / "index").is_file()
+
+
+def test_a_leftover_of_the_admin_entry_is_out_of_gits_list_and_named(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    head = (admin / "HEAD").read_bytes()
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    _refuse_to_remove(monkeypatch, "reclaim-removed-")
+    note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    (left,) = (setup.repo / ".git").glob("reclaim-removed-*")
+    assert note is not None and str(left) in note and aa.ADMIN_BACKUP_DIR in note
+    assert "NOT removed" not in note
+    assert not admin.exists() and not worktree_listed(setup.repo, setup.wt)
+    assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / "HEAD").read_bytes() == head
+
+
+@pytest.mark.parametrize("held", ["HEAD", "commondir", "index", "logs/HEAD"])
+def test_an_admin_entry_with_an_open_file_stays_whole(setup: Setup, held: str) -> None:
+    """A real open file, whichever it is: all of the entry stays, and the restore works."""
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+
+    def content() -> dict[Path, bytes]:
+        return {p.relative_to(admin): p.read_bytes() for p in admin.rglob("*") if p.is_file()}
+
+    before = content()
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    with (admin / held).open("rb"):
+        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert note is not None and "NOT removed" in note
+    assert content() == before
+    assert not list((setup.repo / ".git").glob("reclaim-removed-*"))
+    shutil.move(str(moved), str(setup.wt))
+    assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
+    assert (setup.wt / ".git").is_file() and worktree_listed(setup.repo, setup.wt)
+    assert content() == before
+
+
+def test_a_brief_hold_on_the_admin_entry_is_waited_out(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    scanner = (admin / "HEAD").open("rb")
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            scanner.close()
+
+    monkeypatch.setattr(aa.time, "sleep", sleep)
+    with scanner:
+        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert note is None and waits == [0.05, 0.2]
+    assert not admin.exists()
+
+
+def test_an_entry_that_appears_during_the_restore_is_left_alone(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`git worktree add` takes the freed admin name between our check and our copy."""
+    _worktree_put_back_by_hand(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    other = setup.root / "elsewhere" / setup.wt.name
+    real = shutil.copytree
+
+    def copytree(source: Path, target: Path, **kw: object) -> object:
+        monkeypatch.setattr(aa.shutil, "copytree", real)
+        git(setup.repo, "worktree", "add", "-q", "-b", "other", str(other))
+        assert admin.is_dir()
+        return real(source, target, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(aa.shutil, "copytree", copytree)
+    note = aa.after_restore(setup.wt, repo_excluded=_FREE)
+    assert note is not None and "could not be put back" in note
+    assert worktree_listed(setup.repo, other)
+    assert aa._admin_owned_by(admin, other)
+    assert git(other, "branch", "--show-current").stdout.strip() == "other"
+    assert (setup.wt / aa.ADMIN_BACKUP_DIR / "admin" / "HEAD").is_file()
+
+
+@pytest.mark.parametrize("name", ["index.lock", "HEAD.lock"])
+@pytest.mark.parametrize("held", [True, False], ids=["entry kept", "entry removed"])
+def test_a_restore_does_not_bring_back_a_lock_git_has_finished_with(
+    setup: Setup, held: bool, name: str
+) -> None:
+    found = _detect(setup)
+    lock = setup.repo / ".git" / "worktrees" / setup.wt.name / name
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    with lock.open("wb") as handle:
+        if not held:
+            handle.close()
+        note = aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    assert lock.parent.exists() is held
+    assert (note is not None and "NOT removed" in note) if held else note is None
+    assert (moved / aa.ADMIN_BACKUP_DIR / "admin" / name).exists()
+    lock.unlink(missing_ok=True)
+    shutil.move(str(moved), str(setup.wt))
+    assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
+    assert not lock.exists()
+    commit_file(setup.wt, "after.txt", "x", "after")
+    assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "after"
+
+
+def test_a_restore_fills_a_half_removed_admin_entry_from_our_copy(setup: Setup) -> None:
+    """Up to 1.4.0 build 22 a program holding `gitdir` open left half an entry with a readable
+    owner and HEAD. The restore must not throw the full copy away."""
+    found = _detect(setup)
+    admin = setup.repo / ".git" / "worktrees" / setup.wt.name
+    (admin / "logs").mkdir(exist_ok=True)
+    (admin / "logs" / "HEAD").write_text("reflog of the worktree", encoding="utf-8")
+    kept_ref = Path("refs", "worktree", "keep")
+    (admin / kept_ref).parent.mkdir(parents=True)
+    (admin / kept_ref).write_bytes(
+        (git(setup.wt, "rev-parse", "HEAD").stdout.strip() + "\n").encode()
+    )
+    before = {p.relative_to(admin): p.read_bytes() for p in admin.rglob("*") if p.is_file()}
+    moved = setup.vault / "manual"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(setup.wt), str(moved))
+    with (admin / "HEAD").open("rb"):  # keeps the entry, the copy is made
+        aa.after_vault_move(found[aa.CAT_WORKTREE].path, moved, repo_excluded=_FREE)
+    (admin / "logs" / "HEAD").unlink()
+    (admin / "commondir").unlink()
+    shutil.rmtree(admin / "refs")
+    (admin / "ORIG_HEAD").write_text("newer than our copy", encoding="utf-8")
+    (moved / aa.ADMIN_BACKUP_DIR / "admin" / "ORIG_HEAD").write_text("older", encoding="utf-8")
+    shutil.move(str(moved), str(setup.wt))
+    assert aa.after_restore(setup.wt, repo_excluded=_FREE) is None
+    assert (admin / "logs" / "HEAD").read_text(encoding="utf-8") == "reflog of the worktree"
+    assert (admin / "commondir").read_bytes() == before[Path("commondir")]
+    assert (admin / kept_ref).read_bytes() == before[kept_ref]
+    assert (admin / "ORIG_HEAD").read_text(encoding="utf-8") == "newer than our copy"
+    assert git(setup.wt, "log", "-1", "--format=%s").stdout.strip() == "initial"
+    assert not (setup.wt / aa.ADMIN_BACKUP_DIR).exists()
 
 
 def test_survivor_b11_after_restore_says_when_the_repository_is_no_longer_there(
@@ -795,7 +987,7 @@ def test_review_a3b_restore_does_not_adopt_a_strangers_admin_dir_at_the_same_pat
     assert setup.wt.is_dir()
     assert (admin / "HEAD").read_bytes() == stranger_head  # nothing written into it
     assert (setup.wt / aa.ADMIN_BACKUP_DIR / "meta.json").is_file()  # our backup is kept
-    assert not (setup.wt / ".git").exists()  # detached: git in here cannot use the stranger's
+    assert aa.is_disconnected(setup.wt)  # git in here cannot use the stranger's
     assert (setup.wt / aa.DETACHED_POINTER).is_file()
 
 
@@ -812,7 +1004,7 @@ def test_review_a3b_a_refused_restore_detaches_the_pointer_from_the_other_worktr
     restore_batch(
         report.batch_id, manifest_path=setup.manifest, vault_dir=setup.vault, safety=setup.safety
     )
-    assert not (setup.wt / ".git").exists()
+    assert aa.is_disconnected(setup.wt)
     assert (setup.wt / aa.DETACHED_POINTER).is_file()
     assert worktree_listed(setup.repo, newer)
 

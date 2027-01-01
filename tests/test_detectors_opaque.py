@@ -52,7 +52,12 @@ def _temp_tree(tmp_path: Path) -> tuple[Path, Path]:
 
 def _proposed(index: ScanIndex, temp: Path) -> list[str]:
     found = detect_temp_and_browser_caches(
-        index, [], [str(temp)], min_temp_root_age_hours=_MIN_AGE_HOURS, now=time.time()
+        index,
+        [],
+        [str(temp)],
+        min_temp_root_age_hours=_MIN_AGE_HOURS,
+        now=time.time(),
+        excluded_patterns=(),
     )
     return sorted(c.path.name for c in found)
 

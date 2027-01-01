@@ -186,6 +186,16 @@ def first_matching_pattern(
     return hit
 
 
+def _folder_above_exclusion(path: Path, patterns: Sequence[str]) -> str | None:
+    """The pattern that a folder above `path` matches. A folder excluded by its plain path, without
+    `/*`, matches itself only; the scan does not enter it, so whatever is in it is excluded."""
+    for folder in path.parents:
+        hit = first_matching_pattern(folder, patterns, is_dir=True)
+        if hit is not None:
+            return hit
+    return None
+
+
 class RootedPatterns(tuple[str, ...]):
     """Exclusion patterns for one walk, whose root may be written another way than the patterns
     name it: through a junction, a `subst` drive or a short path. Passed around like any other
@@ -215,13 +225,19 @@ class RootedPatterns(tuple[str, ...]):
 
 def root_exclusion(root: Path, patterns: Sequence[str]) -> tuple[str | None, Sequence[str]]:
     """For code about to list a folder it was given: `(hit, patterns)`, where `hit` is the pattern
-    that excludes `root` as written or as it really is, and `patterns` also recognise the real
+    that excludes `root`, or a folder above it, as written or as it really is, and `patterns`
+    also recognise the real
     path of everything below it. The text is matched before the real path is looked up."""
     hit = first_matching_pattern(root, patterns, is_dir=True)
+    if hit is None:
+        hit = _folder_above_exclusion(root, patterns)
     if hit is not None:
         return hit, patterns
     rooted = RootedPatterns.for_root(patterns, root)
-    return first_matching_pattern(root, rooted, is_dir=True), rooted
+    hit = first_matching_pattern(root, rooted, is_dir=True)
+    if hit is None and isinstance(rooted, RootedPatterns):
+        hit = _folder_above_exclusion(Path(rooted.real), patterns)
+    return hit, rooted
 
 
 class RealFolders:
@@ -410,8 +426,15 @@ def _slug_patterns(patterns: tuple[str, ...]) -> tuple[str, ...]:
                 except re.error:
                     out.append(form)  # as written: still catches a name without punctuation
             else:
-                text = re.sub(r"[^a-z0-9*?\[\]!]", "-", form.lower())
-                out.append(re.sub(r"(?<!\[)!", "-", text))  # `!` only means "not" after `[`
+                # `[[]` is a bracket in the folder's name, like one that opens or closes no set.
+                sets = re.split(r"(\[!?\]?[^\]]*\])", form.lower())
+                sets[::2] = [re.sub(r"[^a-z0-9*?]", "-", part) for part in sets[::2]]
+                sets[1::2] = [
+                    # `!` only means "not" after `[`
+                    "-" if part == "[[]" else re.sub(r"[^a-z0-9*?\[\]!]|(?<!\[)!", "-", part)
+                    for part in sets[1::2]
+                ]
+                out.append("".join(sets))
     return tuple(out)
 
 
@@ -879,6 +902,8 @@ class SafetyValidator:
         # ADR-0039: `[safety] deny` + one glob per `[exclusions] project_names` entry.
         written = written_exclusion_patterns(config)
         self._user_exclusions = CurrentPatterns(written)
+        # Files come by the thousand from the same folders: the last answers, for one list.
+        self._folders: tuple[tuple[str, ...], dict[Path, str | None]] = ((), {})
         # ADR-0054: every pipeline that can walk or delete is built around a validator, so a
         # config without exclusions stops here, before anything is read.
         require_exclusions(written, "check files for safety")
@@ -898,14 +923,35 @@ class SafetyValidator:
         return self._user_exclusions.fresh()
 
     def path_exclusion(self, path: Path, *, is_dir: bool = False) -> str | None:
-        """The user pattern that `path` itself matches, as written or as it really is. Says
-        nothing about what is below it. The text comes first: an excluded path is not looked at."""
+        """The user pattern that `path` or a folder above it matches, as written or as it really
+        is. Says nothing about what is below it. The text comes first: an excluded path is not
+        looked at."""
         patterns = self._user_exclusions.recent()
-        hit = first_matching_pattern(path, patterns, is_dir=is_dir)
+        hit = self._own_or_above(path, patterns, is_dir=is_dir)
         if hit is None:
-            hit = first_matching_pattern(_canonical_path(path), patterns, is_dir=is_dir)
+            hit = self._own_or_above(_canonical_path(path), patterns, is_dir=is_dir)
         if hit is None and (resolved := _also_resolved(path)) is not None:
-            hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
+            hit = self._own_or_above(resolved, patterns, is_dir=is_dir)
+        return hit
+
+    def _own_or_above(self, path: Path, patterns: tuple[str, ...], *, is_dir: bool) -> str | None:
+        hit = first_matching_pattern(path, patterns, is_dir=is_dir)
+        if hit is not None:
+            return hit
+        asked_for, known = self._folders
+        if asked_for != patterns or len(known) > 50_000:
+            known = {}
+            self._folders = (patterns, known)
+        new: list[Path] = []
+        for folder in path.parents:
+            if folder in known:
+                hit = known[folder]
+                break
+            new.append(folder)
+            hit = first_matching_pattern(folder, patterns, is_dir=True)
+            if hit is not None:
+                break
+        known.update(dict.fromkeys(new, hit))
         return hit
 
     def held_tree_exclusion(self, held: Path, original: Path) -> str | None:
@@ -919,8 +965,9 @@ class SafetyValidator:
         )
 
     def text_exclusion(self, path: Path) -> str | None:
-        """The user pattern that the text of `path` matches; the disk is not asked about it."""
-        return first_matching_pattern(path, self._user_exclusions.recent())
+        """The user pattern that the text of `path`, or of a folder above it, matches; the disk is
+        not asked about it."""
+        return self._own_or_above(path, self._user_exclusions.recent(), is_dir=False)
 
     def exclusion_match(
         self,
@@ -932,7 +979,8 @@ class SafetyValidator:
         removes_links: bool = False,
     ) -> str | None:
         """The user deny/exclusion pattern `path` matches, as written or canonicalised like in
-        `evaluate`, or -- for a directory -- one matched by anything beneath it; else None.
+        `evaluate`, one that a folder above it matches, or -- for a directory -- one matched by
+        anything beneath it; else None.
         Stat-free for files; a directory costs one name-only subtree walk, and only when any
         pattern is configured. Never consults the built-in deny list or the allow-list.
 
@@ -953,14 +1001,14 @@ class SafetyValidator:
             return None
         # As written first: a folder excluded by a name that is a junction keeps that protection
         # for the files in it, whose real path no longer has the name.
-        hit = first_matching_pattern(path, patterns, is_dir=is_dir)
+        hit = self._own_or_above(path, patterns, is_dir=is_dir)
         if hit is not None:
             return hit
         canonical = path if lexical else _canonical_path(path)
-        hit = first_matching_pattern(canonical, patterns, is_dir=is_dir)
+        hit = self._own_or_above(canonical, patterns, is_dir=is_dir)
         resolved = None if lexical else _also_resolved(path)
         if hit is None and resolved is not None:
-            hit = first_matching_pattern(resolved, patterns, is_dir=is_dir)
+            hit = self._own_or_above(resolved, patterns, is_dir=is_dir)
         if hit is None and removes_links and _is_link(_io_path(str(path))):
             own = [str(path), str(_canonical_path(path.parent) / path.name)]
             hit = _junction_carries(_io_path(str(path)), own, patterns)

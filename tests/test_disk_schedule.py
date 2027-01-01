@@ -14,11 +14,12 @@ from reclaim import cli, disk_schedule, growth_schedule
 from reclaim.api import security, service
 from reclaim.api.app import create_app
 from reclaim.autoclean_schedule import SchtasksOutcome, TaskRegistrationError
+from reclaim.branding import PRODUCT_NAME
 from reclaim.config import Config, NotificationsConfig, load_config
 
 _NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
 _EXE = Path(r"C:\Users\A & B\AppData\Local\Programs\Reclaim\reclaim.exe")
-_NAME = "Reclaim Disk Space Check (alice)"
+_NAME = f"{PRODUCT_NAME} Disk Space Check (alice)"
 
 
 class Windows:
@@ -97,7 +98,7 @@ def test_alerts_on_registers_the_task_with_its_trigger(tmp_path: Path) -> None:
         _EXE.parent
     )
     log = (tmp_path / "diag.log").read_text(encoding="utf-8")
-    assert "Reclaim disk-space check task" in log and _NAME in log
+    assert f"{PRODUCT_NAME} disk-space check task" in log and _NAME in log
 
 
 def test_disabled_in_windows_stays_disabled_after_an_upgrade(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ def build_beta_report(state: AppState, now: float | None = None) -> BetaReportRe
         audit_log=regenerable.DEFAULT_AUDIT_LOG_PATH,
         growth_store=state.growth_db_path or growth_api.default_store_path(),
         alerts_dir=alerts_api.directory(state),
+        features_dir=state.log_path.parent,
         log_path=state.log_path,
         rules=regenerable.ITEM_KEYS,
         version=installed_version(),

@@ -432,18 +432,16 @@ def test_purge_apply_real_delete_oserror_on_directory_isolates_failed_item(
     )
     append_manifest_entries(manifest_path, [good_entry, bad_entry])
 
-    import shutil as shutil_module
+    import reclaim.executor as executor_module
 
-    import reclaim.purge as purge_module
+    real_remove = executor_module._remove_held_tree
 
-    real_rmtree = shutil_module.rmtree
-
-    def _flaky_rmtree(path: str, onexc: object = None) -> None:
+    def _flaky_remove(path: str) -> None:
         if "bad_dir" in path:
             raise OSError("simulated: permission denied deleting this one vault directory")
-        real_rmtree(path, onexc=onexc)
+        real_remove(path)
 
-    monkeypatch.setattr(purge_module.shutil, "rmtree", _flaky_rmtree)
+    monkeypatch.setattr(executor_module, "_remove_held_tree", _flaky_remove)
 
     report = purge_expired(
         apply=True,

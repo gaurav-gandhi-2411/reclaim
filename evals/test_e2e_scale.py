@@ -191,6 +191,16 @@ def scale_root(tmp_path: Path) -> Iterator[Path]:
     _cleanup_tree(root)
 
 
+def test_nothing_of_the_tree_is_left_behind(tmp_path: Path) -> None:
+    root = tmp_path / "scale_tree"
+    denied = build_scale_tree(root, filler_file_count=10).permission_denied
+    # Without this the scans above would meet no unreadable folder and still pass.
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        assert denied.empirically_enforced, denied.note
+    _cleanup_tree(root)
+    assert not root.exists()
+
+
 def _safety() -> SafetyValidator:
     return SafetyValidator(Config())
 

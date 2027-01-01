@@ -26,6 +26,7 @@ from reclaim.exclusion_guard import (
     require_exclusions,
     require_loaded,
 )
+from reclaim.executor import rmtree_reparse_point_safe
 from reclaim.index import ScanIndex
 from reclaim.index_prune import prune_dead_rows
 from reclaim.regenerable import RegenerableEnv, _scan_tree, dir_size_bytes, run_regenerable_clean
@@ -137,6 +138,7 @@ LIBRARY: dict[str, Callable[[Path, ScanIndex], object]] = {
         growth.make_default_lister(), growth.Budget(1.0, 10, time.monotonic), []
     ),
     "AgentEnv": lambda r, _i: _agent_env(r),
+    "rmtree": lambda r, _i: rmtree_reparse_point_safe(str(r)),
 }
 
 
@@ -620,8 +622,21 @@ def test_the_three_guards_give_the_same_answers(
     }
 
 
+_LOOKS = re.compile(
+    r"\b(?:Test-Path|(?:Get|New|Set|Copy|Move|Remove|Rename)-Item\w*|Get-Content|Set-Content"
+    r"|Get-Acl|Get-FileHash|Set-Location|Push-Location|ls|dir|gci|gi)\b"
+    r"|\[(?:System\.)?IO\.",
+    re.IGNORECASE,
+)
+
+
+def test_the_smoke_suite_asks_the_guard_about_both_its_folders() -> None:
+    text = (REPO / "packaging/smoke/run_frozen_smoke_suite.ps1").read_text(encoding="utf-8")
+    assert "\nAssert-NotExcluded $InstallPath, $OutDir\n" in text
+
+
 def test_every_powershell_tool_that_lists_files_calls_the_guard_first() -> None:
-    checked = 0
+    checked = []
     for rel in _tracked("*.ps1"):
         text = (REPO / rel).read_text(encoding="utf-8", errors="replace")
         code = re.sub(r"<#.*?#>", "", text, flags=re.S)
@@ -631,8 +646,23 @@ def test_every_powershell_tool_that_lists_files_calls_the_guard_first() -> None:
             continue
         guard = code.find("\nAssert-NotExcluded ")
         assert 0 <= guard < first.start(), rel
-        checked += 1
-    assert checked >= 5
+        # Asking whether a path is there looks at it too. A script may read its own repository.
+        looks = [
+            ln.strip()
+            for ln in code[:guard].splitlines()
+            if _LOOKS.search(ln) and "$PSScriptRoot" not in ln
+        ]
+        assert looks == [], rel
+        checked.append(rel)
+    # By name: with a mere count, one could drop out without anybody noticing.
+    assert sorted(checked) == [
+        "packaging/build_installer.ps1",
+        "packaging/smoke/ac3_login_diagnostic.ps1",
+        "packaging/smoke/run_frozen_smoke_suite.ps1",
+        "packaging/test_packaged_safe_mode.ps1",
+        "packaging/test_packaged_serve.ps1",
+        "scripts/relocate_dir.ps1",
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell")

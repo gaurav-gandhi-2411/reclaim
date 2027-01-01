@@ -4,7 +4,9 @@
 [safety]
 # User deny-list — highest precedence after built-in deny. Glob (fnmatch-style, matched
 # against the forward-slash path) by default; prefix a pattern with "re:" for regex.
-# Example: deny = ["*/Old Backups/*", "re:.*\\.bak$"]
+# Example: deny = ["D:/Photos", "*/Old Backups/*", "re:.*\\.bak$"]
+# A folder's path protects the folder and everything in it. A name without a drive counts for
+# every folder of that name.
 deny = []
 
 # User allow-list — can promote a built-in review-only file (e.g. a finance-pattern match)

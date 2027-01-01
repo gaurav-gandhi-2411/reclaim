@@ -485,14 +485,18 @@ def _plant_permission_denied(root: Path) -> PermissionDeniedInfo:
     under which a deny ACE like this one does not reliably block access. This fixture still
     applies the real ACL (useful and enforced on an ordinary non-elevated developer machine) but
     records what ACTUALLY happened on THIS run via `empirically_enforced`, so a caller never has
-    to guess which environment it's running in."""
+    to guess which environment it's running in.
+
+    Only reading is denied (`RD`), which is what a scan runs into. Denying everything (`F`, until
+    30 Dec 2026) also denied changing the permissions back: neither the teardown nor pytest could
+    remove the folder, and 44 trees of it had piled up in one user's %TEMP%."""
     path = root / "special" / "permission_denied"
     path.mkdir(parents=True, exist_ok=True)
     (path / "secret.txt").write_text("should not be listable if the deny ACE took effect\n")
 
     username = os.environ.get("USERNAME", "Everyone")
     result = subprocess.run(  # noqa: S603 -- fixed argv, username from env, not untrusted input
-        ["icacls", str(path), "/deny", f"{username}:(OI)(CI)F"],  # noqa: S607
+        ["icacls", str(path), "/deny", f"{username}:(OI)(CI)(RD)"],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
