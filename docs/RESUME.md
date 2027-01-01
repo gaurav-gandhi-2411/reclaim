@@ -732,6 +732,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Private branch prepared:** `private/identity-next7` = `d08ce06`, #344 merged in, never pushed. Three conflicts resolved. The merge showed that the shared disk-space task of very old versions would stay behind after the name change, because the earlier exe name is kept as a second name of the exe; corrected, with a test.
   - **Left red there on purpose:** the pins of `CurStepChanged`, `CurUninstallStepChanged` and `EndRunningApp`, `RemoveLegacyDiskSpaceTask` as part of the whole-script pin, and the test that every part is pinned. They need real test installs under made-up names, after the harness is corrected. The full suite has not run on that branch.
 
+- **1 Jan 08:55, checkpoint 72.**
+  - **Harness corrected** (`naming/migration/make8.py` with `identity_guard.py`): both trees get their name through `identity.py`, and no installer is compiled unless its finished names are exactly the made-up ones. It refuses the installer of 07:24 and an untouched export. Both correct installers were built, neither was run.
+  - **Full suite on the private merge:** 6,233 of 6,233 run, 6,171 passed, 52 skipped, 7 failed. Two were tests out of date after the merge, corrected in `82b76a7`, two planted faults caught; only the installer tests were run again, 71 passed. The other five wait for real test installs: `CurStepChanged`, `CurUninstallStepChanged`, `EndRunningApp`, `RemoveLegacyDiskSpaceTask` and the whole-script pin. Checkpoint 71 named one too few.
+  - **Installed app:** growth snapshot of 08:30 fine; tasks, entries, program files and settings at 08:19 the same as before the incident.
+  - **Scratch:** this morning's 13 test folders checked and deleted, about 5.6 GiB.
+  - **#344** open, clean, not merged yet.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
