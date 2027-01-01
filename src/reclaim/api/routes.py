@@ -15,7 +15,9 @@ from reclaim.api import (
     alerts_api,
     beta_api,
     digest_api,
+    exclusions,
     growth_api,
+    relocate_routes,
     service,
     task_health_api,
 )
@@ -605,6 +607,7 @@ def apply(
             status_code=400, detail=f"tier must be one of A, B, both (got {payload.tier!r})"
         )
     state = get_state(request)
+    watch = exclusions.watch_for_run(state)  # before anything is chosen (ADR-0059)
     try:
         selected, method, apply_flag = service.resolve_apply_selection(state, payload)
         request.state.preview = not apply_flag
@@ -628,7 +631,9 @@ def apply(
         )
         status_snapshot = state.apply_status
 
-    background_tasks.add_task(service.run_apply, state, selected, method, apply_flag, started_at)
+    background_tasks.add_task(
+        service.run_apply, state, selected, method, apply_flag, started_at, watch
+    )
     return service.to_apply_status_out(status_snapshot)
 
 
@@ -805,11 +810,15 @@ def exclusion_settings(request: Request) -> ExclusionsOut:
 def add_exclusion(payload: AddExclusionRequest, request: Request) -> ExclusionChangeOut:
     audit_logger.info("api.exclusion_added")  # no path: the log can be sent with a report
     try:
-        return service.add_exclusion(get_state(request), payload.path)
+        added = service.add_exclusion(get_state(request), payload.path)
     except ExclusionChangeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ConfigEditError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    note = relocate_routes.running_job_note(request, added.folder) if added.changed else None
+    if note is not None:
+        added.notes.append(note)
+    return added
 
 
 @router.post("/settings/exclusions/remove", response_model=ExclusionChangeOut)

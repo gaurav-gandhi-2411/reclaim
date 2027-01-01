@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reclaim import relocate
-from reclaim.api import relocate_routes
+from reclaim.api import exclusions, relocate_routes
 from reclaim.api.state import AppState
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME
+from reclaim.exclusion_watch import ExclusionWatch
 
 # The choke point `reclaim.mcp.server` reaches relocation through (docs/specs/assistant-mcp.md
 # section 4a), the same role `service.mcp_execute_delete` plays for deletes: the MCP package never
@@ -58,6 +59,8 @@ class LiveRelocation:
     plan: relocate.Plan
     plan_hash: str
     policy: relocate.Policy
+    # ADR-0059: from the config `policy` was built from
+    watch: ExclusionWatch
 
 
 def option_id_for(path: str) -> str:
@@ -136,7 +139,8 @@ def resolve_relocation(
             f"{drive_id} is not a drive list_relocation_options offers for this folder. "
             "Call it again."
         )
-    policy = relocate_routes._policy(state)
+    watch = exclusions.watch_for_run(state)
+    policy = relocate_routes._policy(state, watch.config)
     target = relocate.suggested_target(source, drive.root)
     plan = relocate.plan_move(
         source,
@@ -159,14 +163,17 @@ def resolve_relocation(
             relocate._folder_dev(plan.source),
         ]
     )
-    return LiveRelocation(
-        option_id, drive_id, plan, hashlib.sha256(figures.encode()).hexdigest(), policy
-    )
+    plan_hash = hashlib.sha256(figures.encode()).hexdigest()
+    return LiveRelocation(option_id, drive_id, plan, plan_hash, policy, watch)
 
 
 def execute_relocation(state: AppState, live: LiveRelocation) -> relocate.Outcome:
     """The existing move, unchanged (`relocate.execute_move` re-plans once more itself and keeps
     `<name>.reclaim-moved`). The caller already checked `live` against what the user approved."""
     return relocate.execute_move(
-        live.plan.source, live.plan.target, live.policy, relocate_routes.journal_dir(state)
+        live.plan.source,
+        live.plan.target,
+        live.policy,
+        relocate_routes.journal_dir(state),
+        exclusion_watch=live.watch,
     )

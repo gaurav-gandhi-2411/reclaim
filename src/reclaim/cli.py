@@ -41,7 +41,12 @@ from reclaim.exclusion_guard import (
     refusal_text,
     require_exclusions,
 )
-from reclaim.exclusion_watch import ExclusionWatch
+from reclaim.exclusion_watch import (
+    ExclusionWatch,
+    ScanStop,
+    collapse_newly_excluded,
+    scan_stopped_message,
+)
 from reclaim.executor import (
     DEFAULT_MANIFEST_PATH,
     BatchNotFoundError,
@@ -910,9 +915,12 @@ def _run_scan(args: argparse.Namespace) -> int:
 
     # Fail closed: without the config the exclusions are unknown, and the scan must not run git
     # inside an excluded project.
+    signature = config_signature(args.config)
     config = _load_config_or_none("scan", args.config)
     if config is None:
         return 1
+    # ADR-0059: the scan stops when folders are excluded while it runs, or the file breaks
+    watch = ExclusionWatch(args.config, config, signature)
 
     assert_not_real_profile_under_pytest(args.db, operation="create the index directory")
     args.db.parent.mkdir(parents=True, exist_ok=True)
@@ -924,10 +932,21 @@ def _run_scan(args: argparse.Namespace) -> int:
                 incremental=not args.full,
                 max_workers=args.workers,
                 on_progress=_on_scan_progress_printer,
+                cancel_event=ScanStop(watch),
                 excluded_patterns=exclusion_patterns(config),
             )
     except (ScanDiskFullError, ExcludedScanRootError) as exc:
         print(f"{COMMAND_NAME} scan: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    finally:
+        tidied = collapse_newly_excluded(args.db, watch)
+
+    stopped = watch.stop_reason()
+    if stopped is not None:
+        message = scan_stopped_message(stopped)
+        if not tidied:
+            message += " The index could not be tidied yet; the next scan does that."
+        print(f"{COMMAND_NAME} scan: {message}", file=sys.stderr)  # noqa: T201
         return 1
 
     print(  # noqa: T201 -- CLI output, not application logging
@@ -1304,6 +1323,7 @@ def _run_apply(args: argparse.Namespace) -> int:
     config = _load_config_or_none("apply", config_path, mode=current_mode(mode_log), effective=True)
     if config is None:
         return 1
+    watch = ExclusionWatch(config_path, config, signature)  # before any pattern is read
 
     hash_skips: list[HashSkip] = []
     materiality: MaterialityExclusionStats | None = None
@@ -1361,7 +1381,7 @@ def _run_apply(args: argparse.Namespace) -> int:
                 direct_delete_entry_count_guard=config.safety.direct_delete_entry_count_guard,
                 on_progress=_cli_progress_printer("apply"),
                 scan_index=apply_scan_index,
-                exclusion_watch=ExclusionWatch(config_path, config, signature),
+                exclusion_watch=watch,
                 # AE1: defense-in-depth — `selected` above is already filtered to `_under_root(
                 # c.path, root)`, so this never restricts anything further here; it exists so the
                 # apply choke point itself never trusts an already-filtered caller's list without
@@ -1917,6 +1937,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
     if config is None:
         _auto_clean_status_json(args, "error", "config_invalid")
         return 1
+    watch = ExclusionWatch(args.config, config, signature)  # before any pattern is read
     if args.scheduled and not config.autoclean.enabled:
         # Belt and braces: the toggle removes the task; a stale copy must still be inert.
         print(
@@ -1975,7 +1996,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             time_budget_seconds=(
                 regenerable.SCHEDULED_RUN_BUDGET_SECONDS if args.scheduled and apply else None
             ),
-            exclusion_watch=ExclusionWatch(args.config, config, signature) if apply else None,
+            exclusion_watch=watch if apply else None,
         )
     except service.RegenerableCleanBusyError as exc:
         print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201

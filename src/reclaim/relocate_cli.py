@@ -23,9 +23,10 @@ from pathlib import Path
 from reclaim import relocate
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME
-from reclaim.config import Config, load_config
+from reclaim.config import Config, config_signature, load_config
 from reclaim.drives import NoFixedDrivesFoundError, list_fixed_drives
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
+from reclaim.exclusion_watch import ExclusionWatch
 from reclaim.index_location import default_config_path, resolve_index_db
 
 DEFAULT_JOURNAL_DIR = data_root() / "data" / "relocate"
@@ -135,6 +136,7 @@ def run(args: argparse.Namespace) -> int:
     except ElevatedProcessError as exc:
         return _err(str(exc))
     config_path: Path = args.config
+    signature = config_signature(config_path)  # before the read (ADR-0059)
     try:
         config = load_config(config_path if config_path.exists() else None)
     except (ValueError, OSError) as exc:
@@ -145,11 +147,12 @@ def run(args: argparse.Namespace) -> int:
         return _err(str(exc))
     journal_dir: Path = args.journal_dir
     command: str = args.relocate_command
+    watch = ExclusionWatch(config_path, config, signature)
     try:
         handler: Callable[[], int] = {
             "list": lambda: _list(args, policy),
-            "plan": lambda: _plan_or_move(args, policy, journal_dir, execute=False),
-            "move": lambda: _plan_or_move(args, policy, journal_dir, execute=args.yes),
+            "plan": lambda: _plan_or_move(args, policy, journal_dir, watch, execute=False),
+            "move": lambda: _plan_or_move(args, policy, journal_dir, watch, execute=args.yes),
             "status": lambda: _status(journal_dir),
             "rollback": lambda: _report(
                 relocate.rollback(
@@ -157,7 +160,9 @@ def run(args: argparse.Namespace) -> int:
                 )
             ),
             "recover": lambda: _report(
-                relocate.recover(_journal(journal_dir, args.move_id), policy=policy)
+                relocate.recover(
+                    _journal(journal_dir, args.move_id), policy=policy, exclusion_watch=watch
+                )
             ),
             "delete-old": lambda: _report(
                 relocate.delete_old_copy(
@@ -165,6 +170,7 @@ def run(args: argparse.Namespace) -> int:
                     policy=policy,
                     confirmed=args.confirm,
                     accept_missing=args.accept_missing,
+                    exclusion_watch=watch,
                 )
             ),
         }[command]
@@ -207,7 +213,12 @@ def _list(args: argparse.Namespace, policy: relocate.Policy) -> int:
 
 
 def _plan_or_move(
-    args: argparse.Namespace, policy: relocate.Policy, journal_dir: Path, *, execute: bool
+    args: argparse.Namespace,
+    policy: relocate.Policy,
+    journal_dir: Path,
+    watch: ExclusionWatch,
+    *,
+    execute: bool,
 ) -> int:
     source: Path = args.source
     target: Path | None = args.target
@@ -224,7 +235,7 @@ def _plan_or_move(
         if args.relocate_command == "move":
             _out("re-run with --yes to move it")
         return 0
-    outcome = relocate.execute_move(source, target, policy, journal_dir)
+    outcome = relocate.execute_move(source, target, policy, journal_dir, exclusion_watch=watch)
     return _report(outcome)
 
 

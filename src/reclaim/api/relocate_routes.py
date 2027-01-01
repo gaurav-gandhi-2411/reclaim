@@ -16,7 +16,9 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from reclaim import relocate
+from reclaim.api import exclusions
 from reclaim.api.state import AppState
+from reclaim.config import Config
 from reclaim.drives import NoFixedDrivesFoundError, list_fixed_drives
 from reclaim.preflight import check_within_allowed_scope
 
@@ -43,6 +45,7 @@ class RelocateJob:
     started_at: float | None = None
     finished_at: float | None = None
     kept: list[str] = field(default_factory=list)
+    paths: tuple[str, ...] = ()  # the folders the job works on
 
 
 @dataclass(slots=True)
@@ -71,9 +74,9 @@ def journal_dir(state: AppState) -> Path:
     return state.vault_dir.parent / "relocate"
 
 
-def _policy(state: AppState) -> relocate.Policy:
+def _policy(state: AppState, config: Config | None = None) -> relocate.Policy:
     app_dirs = [state.vault_dir, state.db_path.parent, journal_dir(state)]
-    return relocate.default_policy(state.config, environ=os.environ, app_dirs=app_dirs)
+    return relocate.default_policy(config or state.config, environ=os.environ, app_dirs=app_dirs)
 
 
 def _target_drives(source_anchor: str) -> list[Path]:
@@ -223,7 +226,9 @@ def relocation_candidates(state: AppState) -> CandidatesOut:
     )
 
 
-def _plan(state: AppState, source: Path, target: Path | None) -> relocate.Plan:
+def _plan(
+    state: AppState, source: Path, target: Path | None, config: Config | None = None
+) -> relocate.Plan:
     if not _in_home(source):
         raise HTTPException(status_code=400, detail="only folders inside your user profile")
     if target is None:
@@ -235,7 +240,8 @@ def _plan(state: AppState, source: Path, target: Path | None) -> relocate.Plan:
         relocate._key(target).startswith(relocate._key(d)) for d in _target_drives(source.anchor)
     ):
         raise HTTPException(status_code=400, detail="the target must be on another fixed drive")
-    return relocate.plan_move(source, target, _policy(state), journal_dir=journal_dir(state))
+    policy = _policy(state, config)
+    return relocate.plan_move(source, target, policy, journal_dir=journal_dir(state))
 
 
 def _plan_out(state: AppState, plan: relocate.Plan) -> PlanOut:
@@ -266,17 +272,40 @@ def _start(
     action: str,
     move_id: str | None,
     work: Callable[[], relocate.Outcome],
+    paths: tuple[str, ...],
 ) -> JobOut:
     runtime = _runtime(request)
     with runtime.lock:
         if runtime.job.status == "running":
             raise HTTPException(status_code=409, detail="a relocate job is already running")
         runtime.job = RelocateJob(
-            status="running", action=action, move_id=move_id, started_at=time.time()
+            status="running",
+            action=action,
+            move_id=move_id,
+            started_at=time.time(),
+            paths=paths,
         )
         snapshot = _job_out(runtime.job)
     background.add_task(_run, runtime, work)
     return snapshot
+
+
+_JOB_NOTES = {
+    "move": "A move of a folder there to another drive is running. If the folder has not been "
+    "renamed yet, the move stops and the folder stays as it was; if it has, the move finishes.",
+    "delete-old": "The old copy of a folder there was being removed. That stops now; the "
+    "result says what is left.",
+    "rollback": "A move of a folder there is being undone. That goes on to the end.",
+}
+
+
+def running_job_note(request: Request, folder: str) -> str | None:
+    """What to tell the user who excludes `folder` while a relocate job works in or around it."""
+    runtime = _runtime(request)
+    with runtime.lock:
+        job = runtime.job
+        busy = job.status == "running" and any(relocate._relation(folder, p) for p in job.paths)
+        return _JOB_NOTES.get(job.action) if busy else None
 
 
 def _run(runtime: _Runtime, work: Callable[[], relocate.Outcome]) -> None:
@@ -308,19 +337,31 @@ def move(payload: MoveIn, background: BackgroundTasks, request: Request) -> JobO
     """Starts the move the user confirmed. The plan is re-run first; if its figures differ from
     the ones the token was issued for, nothing starts (409) and the user reviews again."""
     state = _state(request)
-    fresh = _plan(state, Path(payload.source), Path(payload.target))
+    watch = exclusions.watch_for_run(state)  # before the list is read (ADR-0059)
+    fresh = _plan(state, Path(payload.source), Path(payload.target), watch.config)
     if not fresh.ok:
         raise HTTPException(status_code=409, detail="; ".join(fresh.reasons))
     if not hmac.compare_digest(_token(state, fresh), payload.confirm_token):
         raise HTTPException(
             status_code=409, detail="the folder changed since you reviewed it; check it again"
         )
-    policy, journals = _policy(state), journal_dir(state)
+    policy, journals = _policy(state, watch.config), journal_dir(state)
 
     def work() -> relocate.Outcome:
-        return relocate.execute_move(fresh.source, fresh.target, policy, journals)
+        return relocate.execute_move(
+            fresh.source, fresh.target, policy, journals, exclusion_watch=watch
+        )
 
-    return _start(request, background, "move", None, work)
+    return _start(request, background, "move", None, work, (fresh.source, fresh.target))
+
+
+def _paths_of(path: Path) -> tuple[str, ...]:
+    """The folders of a move, for the note an exclusion gets while its job runs."""
+    try:
+        journal = relocate.Journal.load(path)
+    except (OSError, ValueError, TypeError):
+        return ()  # the job itself says what is wrong with it
+    return (journal.source, journal.target, journal.moved)
 
 
 def _journal_path(state: AppState, move_id: str) -> Path:
@@ -345,6 +386,7 @@ def rollback(
         "rollback",
         move_id,
         lambda: relocate.rollback(path, use_old_copy=use_old_copy),
+        _paths_of(path),
     )
 
 
@@ -355,14 +397,19 @@ def delete_old(
     state = _state(request)
     path = _journal_path(state, move_id)
     # B7 M3: a delete never goes ahead for an excluded project, even a kept old copy.
-    policy = _policy(state)
+    watch = exclusions.watch_for_run(state)
+    policy = _policy(state, watch.config)
 
     def work() -> relocate.Outcome:
         return relocate.delete_old_copy(
-            path, policy=policy, confirmed=payload.confirm, accept_missing=payload.accept_missing
+            path,
+            policy=policy,
+            confirmed=payload.confirm,
+            accept_missing=payload.accept_missing,
+            exclusion_watch=watch,
         )
 
-    return _start(request, background, "delete-old", move_id, work)
+    return _start(request, background, "delete-old", move_id, work, _paths_of(path))
 
 
 @router.get("/status", response_model=JobOut)

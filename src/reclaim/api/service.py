@@ -122,7 +122,12 @@ from reclaim.dedup import (
 )
 from reclaim.detectors import generate_candidates
 from reclaim.drives import list_fixed_drives
-from reclaim.exclusion_watch import ExclusionWatch
+from reclaim.exclusion_watch import (
+    ExclusionWatch,
+    ScanStop,
+    collapse_newly_excluded,
+    scan_stopped_message,
+)
 from reclaim.executor import (
     BatchApplyReport,
     QuarantineManifestEntry,
@@ -724,7 +729,8 @@ def schedule_startup_warm(state: AppState) -> None:
 
 def _startup_warm_tick(state: AppState) -> None:
     try:
-        exclusions.refresh_config(state)  # no request has done it yet
+        # no request has done it yet: the file, and a tidy-up an earlier run left
+        exclusions.refresh_and_check(state, "index")
         with ScanIndex(state.db_path) as index:
             has_records = index.has_any_records()
         if has_records:
@@ -927,6 +933,24 @@ def _background_error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:300]
 
 
+def _watch_for_scan(state: AppState) -> ExclusionWatch | None:
+    """None when an exclusion being taken into use has cancelled this scan already: it holds the
+    lock while it waits for the scan to end."""
+    while not state.config_lock.acquire(timeout=0.05):
+        if state.cancel_scan_event.is_set():
+            return None
+    try:
+        return exclusions.watch_for_run(state)
+    finally:
+        state.config_lock.release()
+
+
+def _tidy_after_scan(state: AppState, watch: ExclusionWatch | None) -> None:
+    if watch is not None and not collapse_newly_excluded(state.db_path, watch):
+        exclusions.mark_collapse_pending(state)
+        state.collapse_pending = True
+
+
 def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
     """Background-task body for both `POST /api/scan` (`roots=[the one path]`, `drives_total=1`)
     and `POST /api/scan/full-drive` (`roots=list_fixed_drives()`) -- ONE orchestration path
@@ -993,6 +1017,11 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
     skipped_unreadable_count_total = 0
     skipped_unreadable_paths_sample: list[str] = []
     cancelled = False
+    # ADR-0059: a change of config.toml stops this scan, whichever process made it
+    watch = _watch_for_scan(state)
+    stop = state.cancel_scan_event
+    if watch is not None:
+        stop = ScanStop(watch, state.cancel_scan_event)
 
     try:
         assert_not_real_profile_under_pytest(state.db_path, operation="create the index directory")
@@ -1026,10 +1055,10 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
                     root,
                     excluded_patterns=state.safety.exclusion_patterns,
                     on_progress=on_count_progress,
-                    cancel_event=state.cancel_scan_event,
+                    cancel_event=stop,
                 )
 
-                if state.cancel_scan_event.is_set():
+                if stop.is_set():
                     cancelled = True
                     break
 
@@ -1056,7 +1085,7 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
                     incremental=True,
                     on_progress=on_scan_progress,
                     entries_estimated_total=entries_estimated_total,
-                    cancel_event=state.cancel_scan_event,
+                    cancel_event=stop,
                     excluded_patterns=state.safety.exclusion_patterns,
                 )
 
@@ -1090,6 +1119,7 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
         logger.warning(
             "api.scan_failed", roots=[str(r) for r in roots], error=_background_error_text(exc)
         )
+        _tidy_after_scan(state, watch)
         with state.lock:
             state.scan_status = ScanStatus(
                 status="failed",
@@ -1114,14 +1144,16 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
             raise
         return
 
-    if cancelled:
+    _tidy_after_scan(state, watch)
+    stopped = None if watch is None else watch.stop_reason()
+    if cancelled or stopped is not None:
         with state.lock:
             state.scan_status = ScanStatus(
                 status="cancelled",
                 root=state.scan_status.root,
                 started_at=started_at,
                 finished_at=time.time(),
-                error=None,
+                error=None if stopped is None else scan_stopped_message(stopped),
                 dirs_visited=dirs_visited_total,
                 entries_total=entries_total_total,
                 files_written=files_written_total,
@@ -2012,19 +2044,13 @@ def to_apply_status_out(status: ApplyStatus) -> ApplyStatusOut:
     )
 
 
-def _exclusion_watch(state: AppState) -> ExclusionWatch:
-    """For a clean that starts now: config.toml against what this process has loaded."""
-    with state.lock:
-        config = state.config
-    return ExclusionWatch(state.config_path, config, state.config_signature)
-
-
 def run_apply(
     state: AppState,
     selected: list[Candidate],
     method: QuarantineMethod,
     apply: bool,
     started_at: float,
+    watch: ExclusionWatch | None = None,
 ) -> None:
     """Background-task body for `POST /api/apply` (fix/apply-progress-feedback) -- same
     threading/locking posture as `run_scan`: runs on Starlette's worker-thread pool, never blocks
@@ -2047,7 +2073,8 @@ def run_apply(
             state.apply_status.items_total = items_total
             state.apply_status.current_category = current_category
 
-    watch = _exclusion_watch(state)
+    # ADR-0059: the caller takes the watch before it chooses `selected`
+    watch = watch or exclusions.watch_for_run(state)
     try:
         # P0-K1a/M1: a fresh `ScanIndex` opened right here so `apply_batch`'s full-subtree
         # re-walk has the SAME persisted scan data to re-verify irreversible directory
@@ -2201,7 +2228,9 @@ def stale_selected_candidates(selected: Sequence[Candidate]) -> list[Candidate]:
     return stale
 
 
-def mcp_execute_delete(state: AppState, selected: list[Candidate]) -> ApplyResponse:
+def mcp_execute_delete(
+    state: AppState, selected: list[Candidate], watch: ExclusionWatch | None = None
+) -> ApplyResponse:
     """Real, disk-mutating apply for `reclaim.mcp`'s `delete` tool -- the SAME `apply_batch`
     choke point every other real deletion in this codebase goes through (`run_apply` above,
     `cli._run_apply`), called synchronously (an MCP tool call is a single request/response, not
@@ -2224,6 +2253,7 @@ def mcp_execute_delete(state: AppState, selected: list[Candidate]) -> ApplyRespo
     cannot run at all for this candidate"), which would leave the MCP `delete` tool with weaker
     protection than the HTTP `POST /api/apply` path for that one candidate shape."""
     method: QuarantineMethod = "recycle_bin" if state.live_mode == Mode.SAFE else "vault"
+    watch = watch or exclusions.watch_for_run(state)
     with ScanIndex(state.db_path) as mcp_apply_scan_index:
         report = apply_batch(
             selected,
@@ -2238,7 +2268,7 @@ def mcp_execute_delete(state: AppState, selected: list[Candidate]) -> ApplyRespo
                 state.config.safety.direct_delete_size_guard_retention_days
             ),
             scan_index=mcp_apply_scan_index,
-            exclusion_watch=_exclusion_watch(state),
+            exclusion_watch=watch,
             allowed_roots=resolve_allowed_apply_roots(state),
             # Invariant (docs/specs/assistant-mcp.md): assistant-initiated deletes are always
             # reversible -- vault or Recycle Bin, never a permanent delete.
@@ -2807,7 +2837,14 @@ def exclusion_settings(state: AppState) -> ExclusionsOut:
 def add_exclusion(state: AppState, path: str) -> ExclusionChangeOut:
     """Writes the folder to config.toml and takes it into use before returning."""
     with state.config_lock:
-        added = add_excluded_folder(state.config_path, path)
+        # before the write: a restart between the two still tidies the index
+        made = exclusions.mark_collapse_pending(state)
+        added = None
+        try:
+            added = add_excluded_folder(state.config_path, path)
+        finally:
+            if made and (added is None or not added.changed):
+                exclusions.drop_collapse_marker(state)
         return _exclusion_change(
             state,
             folder=added.folder,
@@ -3305,9 +3342,10 @@ def start_regenerable_clean(
     global _regenerable_job
     if not _regenerable_clean_lock.acquire(blocking=False):
         raise RegenerableCleanBusyError("a clean is already running")
-    excluded_patterns = state.safety.exclusion_patterns
+    with state.config_lock:  # one list for the patterns and for the watch (ADR-0059)
+        watch = exclusions.watch_for_run(state)
+        excluded_patterns = state.safety.exclusion_patterns
     pytest_temp = _pytest_temp_mode(state)
-    watch = _exclusion_watch(state)
     job = _RegenerableJob(run_id=uuid.uuid4().hex[:12], started_monotonic=time.monotonic())
     with _regenerable_job_lock:
         _regenerable_job = job

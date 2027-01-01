@@ -150,6 +150,7 @@ def build_state(
     )
     if config_path is not None:
         state.config_path = config_path
+    exclusions.restore_collapse_pending(state)
     state.config_signature = (
         loaded_signature if loaded_signature is not None else config_signature(state.config_path)
     )
@@ -857,6 +858,7 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
         approval_id = str(record["id"])
         scan_id, tier, rule = record["scan_id"], record["tier"], record["rule_id_or_category"]
         try:
+            watch = exclusions.watch_for_run(state)  # before the selection (ADR-0059)
             selected, recomputed = _selection_for(scan_id, rule, tier)
             _require_unchanged_since_approval(recomputed, record["selection_hash"])
             _require_same_figures(selected, record)
@@ -871,7 +873,7 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
                 rule_id_or_category=rule,
                 item_count=len(selected),
             )
-            response = service.mcp_execute_delete(state, selected)
+            response = service.mcp_execute_delete(state, selected, watch)
         except (StaleScanError, SelectionMismatchError) as exc:
             log_mcp_action(
                 "mcp.delete_refused",

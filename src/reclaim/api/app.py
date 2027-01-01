@@ -175,6 +175,7 @@ def create_app(
     )
     # What `config` was read from. A caller that read the file itself passes the signature it had
     # before reading, so that a write in between is not missed.
+    exclusions.restore_collapse_pending(app.state.reclaim)
     app.state.reclaim.config_signature = (
         loaded_signature
         if loaded_signature is not None

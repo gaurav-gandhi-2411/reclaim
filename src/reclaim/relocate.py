@@ -42,7 +42,8 @@ import structlog
 from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.config import Config
 from reclaim.exclusion_guard import require_loaded
-from reclaim.executor import rmtree_reparse_point_safe
+from reclaim.exclusion_watch import ExclusionWatch
+from reclaim.executor import Removal, rmtree_reparse_point_safe
 from reclaim.models import FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT
 from reclaim.rename_hold import ERROR_ACCESS_DENIED as _ERROR_ACCESS_DENIED
 from reclaim.rename_hold import ERROR_SHARING_VIOLATION as _ERROR_SHARING_VIOLATION
@@ -140,6 +141,17 @@ class NothingChangedError(RelocateError):
 
 class _TargetInUseError(InUseError, NothingChangedError):
     """`InUseError` for the rollback's probe of the moved folder, before any change."""
+
+
+class ExcludedStopError(RelocateError):
+    """config.toml changed while a move or a delete ran (ADR-0059)."""
+
+
+def _look_at_exclusions(watch: ExclusionWatch | None, left: str) -> None:
+    reason = None if watch is None else watch.stop_reason()
+    if reason is not None:
+        why = "a folder was excluded" if reason == "added" else "the settings file cannot be read"
+        raise ExcludedStopError(f"stopped, {why}: {left}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1490,11 +1502,19 @@ def execute_move(
     free_bytes: Callable[[str], int] = _free_bytes,
     checkpoint: Callable[[str], None] | None = None,
     clock: Callable[[], float] = time.time,
+    exclusion_watch: ExclusionWatch | None = None,
 ) -> Outcome:
     """Moves `source` behind a junction. Re-runs the whole dry run first (the state may have
     changed since the user saw it). Any ordinary failure rolls back before returning; a process
     killed mid-way leaves its journal for `recover`. The in-use probe runs after the journal
-    exists, so a kill between its two renames is recoverable too."""
+    exists, so a kill between its two renames is recoverable too.
+
+    `exclusion_watch` (ADR-0059) is looked at between two copied files and right before the
+    source is renamed; a stop rolls the move back. From the rename on, the move finishes."""
+
+    def look() -> None:
+        _look_at_exclusions(exclusion_watch, "the folder stays where it was")
+
     plan = plan_move(
         source, target, policy, free_bytes=free_bytes, run_probe=False, journal_dir=journal_dir
     )
@@ -1532,6 +1552,7 @@ def execute_move(
             f"{journal.id}` to clear it, then try again"
         ) from exc
     try:
+        look()
         probe(plan.source)
     except RelocateError as exc:
         # Usually nothing changed (the first rename failed). But a program can recreate the
@@ -1539,11 +1560,16 @@ def execute_move(
         _rollback_or_explain(journal, exc, clock)
         raise RelocateError(f"not moved: {exc}") from exc
     hook = checkpoint or (lambda _name: None)
+
+    def copied(name: str) -> None:
+        hook(name)
+        look()
+
     try:
         _make_target(journal)
         journal.copy_started_ns = time.time_ns()
         journal.log(Stage.COPYING, "", clock)
-        _copy_tree(plan.source, plan.target, checkpoint=hook)
+        _copy_tree(plan.source, plan.target, checkpoint=copied)
         hook("after_copy")
         note = _verify_copy(plan.source, plan.target)
         journal.log(Stage.COPIED, note, clock)
@@ -1558,6 +1584,7 @@ def execute_move(
             raise RelocateError("an excluded project appeared in the folder during the copy")  # noqa: TRY301
         journal.freeze_attempted = True
         journal.log(Stage.FREEZING, "", clock)
+        look()  # the last one: a renamed source is finished, not put back
         try:
             _rename(plan.source, plan.moved)
         except OSError as exc:
@@ -1810,7 +1837,11 @@ def _post_swap_check(journal: Journal) -> None:
 
 @_os_errors_as_relocate_errors
 def recover(
-    journal_path: Path, *, policy: Policy, clock: Callable[[], float] = time.time
+    journal_path: Path,
+    *,
+    policy: Policy,
+    clock: Callable[[], float] = time.time,
+    exclusion_watch: ExclusionWatch | None = None,
 ) -> Outcome:
     """After a crash: finish a move whose junction is in place and checks out, else roll back.
     `policy` is needed because an interrupted delete of the old copy is finished here, and a
@@ -1819,7 +1850,9 @@ def recover(
     if journal.stage in {Stage.DONE, Stage.DELETED_OLD, Stage.ROLLED_BACK}:
         return Outcome(journal, f"nothing to recover: the move is {journal.stage}")
     if journal.stage == Stage.DELETING_OLD:
-        return delete_old_copy(journal_path, policy=policy, clock=clock)
+        return delete_old_copy(
+            journal_path, policy=policy, clock=clock, exclusion_watch=exclusion_watch
+        )
     if journal.stage == Stage.SWAPPING and _junction_target(journal.source) is not None:
         try:
             _post_swap_check(journal)
@@ -2517,6 +2550,7 @@ def delete_old_copy(
     accept_missing: bool = False,
     clock: Callable[[], float] = time.time,
     free_bytes: Callable[[str], int] = _free_bytes,
+    exclusion_watch: ExclusionWatch | None = None,
 ) -> Outcome:
     """Deletes `<name>.reclaim-moved` once two things are proved.
 
@@ -2535,7 +2569,16 @@ def delete_old_copy(
     `policy` is required, with no default, so no caller can skip it: the exclusions the user
     has now are applied to the moved folder and to the old copy, and an excluded project's
     original files are never deleted (B7 M3).
+
+    `exclusion_watch` (ADR-0059) is looked at before and during the comparison, before the delete
+    and before every removal. A stop removes nothing more; a delete already under way stays
+    `DELETING_OLD`, which a rerun finishes, or refuses if the exclusion covers this move.
     """
+
+    def look() -> None:
+        _look_at_exclusions(exclusion_watch, "nothing more was deleted")
+
+    before_each = None if exclusion_watch is None else look
     journal = Journal.load(journal_path)
     if _is_inert(journal) and journal.stage == Stage.DELETED_OLD:
         return Outcome(journal, "already rolled back and its old copy deleted; nothing to do")
@@ -2543,11 +2586,13 @@ def delete_old_copy(
         _refuse_if_superseded(journal, journal_path)
         _refuse_if_excluded(journal, policy)
     if journal.stage == Stage.DELETING_OLD:
+        look()
         _require_live_folder(journal)
-        changed = _old_copy_changes(journal, allow_missing=True)
+        changed = _old_copy_changes(journal, allow_missing=True, look=look)
         if changed:
             raise RelocateError(_changed_message(journal, changed))
-        return _finish_delete(journal, clock, free_bytes)
+        look()
+        return _finish_delete(journal, clock, free_bytes, look=before_each)
     if journal.stage not in (Stage.DONE, Stage.ROLLED_BACK):
         raise RelocateError(f"the move is {journal.stage}; nothing to delete")
     age_days = (clock() - _kept_since(journal)) / 86400
@@ -2568,15 +2613,19 @@ def delete_old_copy(
         live = src
         if not (journal.restore_id and _folder_id(src) == journal.restore_id):
             raise RelocateError(f"{src} is not the folder the rollback restored; nothing deleted")
+    look()
     record = _read_manifest(journal)
     # After Reclaim's own interrupted delete, the files it removed are not changes (B7 L2).
-    changed = _old_copy_changes(journal, allow_missing=journal.old_copy_partial, record=record)
+    changed = _old_copy_changes(
+        journal, allow_missing=journal.old_copy_partial, record=record, look=look
+    )
     if changed:
         raise RelocateError(_changed_message(journal, changed))
     recorded: dict[str, list[Any]] = record["files"]
     new_files, _ = _listing(live)
     missing, differ = [], []
     for rel, (_size, mtime, digest) in recorded.items():
+        look()
         new = new_files.get(rel)
         if new is None:
             missing.append(rel)
@@ -2602,13 +2651,14 @@ def delete_old_copy(
             f"{len(missing)} files of the old copy are no longer in {live} "
             f"({_sample(missing)}); nothing deleted. Accept that to delete anyway."
         )
+    look()  # nothing is journaled as being deleted when this stops
     journal.old_copy_partial = True
     journal.log(
         Stage.DELETING_OLD,
         f"verified {len(recorded) - len(missing)} files; {len(missing)} accepted as removed",
         clock,
     )
-    return _finish_delete(journal, clock, free_bytes)
+    return _finish_delete(journal, clock, free_bytes, look=before_each)
 
 
 def _require_live_folder(journal: Journal) -> None:
@@ -2707,7 +2757,11 @@ def _read_manifest(journal: Journal) -> dict[str, Any]:
 
 
 def _old_copy_changes(
-    journal: Journal, *, allow_missing: bool, record: dict[str, Any] | None = None
+    journal: Journal,
+    *,
+    allow_missing: bool,
+    record: dict[str, Any] | None = None,
+    look: Callable[[], None] = lambda: None,
 ) -> list[str]:
     """What in the old copy differs from the swap manifest. `allow_missing`: a delete that was
     interrupted half-way has already removed part of it; only what is left is compared."""
@@ -2722,6 +2776,7 @@ def _old_copy_changes(
     if not allow_missing:
         changed += sorted(set(recorded) - set(old_files))
     for rel, st in old_files.items():
+        look()
         want = recorded.get(rel)
         if want is not None and (
             [st.st_size, st.st_mtime_ns] != want[:2] or _sha256(_join(moved, rel)) != want[2]
@@ -2755,11 +2810,26 @@ def _changed_message(journal: Journal, changed: Sequence[str]) -> str:
 
 
 def _finish_delete(
-    journal: Journal, clock: Callable[[], float], free_bytes: Callable[[str], int] = _free_bytes
+    journal: Journal,
+    clock: Callable[[], float],
+    free_bytes: Callable[[str], int] = _free_bytes,
+    *,
+    look: Callable[[], None] | None = None,
 ) -> Outcome:
     if not _gone(journal.moved):
+        removal = None if look is None else Removal(look)
         try:
-            rmtree_reparse_point_safe(long_path(Path(journal.moved)))
+            if removal is None:
+                rmtree_reparse_point_safe(long_path(Path(journal.moved)))
+            else:
+                rmtree_reparse_point_safe(long_path(Path(journal.moved)), removal)
+        except ExcludedStopError as exc:
+            gone = 0 if removal is None else removal.entries
+            raise ExcludedStopError(
+                f"{exc}. {gone} files and folders of the old copy were removed before that, and "
+                f"the rest is still at {journal.moved}. The old copy is not deleted; "
+                f"`{COMMAND_NAME} relocate delete-old {journal.id}` finishes it"
+            ) from exc
         except OSError as exc:
             raise RelocateError(
                 f"{journal.moved} could not be fully deleted ({exc}); what is left is still the "
