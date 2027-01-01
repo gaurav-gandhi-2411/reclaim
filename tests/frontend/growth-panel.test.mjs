@@ -14,7 +14,8 @@ const dom = new JSDOM(
     '<button data-window="1d" aria-pressed="true"></button>' +
     '<button data-window="7d" aria-pressed="false"></button>' +
     '<div id="growth-state"></div><div id="growth-content" hidden>' +
-    '<ul id="growth-volumes"></ul><ol id="growth-rows"></ol><p id="growth-excluded"></p>' +
+    '<ul id="growth-volumes"></ul><ol id="growth-rows"></ol>' +
+    '<div id="growth-older" hidden><ol id="growth-older-rows"></ol></div><p id="growth-excluded"></p>' +
     "</div></section></section>" +
     '<section class="rc-view" id="view-review" data-active="false">' +
     '<div id="duplicate-review-state"></div><div id="duplicate-review-content" hidden></div>' +
@@ -197,4 +198,44 @@ test("no as_of from the server means no as-of text", async () => {
   globalThis.fetch = async () => reply(BODY);
   await loadGrowthPanel();
   assert.doesNotMatch(document.getElementById("growth-volumes").textContent, /as of/);
+});
+
+const OLDER = {
+  ...BODY.rows[1],
+  path: "C:\\big",
+  label: "big <i>x</i>",
+  growth_bytes: 4 * GIB,
+  measured_from: "2026-10-29T00:30:00+00:00",
+  measured_to: "2026-10-31T16:30:00+00:00",
+};
+const olderBox = () => document.getElementById("growth-older");
+const olderRows = () => [...document.querySelectorAll("#growth-older-rows li")];
+
+test("folders measured over a longer time are listed apart, each with its dates", async () => {
+  globalThis.fetch = async () => reply({ ...BODY, older_rows: [OLDER] });
+  await loadGrowthPanel();
+  assert.equal(olderBox().hidden, false);
+  assert.equal(olderRows().length, 1);
+  assert.equal(rows().length, 2);
+  const text = olderRows()[0].textContent;
+  assert.match(text, /big <i>x<\/i>/); // text, never markup
+  for (const iso of [OLDER.measured_from, OLDER.measured_to]) {
+    assert.ok(text.includes(new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })));
+  }
+  assert.doesNotMatch(rows()[1].textContent, / to /);
+});
+
+test("the longer list is hidden when it is empty, and shown when it is all there is", async () => {
+  globalThis.fetch = async () => reply({ ...BODY, older_rows: [] });
+  await loadGrowthPanel();
+  assert.equal(olderBox().hidden, true);
+  globalThis.fetch = async () =>
+    reply({ ...BODY, status: "insufficient data", rows: [], older_rows: [OLDER] });
+  await loadGrowthPanel();
+  assert.equal(document.getElementById("growth-content").hidden, false);
+  assert.equal(olderRows().length, 1);
+  globalThis.fetch = async () =>
+    reply({ ...BODY, status: "insufficient data", rows: [], older_rows: [] });
+  await loadGrowthPanel();
+  assert.equal(document.getElementById("growth-content").hidden, true);
 });

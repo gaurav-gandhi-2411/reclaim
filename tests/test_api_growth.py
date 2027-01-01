@@ -97,6 +97,7 @@ def test_window_report_contract(tmp_path: Path) -> None:
         "status",
         "volumes",
         "rows",
+        "older_rows",
         "excluded_aggregate",
         "anomalies",
         "cause_line",

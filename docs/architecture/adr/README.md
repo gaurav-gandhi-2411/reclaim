@@ -65,3 +65,4 @@ it. These numbers are used by more than one ADR: 0032.
 | 0056 | [Forecast from uneven snapshots, and catch up after sign-in](0056-forecast-from-uneven-snapshots.md) |
 | 0057 | [A beta report the tester reads, saves and sends](0057-beta-report.md) |
 | 0058 | [Scans do not look inside excluded folders](0058-scans-do-not-look-inside-excluded-folders.md) |
+| 0060 | [The growth view compares each folder over the period it was measured](0060-growth-over-each-folders-own-period.md) |

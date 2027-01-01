@@ -1559,6 +1559,16 @@ html[data-mode="simple"] #simple-view {
   font-variant-numeric: tabular-nums;
 }
 
+#growth-older-heading {
+  font-size: var(--rc-text-base);
+  margin: var(--rc-space-4) 0 0;
+}
+
+.rc-growth-period {
+  font-size: var(--rc-text-xs);
+  color: var(--rc-text-muted);
+}
+
 .rc-growth-partial {
   font-size: var(--rc-text-xs);
   color: var(--rc-warning);

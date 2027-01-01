@@ -11,6 +11,7 @@ from reclaim import growth, growth_alerts
 from reclaim.api.schemas import (
     GrowthAnomalyOut,
     GrowthExcludedOut,
+    GrowthOlderRowOut,
     GrowthResponse,
     GrowthRowOut,
     GrowthVolumeOut,
@@ -140,8 +141,9 @@ def build_growth_response(
     if volume is not None:
         root = growth.norm(volume.rstrip("\\/") + "\\")
         scope = [r for r in scope if growth.is_within(growth.norm(r.path), root)]
-    rows = [
-        GrowthRowOut(
+
+    def shown(r: growth.GrowthRow) -> GrowthRowOut:
+        return GrowthRowOut(
             path=r.path,
             label=r.label,
             kind=r.kind,
@@ -151,7 +153,18 @@ def build_growth_response(
             partial=r.path in partial,
             review_link=review_link(review_category(r.kind, r.path, by_path)),
         )
-        for r in scope[:MAX_ROWS]
+
+    rows = [shown(r) for r in scope[:MAX_ROWS]]
+    in_scope = series
+    if volume is not None:
+        in_scope = {p: k for p, k in series.items() if growth.is_within(growth.norm(p), root)}
+    older = [
+        GrowthOlderRowOut(
+            **shown(o.row).model_dump(),
+            measured_from=datetime.fromtimestamp(o.start, UTC).isoformat(),
+            measured_to=datetime.fromtimestamp(o.end, UTC).isoformat(),
+        )
+        for o in growth.older_growth(in_scope, _WINDOW_S[window], now, slack_s, view_end_age_s)
     ]
 
     excluded = 0
@@ -166,6 +179,7 @@ def build_growth_response(
         status="ok" if any(v.status == "ok" for v in volumes) else INSUFFICIENT,
         volumes=volumes,
         rows=rows,
+        older_rows=older,
         excluded_aggregate=GrowthExcludedOut(label="Excluded projects", bytes=excluded),
         anomalies=_anomalies(series, volume, now, state.config),
         cause_line=growth_alerts.recent_growth_line(

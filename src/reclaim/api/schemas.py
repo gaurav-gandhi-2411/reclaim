@@ -996,6 +996,13 @@ class GrowthRowOut(BaseModel):
     review_link: str | None
 
 
+class GrowthOlderRowOut(GrowthRowOut):
+    """A folder that was not measured inside the window, over its own period (ADR-0060)."""
+
+    measured_from: str
+    measured_to: str
+
+
 class GrowthExcludedOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1026,6 +1033,8 @@ class GrowthResponse(BaseModel):
     status: str  # "ok" if at least one volume has data for the window, else "insufficient data"
     volumes: list[GrowthVolumeOut]
     rows: list[GrowthRowOut]
+    # Never added to `attributed_bytes`: every row has a period of its own.
+    older_rows: list[GrowthOlderRowOut] = []
     excluded_aggregate: GrowthExcludedOut
     anomalies: list[GrowthAnomalyOut]
     # The system drive's growth in one sentence, worded by the same rule as the alerts (ADR-0050);
