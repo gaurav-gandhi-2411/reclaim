@@ -277,3 +277,60 @@ def test_a_running_scan_is_cancelled(
 
     assert added["notes"] == []
     assert state.cancel_scan_event.is_set()
+
+
+def test_a_running_analysis_is_stopped_and_its_results_are_gone(
+    tmp_path: Path, disk: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = _app(tmp_path)
+    state = client.app.state.reclaim
+    state.ai_status = state.ai_status.__class__(status="running")
+    state.ai_clusters = ["found with the old list"]
+
+    def stops_when_asked(_seconds: float) -> None:
+        assert state.ai_cancel_event.is_set()
+        state.ai_status = state.ai_status.__class__(status="failed")
+
+    monkeypatch.setattr(exclusions.time, "sleep", stops_when_asked)
+
+    added = _add(client, disk / "secret-proj")
+
+    assert added["notes"] == []
+    assert state.ai_cancel_event.is_set()
+    assert state.ai_clusters == []
+
+
+# Requests that start no scan, clean or apply and show no rows of the index. They still bring a
+# changed config.toml into use, but are not refused while it cannot be read.
+_NOT_REFUSED = {
+    "/api/scan/cancel",
+    "/api/scan/full-drive/confirm-intent",
+    "/api/candidates/warm/cancel",
+    "/api/restore/{batch_id}",  # puts files back; the restore has its own checks
+    "/api/mode/power",
+    "/api/mode/safe",
+    "/api/first-run/acknowledge",
+    "/api/settings/categories/{category}",
+    "/api/settings/exclusions",
+    "/api/settings/exclusions/remove",
+    "/api/settings/notifications",
+    "/api/settings/growth-alert",
+    "/api/settings/autoclean",
+    "/api/settings/anthropic-key",
+    "/api/settings/anthropic-key/test",
+    "/api/alerts/mark",
+    "/api/mcp-channel/approvals",
+    "/api/mcp-channel/approvals/{approval_id}/finish",
+    "/api/mcp/approvals/{approval_id}/decline",
+    "/api/relocate/{move_id}/rollback",  # puts a moved folder back
+}
+
+
+def test_every_request_that_changes_something_was_looked_at(tmp_path: Path) -> None:
+    """A new one is refused while config.toml cannot be read, or is added to the list above."""
+    client, _ = _app(tmp_path)
+    paths = client.app.openapi()["paths"]
+    changing = {p for p, methods in paths.items() if set(methods) - {"get"}}
+    assert len(changing) > 20  # the list of routes was really read
+    free = {p for p in changing if exclusions.kind_of_request("POST", p) != "work"}
+    assert free == _NOT_REFUSED

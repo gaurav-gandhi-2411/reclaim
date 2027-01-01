@@ -41,11 +41,13 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    file's time and size with what it loaded and reads it again when they differ. The assistant server
    does the same. A file that cannot be read keeps the list in memory and refuses every scan, clean and
    apply until it can be read.
-6. **A clean that is running stops.** One-click and weekly clean look at the file between two files (at
-   most once a second) and before each tool command. When an exclusion was added since the start, or the
+6. **A clean that is running stops.** One-click and weekly clean look at the file before every
+   removal and before each tool command. When an exclusion was added since the start, or the
    file can no longer be read, the clean stops there the way it stops at its time limit: what was
    removed stays counted, the rest is left for the next clean with the new list. Items moved to the
    vault or the Recycle Bin are checked one by one against the current list right before each move.
+   A folder that is being moved to another drive is moved to the end: a move deletes nothing, and
+   removing the old copy is a step of its own that checks the list as it is then.
 7. **Removing an exclusion** never looks inside by itself: the one row stays until the next scan.
 
 ## Consequences
