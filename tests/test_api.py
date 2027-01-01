@@ -2029,7 +2029,7 @@ def test_apply_response_surfaces_postcondition_verification_failed_for_a_silent_
     tier_a_paths = [c["path"] for c in client.get("/api/candidates?tier=A").json()["candidates"]]
     assert paths["old_log"].as_posix() in tier_a_paths
 
-    monkeypatch.setattr(executor_module, "_atomic_move", lambda src, dst, *, is_dir: None)
+    monkeypatch.setattr(executor_module, "_atomic_move", lambda src, dst, *, is_dir, **_: None)
 
     report = _apply_and_wait(
         client, {"tier": "A", "paths": [paths["old_log"].as_posix()], "dry_run": False}

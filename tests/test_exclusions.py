@@ -329,7 +329,7 @@ def test_safety_blocks_directory_that_contains_an_excluded_tree(world: World) ->
 # --- purge -------------------------------------------------------------------------------------
 
 
-def test_purge_refuses_the_whole_run_when_an_eligible_entry_came_from_an_excluded_path(
+def test_purge_keeps_an_entry_that_came_from_an_excluded_path_and_purges_the_rest(
     world: World, tmp_path: Path
 ) -> None:
     from reclaim.executor import QuarantineManifestEntry, append_manifest_entries
@@ -364,21 +364,19 @@ def test_purge_refuses_the_whole_run_when_an_eligible_entry_came_from_an_exclude
         )
     append_manifest_entries(manifest, entries)
     cfg = _config()
-    # Existing ADR-0001 semantics, now reached through [exclusions]: any eligible entry failing the
-    # fresh safety re-check aborts the WHOLE purge run (deleting nothing) -- the excluded-origin
-    # entry is never purged, and neither is its non-excluded neighbour, until the user restores
-    # the entry or removes the exclusion.
-    with pytest.raises(SafetyInvariantError, match="pre-purge safety re-check"):
-        purge_expired(
-            apply=True,
-            manifest_path=manifest,
-            vault_dir=vault,
-            safety=SafetyValidator(cfg),
-            mode=Mode.POWER,
-        )
+    # ADR-0059: the user's own exclusion keeps that one entry. Any other block of the fresh
+    # re-check still aborts the whole run (ADR-0001).
+    report = purge_expired(
+        apply=True,
+        manifest_path=manifest,
+        vault_dir=vault,
+        safety=SafetyValidator(cfg),
+        mode=Mode.POWER,
+    )
+    assert (report.files_kept, report.files_succeeded) == (1, 1)
     assert (vault / "excluded.bin").exists()
-    assert (vault / "other.bin").exists()
-    # Negative control: without the exclusion the same run purges both.
+    assert not (vault / "other.bin").exists()
+    # Negative control: without the exclusion the next run purges it too.
     purge_expired(
         apply=True,
         manifest_path=manifest,

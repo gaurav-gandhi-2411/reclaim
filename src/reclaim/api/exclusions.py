@@ -135,8 +135,10 @@ def mark_collapse_pending(state: AppState) -> bool:
 
 
 def drop_collapse_marker(state: AppState) -> None:
+    marker = _marker(state)
+    assert_not_real_profile_under_pytest(marker, operation="remove the tidy marker")
     with contextlib.suppress(OSError):  # left behind, it only means one more tidy-up
-        _marker(state).unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
 
 
 def restore_collapse_pending(state: AppState) -> None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import msvcrt
 import os
@@ -12,7 +11,7 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple, TextIO, TypedDict
+from typing import Any, Literal, NamedTuple, TextIO, TypedDict
 
 import send2trash
 import structlog
@@ -2219,12 +2218,17 @@ def _stopped_move_result(
     )
 
 
-def _repo_guard(safety: SafetyValidator, watch: ExclusionWatch | None) -> Callable[[Path], bool]:
-    """`agent_artifacts.repo_guard`, also against the exclusions as they are now."""
-    guard = agent_artifacts.repo_guard(safety)
+def _excluded_now(
+    watch: ExclusionWatch | None, candidate: Candidate, method: QuarantineMethod
+) -> PreflightSkipReason | None:
+    """ADR-0059: config.toml as it is now, right before this item is touched. A permanent delete
+    stops at any addition, as a running clean does."""
     if watch is None:
-        return guard
-    return lambda repo: watch.skip_reason(repo, is_dir=True) is not None or guard(repo)
+        return None
+    reason = watch.skip_reason(candidate.path, is_dir=candidate.is_dir)
+    if reason is None and method == "direct_delete" and watch.stop_reason() is not None:
+        return "stopped_exclusions_changed"
+    return reason
 
 
 def _verify_apply_postcondition(
@@ -2568,14 +2572,7 @@ def apply_batch(
                 allowed_roots=allowed_roots,
                 safety=safety,
                 vault_dir=resolved_vault_dir,
-            )
-            # ADR-0059: config.toml as it is now, right before this item is touched
-            if skip_reason is None and exclusion_watch is not None:
-                skip_reason = exclusion_watch.skip_reason(candidate.path, is_dir=candidate.is_dir)
-                # A permanent delete stops at any addition, as a running clean does.
-                permanent = skip_reason is None and item_method == "direct_delete"
-                if permanent and exclusion_watch.stop_reason() is not None:
-                    skip_reason = "stopped_exclusions_changed"
+            ) or _excluded_now(exclusion_watch, candidate, item_method)
             if skip_reason is not None:
                 logger.info(
                     "executor.apply_item_skipped_preflight",
@@ -2630,18 +2627,15 @@ def apply_batch(
             try:
                 if item_method == "vault":
                     resolved_vault_path = _require_vault_path(vault_path)
-                    move = (
-                        _atomic_move
-                        if exclusion_watch is None
-                        else functools.partial(
-                            _atomic_move, look=_move_look(exclusion_watch, candidate)
-                        )
-                    )
-                    move(
+                    looks: dict[str, Any] = {}
+                    if exclusion_watch is not None:
+                        looks["look"] = _move_look(exclusion_watch, candidate)
+                    _atomic_move(
                         candidate.path,
                         resolved_vault_path,
                         is_dir=candidate.is_dir,
                         **_rename_only(candidate.category_group, candidate.category),
+                        **looks,
                     )
                 elif item_method == "recycle_bin":
                     assert_not_real_profile_under_pytest(
@@ -2792,11 +2786,16 @@ def apply_batch(
             # whose target now exists — `reclaim.recovery` reconciles it as "completed".
             done_entry = intent_entry.model_copy(update={"phase": "done"})
             _append_and_sync(manifest_fh, done_entry)
-            if item_method == "vault" and candidate.category == agent_artifacts.CAT_WORKTREE:
+            # ADR-0059: once a folder was added, git's entry is left for git to prune
+            if (
+                item_method == "vault"
+                and candidate.category == agent_artifacts.CAT_WORKTREE
+                and (exclusion_watch is None or exclusion_watch.stop_reason() is None)
+            ):
                 note = agent_artifacts.after_vault_move(
                     candidate.path,
                     _require_vault_path(vault_path),
-                    repo_excluded=_repo_guard(safety, exclusion_watch),
+                    repo_excluded=agent_artifacts.repo_guard(safety),
                 )
                 if note is not None:
                     logger.warning(

@@ -101,13 +101,13 @@ def test_the_entry_covers_a_junction_to_it_and_a_junctions_target(tmp_path: Path
     patterns = exclusion_patterns(load_config(config_path))
     for path in (link, target):
         assert first_matching_pattern(path / "sub" / "a.txt", patterns) is not None, path
-    # the other way round: the target is listed, so a way in through the junction adds nothing
+    # the other way round: the target is listed, and the junction is written all the same, as it
+    # can be pointed elsewhere
     config_path = _config(tmp_path)
     add_excluded_folder(config_path, str(target))
     before = config_path.read_bytes()
     again = add_excluded_folder(config_path, str(link))
-    assert not again.changed and again.covered_by == target.as_posix()
-    assert config_path.read_bytes() == before
+    assert again.changed and config_path.read_bytes() != before
 
 
 def test_the_entry_covers_the_short_name(tmp_path: Path) -> None:

@@ -1175,6 +1175,7 @@ def _replace_waiting_out_a_hold(source: Path, target: Path, unchanged: Callable[
         try:
             if not unchanged():
                 return False
+            assert_not_real_profile_under_pytest(target, operation="replace the config")
             source.replace(target)
             return True  # noqa: TRY300 -- the loop ends here
         except OSError as exc:
@@ -1202,6 +1203,7 @@ def _locked_against_other_processes(target: Path) -> Iterator[None]:
         fh.seek(0)
         msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
         fh.close()
+        assert_not_real_profile_under_pytest(lock, operation="remove the config lock")
         with contextlib.suppress(OSError):
             lock.unlink()
 
@@ -1211,6 +1213,7 @@ def _why_never_locked(lock: Path) -> str | None:
     if lock.is_dir():
         return f"there is a folder named {lock.name} beside it"
     probe = lock.with_name(f"{lock.name}.{uuid.uuid4().hex}")
+    assert_not_real_profile_under_pytest(probe, operation="write beside the config")
     try:
         probe.open("xb").close()
         probe.unlink()
@@ -1222,6 +1225,7 @@ def _why_never_locked(lock: Path) -> str | None:
 
 
 def _open_locked(lock: Path) -> BinaryIO:
+    assert_not_real_profile_under_pytest(lock, operation="make the config lock")
     deadline = time.monotonic() + _CONFIG_LOCK_WAIT_S
     while True:
         try:

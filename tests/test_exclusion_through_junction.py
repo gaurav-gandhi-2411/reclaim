@@ -21,7 +21,6 @@ from reclaim.excluded_rows import collapse_excluded_rows
 from reclaim.exclusion_locations import CurrentPatterns, place_below, with_real_locations
 from reclaim.executor import (
     QuarantineManifestEntry,
-    SafetyInvariantError,
     append_manifest_entries,
 )
 from reclaim.index import ScanIndex
@@ -727,8 +726,7 @@ def test_the_vault_keeps_what_was_excluded_since(place: Path) -> None:
     held = place / "vault/batch/work"
     _hold(place, place / "work", held)
     for config in (_named("sub"), _config(_deny(place / "work/sub"))):
-        with pytest.raises(SafetyInvariantError):
-            _purge(place, config)
+        assert _purge(place, config).files_kept == 1
         assert (held / "sub/s.txt").exists()
     _purge(place, _config(_deny(place / "work/another")))
     assert not held.exists()
@@ -740,8 +738,7 @@ def test_the_vault_check_knows_both_places_of_a_junction(
 ) -> None:
     held = place / "vault/batch/work"
     _hold(place, place / came_from / "work", held)
-    with pytest.raises(SafetyInvariantError):
-        _purge(place, _config(_deny(place / excluded / "work/sub")))
+    assert _purge(place, _config(_deny(place / excluded / "work/sub"))).files_kept == 1
     assert (held / "sub/s.txt").exists()
 
 
@@ -832,8 +829,7 @@ def test_a_link_in_a_vault_copy_that_is_excluded_by_name_is_kept(place: Path) ->
     held = place / "vault/batch/work"
     _hold(place, place / "work", held)
     make_junction(held / "myproj", place / "other")
-    with pytest.raises(SafetyInvariantError):
-        _purge(place, _named("myproj"))
+    assert _purge(place, _named("myproj")).files_kept == 1
     assert held.exists()
 
 
