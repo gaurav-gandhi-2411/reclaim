@@ -8,10 +8,17 @@ from __future__ import annotations
 # NOT here, on purpose: names inside the user's data (index and log file names, `.reclaim-*`
 # suffixes, the vault's folders) and the install folder. Files on users' disks carry them.
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from reclaim.branding import PRODUCT_NAME
+
+# The product that is installed on users' PCs. Any other name is a test build.
+_REAL_NAME = "Reclaim"
+_REAL_APP_ID = "B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21"
+# A test build is installed in this Windows account and refuses every other one.
+TEST_ACCOUNT = "ReclaimSmokeTest"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,8 +59,54 @@ class Identity:
     def digest_scheme(self) -> str:
         return f"{self.slug}-digest"
 
+    # From here on: what a name of its own did not separate. On 1 Jan 2027 a test installer with its
+    # own AppId and folder, but the real name, overwrote the sign-in entry, both links and the
+    # shortcuts of the installed app. So nothing of this is chosen: it follows from the name.
+    @property
+    def is_real(self) -> bool:
+        return self.name == _REAL_NAME
+
+    @property
+    def app_id(self) -> str:
+        """The GUID Windows' list of installed apps knows a copy by."""
+        if self.is_real:
+            return _REAL_APP_ID
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.slug}.test-build.invalid")).upper()
+
+    # Setup closes the tray through its window, and there is one tray per session.
+    @property
+    def tray_window_class(self) -> str:
+        return "DiskSpaceTrayWindow" if self.is_real else f"{self.name}TestTrayWindow"
+
+    @property
+    def tray_mutex(self) -> str:
+        return "Local\\DiskSpaceTraySingleton" if self.is_real else f"Local\\{self.name}TestTray"
+
+    # All accounts of a PC share 127.0.0.1.
+    @property
+    def dashboard_port(self) -> int:
+        return 8420 if self.is_real else 8430
+
 
 CURRENT = Identity(PRODUCT_NAME)
+
+
+# Inno Setup calls it beside the script's own InitializeSetup; both have to agree. A test build asks
+# for its account before it reads or writes anything. The last line leaves [Code] again: a comment
+# of the script that follows would be read as Pascal.
+_TEST_BUILD_CODE = f"""
+[Code]
+<event('InitializeSetup')>
+function TestBuildIsInItsAccount(): Boolean;
+begin
+  Result := CompareText(GetUserNameString, '{TEST_ACCOUNT}') = 0;
+  if not Result then
+    SuppressibleMsgBox('This is a test build. It installs only in the Windows account ' +
+      '{TEST_ACCOUNT}. Nothing was changed.', mbCriticalError, MB_OK, IDOK);
+end;
+
+[Setup]
+"""
 
 
 def installer_defines(current: Identity = CURRENT) -> str:
@@ -62,6 +115,9 @@ def installer_defines(current: Identity = CURRENT) -> str:
         f'#define MyAppName "{current.name}"\n'
         f'#define MyAppSlug "{current.slug}"\n'
         f'#define MyAppExeName "{current.exe_name}"\n'
+        f'#define MyAppId "{{{{{current.app_id}}}"\n'
+        f'#define MyTrayWindowClass "{current.tray_window_class}"\n'
+        + ("" if current.is_real else _TEST_BUILD_CODE)
     )
 
 

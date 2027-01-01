@@ -7,14 +7,22 @@
 ; working directory at the install folder itself so reclaim's relative data/ and config.toml
 ; paths land somewhere the user already owns.
 
-; MyAppName, MyAppSlug and MyAppExeName: generated from src/reclaim/identity.py.
+; The names, the AppId and the tray's window class: generated from src/reclaim/identity.py.
 #include "identity.iss"
 #define MyAppVersion "1.4.0"
 #define MyAppPublisher "Gaurav Gandhi"
 #define MyDistDir "build\entry_point.dist"
 
+; The real name belongs to the real AppId, and the other way round. A test installer with an AppId of
+; its own and the real name overwrote entries of the installed app (1 Jan 2027): Windows knows most of
+; them by the name. Written as hashes, so that a test tool which replaces the name does not replace it
+; here as well.
+#if (GetSHA256OfString(MyAppName) == "1d2867cd18de611f6987e47ce37b57d57b666da6d2a8c7ec5d56f0810347e52d") != (GetSHA256OfString(MyAppId) == "76e0bbc351a865c0de78262911fce9c19da5c3de886c21033dc76de3a9199cb1")
+  #error The name and the AppId do not belong together: change only PRODUCT_NAME, then generate identity.iss
+#endif
+
 [Setup]
-AppId={{B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21}
+AppId={#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -160,7 +168,7 @@ Root: HKCU; Subkey: "Software\{#MyAppName}"; ValueType: none; ValueName: "KeptFo
 // which embeds the current Windows username, so two accounts can never collide in the shared
 // machine-wide Task Scheduler namespace again, by construction, regardless of install order.
 const
-  LegacyDiskSpaceTaskName = 'Reclaim Disk Space Check';
+  LegacyDiskSpaceTaskName = '{#MyAppName} Disk Space Check';
 
 function GetDiskSpaceTaskName(): String;
 begin
@@ -394,7 +402,7 @@ end;
 function InstalledFolder(): String;
 begin
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
-     ExpandConstant('{#SetupSetting("AppId")}') + '_is1', 'Inno Setup: App Path', Result) then
+     ExpandConstant('{#MyAppId}') + '_is1', 'Inno Setup: App Path', Result) then
     Result := '';
   Result := RemoveBackslashUnlessRoot(Result);
 end;
@@ -593,14 +601,14 @@ begin
     Log('Stopped: ' + Result);
     exit;
   end;
-  Wnd := FindWindowByClassName('DiskSpaceTrayWindow');
+  Wnd := FindWindowByClassName('{#MyTrayWindowClass}');
   if Wnd = 0 then
     exit;
   TrayStopped := True;
   PostMessage(Wnd, 16, 0, 0);
   for Tries := 1 to 50 do
   begin
-    if FindWindowByClassName('DiskSpaceTrayWindow') = 0 then
+    if FindWindowByClassName('{#MyTrayWindowClass}') = 0 then
       break;
     Sleep(100);
   end;

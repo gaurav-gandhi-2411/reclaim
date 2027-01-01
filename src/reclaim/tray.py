@@ -45,7 +45,7 @@ from reclaim.tray_state import (
 # `reclaim serve/dashboard` default (cli._DEFAULT_HOST / _DEFAULT_PORT). The tray does not parse
 # a custom --port: a dashboard started on another port is not found and a second one is started.
 DASHBOARD_HOST = "127.0.0.1"
-DASHBOARD_PORT = 8420
+DASHBOARD_PORT = CURRENT.dashboard_port
 
 # Refresh cadence: one timer tick every 5 minutes, plus a refresh each time the menu opens.
 # The snapshot and weekly tasks write every few hours or days, so nothing finer is useful. There

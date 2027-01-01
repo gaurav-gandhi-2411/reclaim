@@ -24,7 +24,7 @@ _PROVED = {
     "HoldsProgram": "2ef7ef885f4b55f1",
     "IsThere": "9cd44b9f2673c6c8",
     "DriveIsThere": "f3935d43e5b5009f",
-    "InstalledFolder": "e359e65016126752",
+    "InstalledFolder": "fb9143cdeffef150",
     "SameFolder": "991ce08c883b6248",
     "StopForOtherCopy": "35dbd2f3c540769b",
     "StopForOtherProgram": "cafc55e110af8d99",
@@ -98,7 +98,7 @@ def test_what_setup_installs_runs_and_removes_is_what_was_proved() -> None:
     head = installer_script().split("\n[Code]\n")[0]
     lines = [ln for ln in head.splitlines() if ln and not ln.startswith((";", "#define"))]
     now = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
-    assert now == "3bb1471f1533b6fd", (
+    assert now == "c69271b0c41da01d", (
         "The declarative part of packaging/reclaim.iss changed. Check that no entry touches "
         f"config.toml or data, repeat the install cases, then set this value to {now!r}."
     )

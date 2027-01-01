@@ -92,7 +92,7 @@ _DB_HELP = (
 # from another directory would read a different [storage] than `scan` and use another index.
 _DEFAULT_CONFIG_PATH = default_config_path()
 _DEFAULT_HOST = "127.0.0.1"
-_DEFAULT_PORT = 8420
+_DEFAULT_PORT = CURRENT.dashboard_port
 _DIGEST_FRAGMENT = "/#digest"  # read by app.js
 
 # Hardcoded rather than read via `importlib.metadata.version("reclaim")`: the Nuitka standalone
