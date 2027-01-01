@@ -54,6 +54,11 @@ def _real_locations(folder: str) -> list[str]:
     return out
 
 
+def real_locations(folder: str) -> list[str]:
+    """`_real_locations` for a folder the user is about to exclude (ADR-0059)."""
+    return _real_locations(folder)
+
+
 def _steps(folder: str) -> list[str]:
     """The places between `folder` and its real location, when a link leads to a link. Removing one
     of them would end the exclusion as surely as removing the first."""

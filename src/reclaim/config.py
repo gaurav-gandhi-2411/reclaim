@@ -4,7 +4,13 @@ import ctypes
 import ctypes.wintypes
 import os
 import re
+import secrets
+import stat
+import threading
+import time
 import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +18,13 @@ import structlog
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from reclaim.exclusion_locations import with_real_locations
+from reclaim.exclusion_guard import usable
+from reclaim.exclusion_locations import is_remote_drive, real_locations, with_real_locations
 from reclaim.mode import current_mode
 from reclaim.models import SAFE_MODE_FORCED_OFF_CATEGORY_GROUPS, Mode
+from reclaim.rename_hold import RENAME_HOLD_WAITS_S, is_hold
 from reclaim.safety_env import assert_not_real_profile_under_pytest
+from reclaim.toml_edit import append_string, remove_string
 
 logger = structlog.get_logger(__name__)
 
@@ -1071,6 +1080,59 @@ class ConfigEditError(ValueError):
     as an inline table or dotted keys). The file is left untouched."""
 
 
+# One writer at a time in this process (the dashboard answers requests on several threads).
+_WRITE_LOCK = threading.Lock()
+
+
+def _read_text(path: Path, *, newline: str | None) -> str:
+    if not path.exists():
+        return ""
+    with path.open("r", encoding="utf-8", newline=newline) as fh:
+        return fh.read()
+
+
+def _update_config_text(
+    config_path: Path, change: Callable[[str], str], *, newline: str | None = None
+) -> None:
+    """Read, change, write. The new text is written beside the file and then put in its place, so
+    that a reader, or a crash, never meets half a file: half a config.toml is an exclusion list
+    with entries missing. When another program wrote the file meanwhile, the change is made again
+    on what it wrote. `newline=""` keeps every line ending as it is."""
+    assert_not_real_profile_under_pytest(config_path, operation="write the config")
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    target = Path(os.path.realpath(config_path))  # a linked config.toml stays a link
+    with _WRITE_LOCK:
+        for _attempt in range(3):
+            before = _read_text(target, newline=newline)
+            new = change(before)
+            if new == before:
+                return
+            tmp = target.with_name(f".config_{secrets.token_hex(8)}.tmp")
+            try:
+                with tmp.open("x", encoding="utf-8", newline=newline) as fh:
+                    fh.write(new)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if _read_text(target, newline=newline) != before:
+                    continue
+                _replace_waiting_out_a_hold(tmp, target)
+                return
+            finally:
+                tmp.unlink(missing_ok=True)
+    raise ConfigEditError("config.toml kept changing while it was being saved; try again")
+
+
+def _replace_waiting_out_a_hold(source: Path, target: Path) -> None:
+    for wait in (*RENAME_HOLD_WAITS_S, None):
+        try:
+            source.replace(target)
+            return  # noqa: TRY300 -- the loop ends here
+        except OSError as exc:
+            if wait is None or not is_hold(exc):
+                raise
+            time.sleep(wait)
+
+
 def _is_header(line: str, header: str) -> bool:
     """`[section]` with optional surrounding whitespace and an optional trailing `# comment`
     (a bare table header cannot contain `#`, so splitting on the first one is exact)."""
@@ -1157,17 +1219,16 @@ def set_category_enabled(config_path: Path, category: str, *, enabled: bool) -> 
     gives a hand-edited config.toml, applied here at the write boundary instead of the read one."""
     if category not in CategoriesConfig.model_fields:
         raise ValueError(f"unknown category {category!r}")
-    text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    new_text = _checked_toggle_text(
-        text,
-        _set_category_enabled_in_toml_text(text, category, enabled=enabled),
-        ("categories", category),
-        "enabled",
-        enabled,
+    _update_config_text(
+        config_path,
+        lambda text: _checked_toggle_text(
+            text,
+            _set_category_enabled_in_toml_text(text, category, enabled=enabled),
+            ("categories", category),
+            "enabled",
+            enabled,
+        ),
     )
-    assert_not_real_profile_under_pytest(config_path, operation="write the config")
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(new_text, encoding="utf-8")
 
 
 # BH5 (2026-08-26 audit): R5's toast notification shipped with no way for a real user to turn it
@@ -1228,17 +1289,16 @@ def set_notifications_enabled(config_path: Path, *, enabled: bool) -> None:
     """Persists the `[notifications]` section's `enabled` flag to `config_path`'s on-disk TOML
     text, creating the file (and its parent directory) if it doesn't exist yet -- the write side
     of the Settings-tab notifications toggle (BH5)."""
-    text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    new_text = _checked_toggle_text(
-        text,
-        _set_notifications_enabled_in_toml_text(text, enabled=enabled),
-        ("notifications",),
-        "enabled",
-        enabled,
+    _update_config_text(
+        config_path,
+        lambda text: _checked_toggle_text(
+            text,
+            _set_notifications_enabled_in_toml_text(text, enabled=enabled),
+            ("notifications",),
+            "enabled",
+            enabled,
+        ),
     )
-    assert_not_real_profile_under_pytest(config_path, operation="write the config")
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(new_text, encoding="utf-8")
 
 
 def set_autoclean_enabled(config_path: Path, *, enabled: bool) -> None:
@@ -1246,31 +1306,282 @@ def set_autoclean_enabled(config_path: Path, *, enabled: bool) -> None:
     creating the file (and its parent directory) if it doesn't exist yet -- the write side of the
     Settings-tab weekly auto-clean toggle (ADR-0034), built exactly like
     `set_notifications_enabled`."""
-    text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    new_text = _checked_toggle_text(
-        text,
-        _set_section_enabled_in_toml_text(text, "autoclean", enabled=enabled),
-        ("autoclean",),
-        "enabled",
-        enabled,
+    _update_config_text(
+        config_path,
+        lambda text: _checked_toggle_text(
+            text,
+            _set_section_enabled_in_toml_text(text, "autoclean", enabled=enabled),
+            ("autoclean",),
+            "enabled",
+            enabled,
+        ),
     )
-    assert_not_real_profile_under_pytest(config_path, operation="write the config")
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(new_text, encoding="utf-8")
 
 
 def set_growth_alert_enabled(config_path: Path, *, enabled: bool) -> None:
     """Persists `[growth] alert_enabled` (the opt-in growth-anomaly toast) to `config_path`'s
     on-disk TOML text, creating the file if needed. Writes only the `alert_enabled` key: the
     `[growth] enabled` snapshot-collection flag is never touched."""
-    text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    new_text = _checked_toggle_text(
-        text,
-        _set_section_enabled_in_toml_text(text, "growth", enabled=enabled, key="alert_enabled"),
-        ("growth",),
-        "alert_enabled",
-        enabled,
+    _update_config_text(
+        config_path,
+        lambda text: _checked_toggle_text(
+            text,
+            _set_section_enabled_in_toml_text(text, "growth", enabled=enabled, key="alert_enabled"),
+            ("growth",),
+            "alert_enabled",
+            enabled,
+        ),
     )
-    assert_not_real_profile_under_pytest(config_path, operation="write the config")
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(new_text, encoding="utf-8")
+
+
+# --- ADR-0059: excluded folders, managed from Settings ------------------------------------------
+
+_PATH_AFTER_SEPARATOR = re.compile(r"""[;,]\s*["']*(?:[A-Za-z]:[/\\]|//)""")
+_NOT_IN_A_NAME = re.compile(r"""[*?"<>|\x00-\x1f\x7f]""")
+_LOCKED_REASON = "This entry is set in config.toml and can only be changed there."
+
+
+class ExclusionChangeError(ValueError):
+    """The change to the excluded folders is refused; the message says why. Nothing was written."""
+
+
+@dataclass(frozen=True, slots=True)
+class ListedExclusion:
+    entry: str  # as written in config.toml
+    shown: str
+    removable: bool
+    is_name: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AddedExclusion:
+    entry: str
+    folder: str  # POSIX, as asked for
+    changed: bool
+    covered_by: str | None = None
+    real_place: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RemovedExclusion:
+    entry: str
+    folder: str
+    covered_by: str | None = None
+
+
+def plain_folder(entry: str) -> str | None:
+    """The one folder a `[safety] deny` entry names (`C:/a/b`), or None for a pattern, a `re:`
+    entry, a bare name, a share, a whole drive, or several paths in one entry."""
+    text = _without_long_path_prefix(entry).replace("\\", "/")
+    if not re.match(r"[A-Za-z]:/", text) or _PATH_AFTER_SEPARATOR.search(text):
+        return None
+    marked = text.replace("[[]", "\x00")
+    if "[" in marked or "*" in marked or "?" in marked:
+        return None
+    literal = marked.replace("\x00", "[").rstrip("/")
+    return None if len(literal) <= 2 or _NOT_IN_A_NAME.search(literal) else literal
+
+
+def listed_exclusions(config: Config) -> list[ListedExclusion]:
+    out = []
+    for entry in dict.fromkeys(config.safety.deny):
+        folder = plain_folder(entry)
+        shown = entry if folder is None else folder.replace("/", "\\")
+        out.append(ListedExclusion(entry, shown, folder is not None, is_name=False))
+    out += [
+        ListedExclusion(name, name, removable=False, is_name=True)
+        for name in dict.fromkeys(config.exclusions.project_names)
+    ]
+    return out
+
+
+def covering_entry(config: Config, folder: str, *, folders_only: bool = False) -> str | None:
+    """The first entry of the list that already excludes `folder`. `folders_only` looks at the
+    entries that name one folder, not at names and patterns."""
+    # safety.py imports this module
+    from reclaim.safety import directory_is_excluded
+
+    ones: list[tuple[str, Config]] = [
+        (entry, Config(safety=SafetyConfig(deny=[entry])))
+        for entry in config.safety.deny
+        if not folders_only or plain_folder(entry) is not None
+    ]
+    if not folders_only:
+        ones += [
+            (name, Config(exclusions=ExclusionsConfig(project_names=[name])))
+            for name in config.exclusions.project_names
+        ]
+    for entry, one in ones:
+        if directory_is_excluded(folder, exclusion_patterns(one)):
+            return entry
+    return None
+
+
+def _folder_as_written(text: str) -> str:
+    """The text of a folder to add as `C:/a/b`; raises for what is not a full local path."""
+    raw = text.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':  # "Copy as path" in Explorer adds quotes
+        raw = raw[1:-1].strip()
+    raw = _without_long_path_prefix(raw).replace("\\", "/")
+    if raw.startswith("//"):
+        raise ExclusionChangeError("A network folder cannot be added. Choose a folder on this PC.")
+    if _NOT_IN_A_NAME.search(raw):
+        raise ExclusionChangeError(
+            'A folder path cannot contain * ? " < > | or control characters.'
+        )
+    if not re.match(r"[A-Za-z]:(/|$)", raw) or ":" in raw[2:]:
+        raise ExclusionChangeError("Type the full path of a folder, for example D:\\Photos.")
+    parts: list[str] = []
+    for part in raw[3:].split("/"):
+        if part == "..":
+            del parts[-1:]
+        elif part not in ("", "."):
+            # Windows drops dots and spaces at the end of a name
+            parts.append(part.rstrip(" .") or part)
+    return f"{raw[0].upper()}:/" + "/".join(parts)
+
+
+def _refuse_too_wide(places: list[str]) -> None:
+    """Refuses a drive root, the Windows and Program Files folders, and the user's profile folder
+    or anything above it."""
+    system = [
+        os.environ.get(name, "")
+        for name in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")
+    ]
+    system += ["C:/Windows", "C:/Program Files", "C:/Program Files (x86)"]
+    systems = {s.replace("\\", "/").rstrip("/").casefold() for s in system if s}
+    home = str(Path.home()).replace("\\", "/").rstrip("/")
+    homes = [h.casefold() for h in (home, *real_locations(home))]
+    for place in places:
+        folded = place.rstrip("/").casefold()
+        if len(folded) <= 2:
+            raise ExclusionChangeError("A whole drive cannot be excluded. Choose a folder on it.")
+        if folded in systems:
+            raise ExclusionChangeError(
+                "The Windows and Program Files folders cannot be added. Reclaim already "
+                "protects them."
+            )
+        if any(h == folded or h.startswith(folded + "/") for h in homes):
+            raise ExclusionChangeError(
+                "Your user folder, or a folder above it, cannot be added: nothing would be left "
+                "to clean. Choose a folder inside it."
+            )
+
+
+def _folder_to_add(config: Config, text: str) -> AddedExclusion:
+    """What adding `text` to the list would do. The disk is asked about the folder itself only,
+    and not even that when a listed folder already covers it."""
+    folder = _folder_as_written(text)
+    shown = folder.replace("/", "\\")
+    entry = folder.replace("[", "[[]")
+    if len(folder) <= 3:
+        _refuse_too_wide([folder])
+    if is_remote_drive(folder[:2]):
+        raise ExclusionChangeError("A network drive cannot be added. Choose a folder on this PC.")
+    covered = covering_entry(config, folder, folders_only=True)
+    if covered is not None:
+        return AddedExclusion(entry, folder, changed=False, covered_by=covered)
+    try:
+        is_folder = stat.S_ISDIR(Path(folder).stat().st_mode)
+    except FileNotFoundError as exc:
+        raise ExclusionChangeError(f"There is no folder at {shown}.") from exc
+    except OSError as exc:
+        raise ExclusionChangeError(f"{shown} cannot be opened: {exc.strerror}.") from exc
+    if not is_folder:
+        raise ExclusionChangeError(f"{shown} is a file. Add the folder that holds it.")
+    places = real_locations(folder)
+    if any(p.startswith("//") or is_remote_drive(p[:2]) for p in places):
+        raise ExclusionChangeError(
+            "This folder leads to a network folder. Choose a folder on this PC."
+        )
+    _refuse_too_wide([folder, *places])
+    real = os.path.realpath(folder).replace("\\", "/").removeprefix("//?/").rstrip("/")
+    real_place = None if real.casefold() == folder.casefold() else real
+    by = [covering_entry(config, place) for place in places or [folder]]
+    if all(e is not None for e in by):
+        return AddedExclusion(entry, folder, changed=False, covered_by=by[0], real_place=real_place)
+    return AddedExclusion(entry, folder, changed=True, real_place=real_place)
+
+
+def _deny_changed_text(old: str, new: str, deny: list[str]) -> str:
+    """Fail closed, like `_checked_toggle_text`: `new` must be `old` with `[safety] deny` set to
+    `deny` and nothing else different."""
+    try:
+        expected = tomllib.loads(old)
+        actual = tomllib.loads(new)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigEditError(f"config.toml could not be updated safely ({exc})") from exc
+    safety = expected.setdefault("safety", {})
+    if not isinstance(safety, dict):
+        raise ConfigEditError("config.toml defines safety in an unexpected form")
+    safety["deny"] = deny
+    if actual != expected:
+        raise ConfigEditError("config.toml could not be updated safely; edit [safety] deny by hand")
+    return new
+
+
+def _parsed_for_change(text: str) -> Config:
+    """The list as the file holds it now. A missing or empty file is not written to: a new one
+    would replace a lost list with a list of one."""
+    if not text.strip():
+        raise ConfigEditError("config.toml was not found or is empty, so it was not changed")
+    try:
+        return Config.model_validate(tomllib.loads(text))
+    except (ValueError, RecursionError) as exc:
+        raise ConfigEditError(
+            f"config.toml cannot be read, so it was not changed ({exc}); fix it by hand"
+        ) from exc
+
+
+def _write_exclusions(config_path: Path, change: Callable[[str], str]) -> None:
+    try:
+        _update_config_text(config_path, change, newline="")
+    except (OSError, UnicodeError) as exc:
+        raise ConfigEditError(f"config.toml could not be saved: {exc}") from exc
+
+
+def add_excluded_folder(config_path: Path, text: str) -> AddedExclusion:
+    """Adds one folder to `[safety] deny`. Nothing is written when it is already covered."""
+    outcome: list[AddedExclusion] = []
+
+    def change(old: str) -> str:
+        config = _parsed_for_change(old)
+        added = _folder_to_add(config, text)
+        outcome[:] = [added]
+        if not added.changed:
+            return old
+        new = append_string(old, "safety", "deny", added.entry)
+        return _deny_changed_text(old, new, [*config.safety.deny, added.entry])
+
+    _write_exclusions(config_path, change)
+    return outcome[0]
+
+
+def remove_excluded_folder(config_path: Path, entry: str) -> RemovedExclusion:
+    """Removes one plain folder from `[safety] deny`, given as it is listed."""
+    outcome: list[RemovedExclusion] = []
+
+    def change(old: str) -> str:
+        config = _parsed_for_change(old)
+        if entry not in config.safety.deny:
+            locked = entry in config.exclusions.project_names
+            raise ExclusionChangeError(
+                _LOCKED_REASON if locked else "That folder is not on the list any more."
+            )
+        folder = plain_folder(entry)
+        if folder is None:
+            raise ExclusionChangeError(_LOCKED_REASON)
+        left = [e for e in config.safety.deny if e != entry]
+        if not usable([*left, *config.exclusions.project_names]):
+            raise ExclusionChangeError(
+                "This is the last excluded folder. Reclaim does not run without at least one; "
+                "add another folder first."
+            )
+        after = config.model_copy(
+            update={"safety": config.safety.model_copy(update={"deny": left})}
+        )
+        outcome[:] = [RemovedExclusion(entry, folder, covering_entry(after, folder))]
+        return _deny_changed_text(old, remove_string(old, "safety", "deny", entry), left)
+
+    _write_exclusions(config_path, change)
+    return outcome[0]
