@@ -351,6 +351,17 @@ class AppState:
     # and read requests but cannot decide them (decisions need the CSRF-protected browser routes).
     approval_broker: ApprovalBroker = field(default_factory=ApprovalBroker)
     mcp_channel_token: str = ""
+    # ADR-0059: `config` is read again when the file's signature differs from this one (see
+    # `api.exclusions`). `config_problem` is set while the file cannot be used: the list in memory
+    # stays in force and nothing is scanned, cleaned or applied. `collapse_pending`: the index may
+    # still hold rows inside a newly excluded folder. The lock is reentrant: a change from the API
+    # holds it across its own write and the reload.
+    config_signature: tuple[int, int, int] | None = None
+    config_problem: str | None = None
+    config_lock: threading.RLock = field(default_factory=threading.RLock)
+    collapse_pending: bool = False
+    # Set when the excluded folders grow while an AI analysis runs; cleared when one starts.
+    ai_cancel_event: threading.Event = field(default_factory=threading.Event)
 
     @property
     def live_mode(self) -> Mode:

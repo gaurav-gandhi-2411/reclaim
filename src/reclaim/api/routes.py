@@ -662,6 +662,7 @@ def start_ai_analysis(
         )
         status_snapshot = state.ai_status
 
+    state.ai_cancel_event.clear()
     background_tasks.add_task(service.run_ai_analysis, state, scan_generation, started_at)
     response.status_code = 202
     return service.to_ai_status_out(status_snapshot, current_scan_generation=scan_generation)

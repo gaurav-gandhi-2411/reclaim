@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.types import Scope
@@ -17,7 +18,7 @@ from starlette.types import Scope
 from reclaim import feature_use
 from reclaim.ai.category_explainer import DEFAULT_CACHE_DIR as DEFAULT_AI_EXPLANATION_CACHE_DIR
 from reclaim.anthropic_key_store import DEFAULT_KEY_PATH as DEFAULT_ANTHROPIC_KEY_PATH
-from reclaim.api import service
+from reclaim.api import exclusions, service
 from reclaim.api.approval_routes import router as approval_router
 from reclaim.api.assistant_routes import router as assistant_router
 from reclaim.api.relocate_routes import router as relocate_router
@@ -27,7 +28,7 @@ from reclaim.api.state import AppState
 from reclaim.app_paths import data_root
 from reclaim.approvals import channel_file_path, remove_channel_file, write_channel_file
 from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
-from reclaim.config import Config
+from reclaim.config import Config, config_signature
 from reclaim.first_run import DEFAULT_FIRST_RUN_STATE_PATH
 from reclaim.logging_config import DEFAULT_LOG_PATH, configure_logging
 from reclaim.mode import DEFAULT_MODE_LOG_PATH
@@ -82,6 +83,7 @@ def create_app(
     anthropic_key_path: Path | None = None,
     ai_explanation_cache_dir: Path | None = None,
     growth_db_path: Path | None = None,
+    loaded_signature: tuple[int, int, int] | None = None,
     host: str = _DEFAULT_HOST,
     port: int = _DEFAULT_PORT,
 ) -> FastAPI:
@@ -171,6 +173,13 @@ def create_app(
         ),
         growth_db_path=growth_db_path,
     )
+    # What `config` was read from. A caller that read the file itself passes the signature it had
+    # before reading, so that a write in between is not missed.
+    app.state.reclaim.config_signature = (
+        loaded_signature
+        if loaded_signature is not None
+        else config_signature(app.state.reclaim.config_path)
+    )
     app.mount("/static", _AskedAgainFiles(directory=str(_STATIC_DIR)), name="static")
     app.include_router(router)
     app.include_router(approval_router)
@@ -194,6 +203,24 @@ def create_app(
                 feature_use.record, resolved_log_path.parent, feature
             )
         return response
+
+    @app.middleware("http")
+    async def _current_config(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        # ADR-0059: before each request the config file is read again if another program (the
+        # tray, an editor) wrote it. Inside the origin guard: the last one added runs first.
+        path = request.url.path
+        if path.startswith("/api"):
+            reclaim_state: AppState = app.state.reclaim
+            refusal = exclusions.kind_of_request(request.method, path)
+            if not exclusions.is_current(reclaim_state) or (
+                refusal is not None and exclusions.problem_for(reclaim_state, refusal)
+            ):
+                problem = await run_in_threadpool(
+                    exclusions.refresh_and_check, reclaim_state, refusal
+                )
+                if problem is not None:
+                    return JSONResponse(status_code=409, content={"detail": problem})
+        return await call_next(request)
 
     policy = LocalOriginPolicy(host=host, port=port)
 

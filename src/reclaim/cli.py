@@ -25,7 +25,13 @@ from reclaim import (
 )
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
-from reclaim.config import Config, exclusion_patterns, load_config, load_effective_config
+from reclaim.config import (
+    Config,
+    config_signature,
+    exclusion_patterns,
+    load_config,
+    load_effective_config,
+)
 from reclaim.dedup import generate_duplicate_candidates, materiality_exclusion_stats
 from reclaim.detectors import generate_candidates
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
@@ -2084,6 +2090,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
     # safe, the category override) fresh on every request, not once at server startup, so a
     # mode switch via the API takes effect immediately without a restart. See AppState's
     # docstring for why create_app must never receive an already-mode-resolved config here.
+    signature = config_signature(config_path)
     config = _load_config_or_none("serve", config_path)
     if config is None:
         return 1
@@ -2096,6 +2103,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
         db_path=args.db,
         config=config,
         config_path=config_path,
+        loaded_signature=signature,
         vault_dir=args.vault_dir,
         manifest_path=args.manifest,
         mode_log_path=mode_log,
@@ -2180,6 +2188,7 @@ def _run_mcp_serve(args: argparse.Namespace) -> int:
     # Raw config, deliberately -- same reasoning `_run_serve` documents: `AppState.
     # effective_config` resolves the live mode fresh on every tool call, not once at process
     # startup.
+    signature = config_signature(config_path)
     config = _load_config_or_none("mcp-serve", config_path)
     if config is None:
         return 1
@@ -2191,6 +2200,8 @@ def _run_mcp_serve(args: argparse.Namespace) -> int:
     state = build_state(
         db_path=args.db,
         config=config,
+        config_path=config_path,
+        loaded_signature=signature,
         vault_dir=args.vault_dir,
         manifest_path=args.manifest,
         mode_log_path=mode_log,

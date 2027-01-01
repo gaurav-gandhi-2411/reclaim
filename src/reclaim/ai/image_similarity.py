@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from reclaim.ai.cancel import stop_if_asked
 from reclaim.ai.keep_best import score_image_quality, select_keep
 from reclaim.ai.models import AICluster, AIClusterMember, AITrack
 from reclaim.ai.phash import (
@@ -41,6 +42,7 @@ def build_near_identical_clusters(
 
     hash_records: list[ImageHashRecord] = []
     for path in eligible_paths:
+        stop_if_asked()
         record = compute_image_hashes(path)
         if record is not None:
             hash_records.append(record)

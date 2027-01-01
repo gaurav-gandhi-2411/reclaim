@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reclaim.ai._optional import require, require_bundled_model
+from reclaim.ai.cancel import stop_if_asked
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
 # Feature 1a Track B (spec §1, ADR-0022): CLIP semantic image embeddings — the
@@ -239,6 +240,7 @@ def compute_embeddings_batch(
     single-image function this batches)."""
     embeddings: list[ImageEmbedding] = []
     for path in paths:
+        stop_if_asked()
         embedding = compute_image_embedding(path, cache=cache)
         if embedding is not None:
             embeddings.append(embedding)

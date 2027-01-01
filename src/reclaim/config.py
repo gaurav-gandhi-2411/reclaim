@@ -1091,9 +1091,33 @@ def _read_text(path: Path, *, newline: str | None) -> str:
         return fh.read()
 
 
+Signature = tuple[int, int, int] | None
+
+
+def config_signature(path: Path) -> Signature:
+    """Time, size and file id: a file replaced within one clock tick still differs. None when
+    there is no file."""
+    try:
+        found = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return (0, 0, 0)  # there, but not to be looked at: reading it says why
+    return (found.st_mtime_ns, found.st_size, found.st_ino)
+
+
+@dataclass(frozen=True, slots=True)
+class Written:
+    """The file's signature before and after a write of this process: a caller whose loaded copy
+    matches `before` knows that the file at `after` is that copy plus its own change."""
+
+    before: Signature
+    after: Signature
+
+
 def _update_config_text(
     config_path: Path, change: Callable[[str], str], *, newline: str | None = None
-) -> None:
+) -> Written | None:
     """Read, change, write. The new text is written beside the file and then put in its place, so
     that a reader, or a crash, never meets half a file: half a config.toml is an exclusion list
     with entries missing. When another program wrote the file meanwhile, the change is made again
@@ -1103,20 +1127,25 @@ def _update_config_text(
     target = Path(os.path.realpath(config_path))  # a linked config.toml stays a link
     with _WRITE_LOCK:
         for _attempt in range(3):
+            signature = config_signature(target)
             before = _read_text(target, newline=newline)
             new = change(before)
             if new == before:
-                return
+                return None
             tmp = target.with_name(f".config_{secrets.token_hex(8)}.tmp")
             try:
                 with tmp.open("x", encoding="utf-8", newline=newline) as fh:
                     fh.write(new)
                     fh.flush()
                     os.fsync(fh.fileno())
-                if _read_text(target, newline=newline) != before:
+                written = Written(signature, config_signature(tmp))
+                if (
+                    _read_text(target, newline=newline) != before
+                    or config_signature(target) != signature
+                ):
                     continue
                 _replace_waiting_out_a_hold(tmp, target)
-                return
+                return written
             finally:
                 tmp.unlink(missing_ok=True)
     raise ConfigEditError("config.toml kept changing while it was being saved; try again")
@@ -1212,14 +1241,14 @@ def _set_category_enabled_in_toml_text(text: str, category: str, *, enabled: boo
     return "".join(lines)
 
 
-def set_category_enabled(config_path: Path, category: str, *, enabled: bool) -> None:
+def set_category_enabled(config_path: Path, category: str, *, enabled: bool) -> Written | None:
     """Persists one category's `enabled` flag to `config_path`'s on-disk TOML text, creating the
     file (and its parent directory) if it doesn't exist yet. Raises `ValueError` for a `category`
     that isn't a real `CategoriesConfig` field — the same hard-reject `_check_unknown_config_keys`
     gives a hand-edited config.toml, applied here at the write boundary instead of the read one."""
     if category not in CategoriesConfig.model_fields:
         raise ValueError(f"unknown category {category!r}")
-    _update_config_text(
+    return _update_config_text(
         config_path,
         lambda text: _checked_toggle_text(
             text,
@@ -1285,11 +1314,11 @@ def _set_notifications_enabled_in_toml_text(text: str, *, enabled: bool) -> str:
     return _set_section_enabled_in_toml_text(text, "notifications", enabled=enabled)
 
 
-def set_notifications_enabled(config_path: Path, *, enabled: bool) -> None:
+def set_notifications_enabled(config_path: Path, *, enabled: bool) -> Written | None:
     """Persists the `[notifications]` section's `enabled` flag to `config_path`'s on-disk TOML
     text, creating the file (and its parent directory) if it doesn't exist yet -- the write side
     of the Settings-tab notifications toggle (BH5)."""
-    _update_config_text(
+    return _update_config_text(
         config_path,
         lambda text: _checked_toggle_text(
             text,
@@ -1301,12 +1330,12 @@ def set_notifications_enabled(config_path: Path, *, enabled: bool) -> None:
     )
 
 
-def set_autoclean_enabled(config_path: Path, *, enabled: bool) -> None:
+def set_autoclean_enabled(config_path: Path, *, enabled: bool) -> Written | None:
     """Persists the `[autoclean]` section's `enabled` flag to `config_path`'s on-disk TOML text,
     creating the file (and its parent directory) if it doesn't exist yet -- the write side of the
     Settings-tab weekly auto-clean toggle (ADR-0034), built exactly like
     `set_notifications_enabled`."""
-    _update_config_text(
+    return _update_config_text(
         config_path,
         lambda text: _checked_toggle_text(
             text,
@@ -1318,11 +1347,11 @@ def set_autoclean_enabled(config_path: Path, *, enabled: bool) -> None:
     )
 
 
-def set_growth_alert_enabled(config_path: Path, *, enabled: bool) -> None:
+def set_growth_alert_enabled(config_path: Path, *, enabled: bool) -> Written | None:
     """Persists `[growth] alert_enabled` (the opt-in growth-anomaly toast) to `config_path`'s
     on-disk TOML text, creating the file if needed. Writes only the `alert_enabled` key: the
     `[growth] enabled` snapshot-collection flag is never touched."""
-    _update_config_text(
+    return _update_config_text(
         config_path,
         lambda text: _checked_toggle_text(
             text,
@@ -1445,7 +1474,7 @@ def _refuse_too_wide(places: list[str]) -> None:
     """Refuses a drive root, the Windows and Program Files folders, and the user's profile folder
     or anything above it."""
     system = [
-        os.environ.get(name, "")
+        _win_path(name, "")
         for name in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")
     ]
     system += ["C:/Windows", "C:/Program Files", "C:/Program Files (x86)"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from reclaim.ai.cancel import stop_if_asked
 from reclaim.ai.content_tagger import ContentTag, tag_content
 from reclaim.ai.keep_best import QualityScore, score_image_quality, select_keep
 from reclaim.ai.models import AICluster, AIClusterMember, AITrack
@@ -55,6 +56,7 @@ def build_screenshot_burst_clusters(
 
     records: list[ScreenshotRecord] = []
     for path in eligible_paths:
+        stop_if_asked()
         record = compute_screenshot_record(path)
         if record is not None:
             records.append(record)

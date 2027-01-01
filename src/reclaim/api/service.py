@@ -25,9 +25,10 @@ from reclaim import (
     regenerable,
     update_check,
 )
+from reclaim.ai import cancel as analysis_cancel
 from reclaim.ai import category_explainer, presentation
 from reclaim.ai.models import AICluster
-from reclaim.api import ai_orchestration
+from reclaim.api import ai_orchestration, exclusions
 from reclaim.api.schemas import (
     AIAnalysisStatusOut,
     AIClusterMemberOut,
@@ -647,7 +648,7 @@ def _spawn_daemon_thread(target: Callable[[], None]) -> None:
 def start_auto_warm(state: AppState) -> bool:
     """Start an "auto" warm-up now if `[dedup] warm_after_scan` is on, no scan is running, the
     candidates cache is not already warm, and none is already computing. True iff one started."""
-    if not state.config.dedup.warm_after_scan:
+    if not state.config.dedup.warm_after_scan or state.config_problem or state.collapse_pending:
         return False
     if candidates_cache_stale_reason(state) is None:
         return False
@@ -715,6 +716,7 @@ def schedule_startup_warm(state: AppState) -> None:
 
 def _startup_warm_tick(state: AppState) -> None:
     try:
+        exclusions.refresh_config(state)  # no request has done it yet
         with ScanIndex(state.db_path) as index:
             has_records = index.has_any_records()
         if has_records:
@@ -2344,7 +2346,18 @@ def run_ai_analysis(state: AppState, scan_generation: int, started_at: float) ->
             records = [
                 r for r in index.full_inventory(under=root) if not is_below_opaque_dir(r.path)
             ]
-        analysis = ai_orchestration.run_ai_analysis(records=records, safety=state.safety)
+        with analysis_cancel.cancelled_by(state.ai_cancel_event):
+            analysis = ai_orchestration.run_ai_analysis(records=records, safety=state.safety)
+            analysis_cancel.stop_if_asked()
+    except analysis_cancel.AnalysisCancelled:
+        logger.info("api.ai_analysis_cancelled")
+        _fail_ai_analysis(
+            state,
+            scan_generation=scan_generation,
+            started_at=started_at,
+            error="The excluded folders changed while the analysis ran. Start it again.",
+        )
+        return
     except BaseException as exc:  # broad on purpose: a background-task exception must surface via
         # the status endpoint, never crash silently into Starlette's background-task machinery.
         # BaseException, re-raised below when it is not an Exception: see `run_scan`.
@@ -2740,13 +2753,15 @@ def update_category_setting(state: AppState, category: str, *, enabled: bool) ->
     never blocks on, or is blocked by, an in-flight `_cached_all_candidates` recompute."""
     if category not in CategoriesConfig.model_fields:
         raise ValueError(f"unknown category {category!r}")
-    set_category_enabled(state.config_path, category, enabled=enabled)
-    with state.lock:
-        updated_category = getattr(state.config.categories, category).model_copy(
-            update={"enabled": enabled}
-        )
-        new_categories = state.config.categories.model_copy(update={category: updated_category})
-        state.config = state.config.model_copy(update={"categories": new_categories})
+    with state.config_lock:
+        written = set_category_enabled(state.config_path, category, enabled=enabled)
+        with state.lock:
+            updated_category = getattr(state.config.categories, category).model_copy(
+                update={"enabled": enabled}
+            )
+            new_categories = state.config.categories.model_copy(update={category: updated_category})
+            state.config = state.config.model_copy(update={"categories": new_categories})
+        exclusions.own_write(state, written)
     with state.candidates_cache_lock:
         state.candidates_cache = None
         state.candidates_clusters_cache = None
@@ -2778,7 +2793,9 @@ def update_notifications_setting(state: AppState, *, enabled: bool) -> Notificat
     itself does nothing while alerts are off): it stays off, and `task_problem` tells the user."""
     with state.lock:
         previous = state.config.notifications.enabled
-    set_notifications_enabled(state.config_path, enabled=enabled)
+    with state.config_lock:
+        written = set_notifications_enabled(state.config_path, enabled=enabled)
+        exclusions.own_write(state, written)
     problem = ""
     try:
         problem = disk_schedule.switch(
@@ -2790,7 +2807,9 @@ def update_notifications_setting(state: AppState, *, enabled: bool) -> Notificat
     except autoclean_schedule.NotAnInstalledBuildError:
         logger.info("notifications.no_task_on_a_source_run")
     except autoclean_schedule.AutoCleanScheduleError:
-        set_notifications_enabled(state.config_path, enabled=previous)
+        with state.config_lock:
+            written = set_notifications_enabled(state.config_path, enabled=previous)
+            exclusions.own_write(state, written)
         raise
     with state.lock:
         updated_notifications = state.config.notifications.model_copy(update={"enabled": enabled})
@@ -2808,10 +2827,12 @@ def update_growth_alert_setting(state: AppState, *, enabled: bool) -> GrowthAler
     """Toggles `[growth] alert_enabled` (the opt-in anomaly toast), on disk (what the
     Task-Scheduler-invoked `reclaim check-disk-space` reads) and in memory, same two-write
     posture as `update_notifications_setting`. Never touches `[growth] enabled`."""
-    set_growth_alert_enabled(state.config_path, enabled=enabled)
-    with state.lock:
-        updated_growth = state.config.growth.model_copy(update={"alert_enabled": enabled})
-        state.config = state.config.model_copy(update={"growth": updated_growth})
+    with state.config_lock:
+        written = set_growth_alert_enabled(state.config_path, enabled=enabled)
+        with state.lock:
+            updated_growth = state.config.growth.model_copy(update={"alert_enabled": enabled})
+            state.config = state.config.model_copy(update={"growth": updated_growth})
+        exclusions.own_write(state, written)
     return growth_alert_settings(state)
 
 
@@ -3373,7 +3394,9 @@ def update_autoclean_setting(state: AppState, *, enabled: bool) -> AutoCleanSett
     off and `task_problem` tells the user. A source run has no task of its own to remove."""
     with state.lock:
         previous = state.config.autoclean.enabled
-    set_autoclean_enabled(state.config_path, enabled=enabled)
+    with state.config_lock:
+        written = set_autoclean_enabled(state.config_path, enabled=enabled)
+        exclusions.own_write(state, written)
     problem = ""
     try:
         problem = growth_schedule.switch_task(
@@ -3388,7 +3411,9 @@ def update_autoclean_setting(state: AppState, *, enabled: bool) -> AutoCleanSett
         )
     except autoclean_schedule.AutoCleanScheduleError as exc:
         if enabled or not isinstance(exc, autoclean_schedule.NotAnInstalledBuildError):
-            set_autoclean_enabled(state.config_path, enabled=previous)
+            with state.config_lock:
+                written = set_autoclean_enabled(state.config_path, enabled=previous)
+                exclusions.own_write(state, written)
             raise
     _set_autoclean_in_memory(state, enabled=enabled)
     try:

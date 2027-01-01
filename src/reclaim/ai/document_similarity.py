@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from reclaim.ai.cancel import stop_if_asked
 from reclaim.ai.document_keep_best import select_document_keep
 from reclaim.ai.document_text import extract_text
 from reclaim.ai.minhash_lsh import (
@@ -61,6 +62,7 @@ def build_near_dup_document_clusters(
     text_by_path: dict[Path, str] = {}
     minhash_records: list[DocumentMinHash] = []
     for path in eligible_paths:
+        stop_if_asked()
         text = extract_text(path)
         if text is None:
             continue
