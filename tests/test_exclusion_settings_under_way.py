@@ -715,6 +715,25 @@ def test_a_duplicate_check_stops_for_a_hand_edit(
     assert read == [] and state.candidates_cache is None
 
 
+def test_a_warm_up_never_waits_for_a_change_that_is_waiting_for_it(
+    tmp_path: Path,
+    disk: Path,
+) -> None:
+    """An addition holds `config_lock` while it waits for the warm-up to end."""
+    client, _ = _app(tmp_path)
+    _scan(client, disk)
+    state = client.app.state.reclaim
+    deadline = time.monotonic() + 5
+
+    with state.config_lock:  # as `add_exclusion` does, on another thread than the warm-up's
+        assert service.start_auto_warm(state)
+        while state.candidates_warm_status.status == "computing" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        ended = state.candidates_warm_status.status
+
+    assert ended == "ready"
+
+
 def test_reclaim_apply_stops_its_duplicate_check(
     tmp_path: Path,
     disk: Path,

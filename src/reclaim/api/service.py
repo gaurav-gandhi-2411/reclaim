@@ -286,7 +286,7 @@ def _all_candidates(
     needs them (the cluster review endpoint, via `_cached_all_candidates`) never needs a second
     whole-index dedup pass."""
     # ADR-0059: nothing of a folder excluded since is read, shown or cached
-    checkpoint = stop_duplicate_check(exclusions.watch_for_run(state), checkpoint)
+    checkpoint = stop_duplicate_check(exclusions.watch_for_computing(state), checkpoint)
     config = state.effective_config
     checkpoint()
     candidates = generate_candidates(index, config, state.safety)
@@ -1595,7 +1595,7 @@ def list_candidates(
                     index,
                     min_reclaim_bytes=state.config.categories.duplicates.min_reclaim_bytes,
                     exclusion_patterns=state.safety.exclusion_patterns,
-                    checkpoint=stop_duplicate_check(exclusions.watch_for_run(state)),
+                    checkpoint=stop_duplicate_check(exclusions.watch_for_computing(state)),
                 )
             )
             if needs_cluster_info
