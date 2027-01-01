@@ -15,14 +15,18 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
 ## Decision
 
 1. **Where it is stored.** One entry per folder in `[safety] deny`, as the folder's full path with `/`
-   and with `[` written as `[[]`. No new key: an older build, after a rollback, would ignore a key it
+   and with `[` written as `[[]`. A `;` or `,` that would be read as the border between two entries is
+   written as `[;]` or `[,]`, and a last character that is an unusual space in brackets too, so that the
+   entry names that folder and nothing else. No new key: an older build, after a rollback, would ignore a key it
    does not know and the folder would silently lose its protection. Every reader of the list (scan,
    clean, apply, growth, index check, tray, assistant) already honours `deny`, including the contents,
    upper and lower case, a trailing slash, short names and where a junction leads.
 2. **What may be added.** An existing folder on a local drive, written as a full path. Refused, with the
    reason: a file, a missing folder, a drive root, the Windows and Program Files folders, the user's
    profile folder itself and anything above it (they would exclude everything), a network path, text
-   with `*`, `?` or control characters. The stored path is the folder as written; where that is really
+   with `*`, `?` or control characters, and a path with a part that ends in a dot or a space (Windows
+   leaves those out when it opens a path, so `foo.` would exclude or be taken for `foo`; a no-break
+   space is kept by Windows and is accepted). The stored path is the folder as written; where that is really
    somewhere else, the answer shows the real place too. Adding one that is already covered changes
    nothing and says which entry covers it.
 3. **What may be removed.** Only entries that name one plain folder. Names (`[exclusions]
@@ -31,28 +35,51 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    says that scans and cleans will look inside again. The last remaining entry cannot be removed (an
    empty list means "not loaded", ADR-0054). A folder that another entry still covers stays excluded,
    and the answer says so.
-4. **At once, in this order:** write `config.toml` (to a file beside it, then replace, so that it is never
-   half written); take the new list into use; cancel a running scan, duplicate check or AI analysis of
-   this server; drop what was computed with the old list; turn the index rows inside the folder into its
-   one row with the last known size and date (rows only, the folder is not opened). Only then does the
-   request answer. If a step after the write fails, the exclusion stays and the answer says what is left
-   to do; the rows are then collapsed before the next scan or candidate list, never shown.
+4. **At once, in this order:** leave a marker file beside the index that says its rows are still to be
+   tidied; write `config.toml` (to a file beside it, then replace, so that it is never half written); take
+   the new list into use (the safety rules before the new configuration is published); cancel a running
+   scan, duplicate check or AI analysis of this server; drop what was computed with the old list; turn
+   the index rows inside the folder into its one row with the last known size and date (rows only, the
+   folder is not opened); remove the marker. Only then does the request answer. If a step after the write
+   fails, the exclusion stays and the answer says what is left to do; the rows are then collapsed before
+   the next scan or candidate list, never shown. A server that starts and finds the marker does the same,
+   so a process that ended in between leaves nothing behind. A hand edit that adds an entry is marked in
+   the same way. A marker that cannot be written does not stop the exclusion.
+   **Writers:** one at a time, also across processes (a lock on `config.toml.lock`, waited for 5 s, then
+   the change is refused). While the file is held by another program the write waits, and looks again
+   before each try: a change made meanwhile is kept and this change is made on top of it.
 5. **A change made by another process counts as well.** Before each request the server compares the
    file's time and size with what it loaded and reads it again when they differ. The assistant server
-   does the same. A file that cannot be read keeps the list in memory and refuses every scan, clean and
-   apply until it can be read.
-6. **A clean that is running stops.** One-click and weekly clean look at the file before every
-   removal and before each tool command. When an exclusion was added since the start, or the
-   file can no longer be read, the clean stops there the way it stops at its time limit: what was
-   removed stays counted, the rest is left for the next clean with the new list. Items moved to the
-   vault or the Recycle Bin are checked one by one against the current list right before each move.
-   A folder that is being moved to another drive is moved to the end: a move deletes nothing, and
-   removing the old copy is a step of its own that checks the list as it is then.
+   does the same. A file that cannot be read keeps the list in memory, stops a running scan, duplicate
+   check or AI analysis, and refuses every scan, clean and apply until it can be read.
+6. **What is already running looks at the file too.** Each clean, apply, move or scan takes, before it
+   reads any pattern, the configuration and the file's signature as one pair, and looks again as it goes
+   (one `stat` per look). It keeps looking after the first change: a second exclusion, or the file
+   becoming unreadable, counts at once, and unreadable stays unreadable for that run.
+   - One-click and weekly clean look before every removal and before each tool command. When an
+     exclusion was added since the start, or the file can no longer be read, the clean stops there the
+     way it stops at its time limit: what was removed stays counted, the rest is left for the next clean.
+   - Apply (dashboard, assistant, command line): items moved to the vault or the Recycle Bin are checked
+     one by one against the current list right before each move. A permanent delete stops at any added
+     exclusion, and looks before every file and folder inside a folder; an item stopped half way is
+     reported as partly removed, with what is gone. A vault copy that is to be purged at once is kept
+     when its folder has been excluded meanwhile.
+   - Relocation, "delete old copy": looks before the comparison, during it, and before every
+     removal. A stop removes nothing more. A half removed old copy stays in the journal as
+     `deleting_old`, which `relocate delete-old` finishes, unless it is excluded itself.
+   - A move to another drive looks between copied files and right before the source is renamed; a stop
+     there rolls back and the source is untouched. Past the rename the move is finished. The answer to
+     the exclusion says when a running move or delete works on that folder.
+   - A scan in another process (`scan` on the command line, the assistant server) stops, says why, and
+     turns the rows it wrote inside a newly excluded folder into the folder's one row before it ends.
 7. **Removing an exclusion** never looks inside by itself: the one row stays until the next scan.
 
 ## Consequences
 
 - An exclusion written by hand works without a restart.
+- What remains: a move past its rename finishes. Undoing a move is not watched (it only brings files
+  back). A move started by the assistant server is watched, but the dashboard's answer has no note about
+  it. The page has no button for an old copy left in `deleting_old`.
 - A tool's own clean (npm, pip, uv) that has already started is not interrupted; those tools empty only
   their own cache folders, and a cache that is or contains an excluded folder is not started (ADR-0039).
 - The list in Settings shows names of the user's folders. They stay on the PC; the beta report and the
