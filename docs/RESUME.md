@@ -815,6 +815,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Worktree restore, what is left:** the user is not told when a folder comes back without git (log only), and "Restore batch" is greyed out then, although another try would help. Next after the exclusions.
   - **Deleted (own output, checked first):** the test folders of the two full suites of today, 211,194 files, 7.9 GB, in `D:\reclaim-build\tmp`.
 
+- **1 Jan 22:50.** Exclusions in Settings: built, and the first review says NOT safe to release yet. Growth report: fixed on its branch, being measured.
+  - **Exclusions in Settings** (`feat/exclusions-in-settings`, `ffd1a67`, pushed, no PR). Checked in a real browser on a test copy: add, a folder name with brackets, already covered, refused folders, remove with a question, a broken settings file (scan and clean refused, works again after the repair without a restart), narrow and light. New: a button in Simple mode, which has no Settings tab. 182 page tests passed.
+  - **First independent review of it: 11 findings, 9 reproduced.** The worst: "delete old copy" and a permanent delete of one folder go on after the folder was excluded; a second exclusion during the same batch is ignored; a scan in another process puts the rows back; a short race at the start of a clean. 18 of 33 planted faults were missed. All are being fixed, each reproduction becomes a test; then a second review, a data-safety pass and the full suite. Nothing of this is in main or installed.
+  - **Growth report** (`fix/growth-over-each-folders-own-period`, `2efc2de`, local, ADR-0060): folders that never finish are measured in parts, a third of the time goes to the folders that change most, and folders without a figure for the day are listed apart with their own dates. 32 new tests. A run of 14 snapshots over the real folders, into a copy of the store, is in progress.
+  - **#338** fails the size gate (799 lines), so it goes into the release PR.
+  - **Rule slip of a review agent (read-only):** it searched for a program folder from `/` in Git Bash. That covers the Git program folder and `%TEMP%` to a depth of 7 (checked: `/` does not list the drives), so no project folder was reached, but names of temporary folders of the excluded projects may have been listed. Nothing was opened, changed or deleted. The instructions for agents now forbid searches from a root or a profile folder.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
