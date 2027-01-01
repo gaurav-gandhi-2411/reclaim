@@ -20,6 +20,7 @@ from reclaim.api import (
     task_health_api,
 )
 from reclaim.api.schemas import (
+    AddExclusionRequest,
     AIAnalysisStatusOut,
     AISuggestionsResponse,
     AlertsResponse,
@@ -34,6 +35,8 @@ from reclaim.api.schemas import (
     DiagnosticsResponse,
     DigestResponse,
     DuplicateClusterReviewResponse,
+    ExclusionChangeOut,
+    ExclusionsOut,
     FirstRunStatusResponse,
     FixedDrivesResponse,
     FullDriveScanConfirmIntentResponse,
@@ -51,6 +54,7 @@ from reclaim.api.schemas import (
     RegenerableCleanResponse,
     RegenerableStartResponse,
     RegenerableStatusResponse,
+    RemoveExclusionRequest,
     RestoreStatusOut,
     ScanRequest,
     ScanStatusOut,
@@ -76,7 +80,7 @@ from reclaim.api.state import (
     ScanStatus,
 )
 from reclaim.autoclean_schedule import AutoCleanScheduleError
-from reclaim.config import ConfigEditError
+from reclaim.config import ConfigEditError, ExclusionChangeError
 from reclaim.dedup import DedupAborted
 from reclaim.drives import NoFixedDrivesFoundError
 from reclaim.executor import (
@@ -786,6 +790,37 @@ def update_category_setting(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ADR-0059: add, list and remove excluded folders. 400: refused, with the reason; 409: config.toml
+# could not be read or written. Nothing is written in either case.
+
+
+@router.get("/settings/exclusions", response_model=ExclusionsOut)
+def exclusion_settings(request: Request) -> ExclusionsOut:
+    return service.exclusion_settings(get_state(request))
+
+
+@router.post("/settings/exclusions", response_model=ExclusionChangeOut)
+def add_exclusion(payload: AddExclusionRequest, request: Request) -> ExclusionChangeOut:
+    audit_logger.info("api.exclusion_added")  # no path: the log can be sent with a report
+    try:
+        return service.add_exclusion(get_state(request), payload.path)
+    except ExclusionChangeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ConfigEditError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/settings/exclusions/remove", response_model=ExclusionChangeOut)
+def remove_exclusion(payload: RemoveExclusionRequest, request: Request) -> ExclusionChangeOut:
+    audit_logger.info("api.exclusion_removed")
+    try:
+        return service.remove_exclusion(get_state(request), payload.entry)
+    except ExclusionChangeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ConfigEditError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 # BH5 (2026-08-26 audit): the Settings-tab toggle R5 was always missing -- see config.py's

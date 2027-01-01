@@ -8,7 +8,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from importlib import metadata
@@ -52,6 +52,9 @@ from reclaim.api.schemas import (
     DuplicateClusterReviewOut,
     DuplicateClusterReviewResponse,
     DuplicateMemberOut,
+    ExclusionChangeOut,
+    ExclusionOut,
+    ExclusionsOut,
     FirstRunStatusResponse,
     FixedDrivesResponse,
     GrowthAlertSettingOut,
@@ -102,6 +105,10 @@ from reclaim.api.state import (
 from reclaim.branding import PRODUCT_NAME
 from reclaim.config import (
     CategoriesConfig,
+    add_excluded_folder,
+    listed_exclusions,
+    plain_folder,
+    remove_excluded_folder,
     set_autoclean_enabled,
     set_category_enabled,
     set_growth_alert_enabled,
@@ -2782,6 +2789,66 @@ def update_category_setting(state: AppState, category: str, *, enabled: bool) ->
 
 # BH5 (2026-08-26 audit): the Settings-tab side of the fix -- see config.py's
 # set_notifications_enabled docstring for why this was missing and what it closes.
+
+
+# ADR-0059: the excluded folders.
+
+
+def exclusion_settings(state: AppState) -> ExclusionsOut:
+    with state.lock:
+        config = state.config
+    return ExclusionsOut(
+        entries=[ExclusionOut(**asdict(e)) for e in listed_exclusions(config)],
+        config_path=str(state.config_path),
+        problem=state.config_problem,
+    )
+
+
+def add_exclusion(state: AppState, path: str) -> ExclusionChangeOut:
+    """Writes the folder to config.toml and takes it into use before returning."""
+    with state.config_lock:
+        added = add_excluded_folder(state.config_path, path)
+        return _exclusion_change(
+            state,
+            folder=added.folder,
+            changed=added.changed,
+            covered_by=added.covered_by,
+            real_place=added.real_place,
+        )
+
+
+def remove_exclusion(state: AppState, entry: str) -> ExclusionChangeOut:
+    with state.config_lock:
+        removed = remove_excluded_folder(state.config_path, entry)
+        return _exclusion_change(
+            state, folder=removed.folder, changed=True, covered_by=removed.covered_by
+        )
+
+
+def _exclusion_change(
+    state: AppState,
+    *,
+    folder: str,
+    changed: bool,
+    covered_by: str | None,
+    real_place: str | None = None,
+) -> ExclusionChangeOut:
+    notes = exclusions.refresh_config(state)
+    if state.config_problem is not None:  # written, but not read back: the banner says why
+        notes.append(state.config_problem)
+    return ExclusionChangeOut(
+        **exclusion_settings(state).model_dump(),
+        folder=folder.replace("/", "\\"),
+        changed=changed,
+        covered_by=_shown_entry(covered_by),
+        real_place=None if real_place is None else real_place.replace("/", "\\"),
+        notes=notes,
+    )
+
+
+def _shown_entry(entry: str | None) -> str | None:
+    folder = None if entry is None else plain_folder(entry)
+    return entry if folder is None else folder.replace("/", "\\")
 
 
 def notifications_settings(state: AppState) -> NotificationsSettingOut:

@@ -778,6 +778,46 @@ class UpdateCategorySettingRequest(BaseModel):
 # set_notifications_enabled docstring. `disk_threshold_percent` is read-only here, same scope
 # decision as every other category's non-`enabled` fields (e.g. `old_installers.max_age_days`):
 # stays a config.toml-only, power-user setting, not exposed for in-UI editing by this pass.
+class ExclusionOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry: str  # as written in config.toml; what a removal is asked with
+    shown: str
+    removable: bool  # False: set in config.toml, and only changed there
+    is_name: bool
+
+
+class ExclusionsOut(BaseModel):
+    """`GET /api/settings/exclusions` (ADR-0059)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entries: list[ExclusionOut]
+    config_path: str
+    # Set while config.toml cannot be used: the list is the last one read and cannot be changed.
+    problem: str | None = None
+
+
+class ExclusionChangeOut(ExclusionsOut):
+    folder: str
+    changed: bool
+    covered_by: str | None = None  # another entry that (still) excludes the folder
+    real_place: str | None = None  # where the folder really is, when that is somewhere else
+    notes: list[str] = []  # what could not be finished before this answer
+
+
+class AddExclusionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1024)
+
+
+class RemoveExclusionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry: str = Field(min_length=1, max_length=2048)
+
+
 class NotificationsSettingOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
