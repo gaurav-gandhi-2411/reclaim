@@ -808,6 +808,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **#346 opened** (one more restore test). Its tree with today's main is `80eced6`, the one that already passed the full suite (6,010 passed, 52 skipped, 0 failed). Waiting for CI; then #338.
   - **Growth report, cause measured** on the stored snapshots of the last 10 days (36 snapshots, none complete): 0 of 1,515 folders can be used for the 1-day figure at the moment; the time between two full measurements of a folder is 40.0 h (median), the report allows at most 30 h. Six containers (`C:\Users`, `AppData`, the projects folder, `Temp`, `C:\Windows`, `D:\reclaim-build`) never finished and each try uses up the rest of that snapshot's time. VERIFIED.
 
+- **1 Jan 21:02.** #346 MERGED (one restore test; all gates passed). The hourly heartbeat of the autonomous run ended at 21:00 as ordered; the work on GG's nine points goes on.
+  - **Installer guard:** full suite on `1761d5f`: 6,084 of 6,084 run, 6,032 passed, 52 skipped, 0 failed. Third review: nothing changes for a real user in install, upgrade or uninstall. Its three points about the build script are fixed in `0cda2a4` (the check runs before anything is removed, a test runs it in PowerShell, a test build is called `testbuild-setup.exe`; 4 of 4 planted faults caught). Not yet run in full: `0cda2a4`; that happens on the release branch.
+  - **Exclusions in Settings:** being built on `feat/exclusions-in-settings` (ADR-0059).
+  - **Growth report, folder times measured** (read-only, low priority): 217 folders took 894 s, the 20 largest hold 88% of the measured size. The app has 120 s every 4 hours, so a full round cannot be had within a day. Splitting the containers is needed but not enough; the rest is being timed.
+  - **Worktree restore, what is left:** the user is not told when a folder comes back without git (log only), and "Restore batch" is greyed out then, although another try would help. Next after the exclusions.
+  - **Deleted (own output, checked first):** the test folders of the two full suites of today, 211,194 files, 7.9 GB, in `D:\reclaim-build\tmp`.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
