@@ -827,6 +827,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Worktree restore** (`fix/say-when-git-is-not-connected`, `d0555b5`, no PR): when a folder comes back and git cannot be connected, the undo command, the API and the page now say so, and "Connect git again" stays available (the button was greyed out before). A worktree whose git works is never touched a second time. Tests: 153 in the three worktree files (one test had a mistake of its own and passes since), 7 of them new.
   - **Exclusions in Settings:** the eleven findings are still being fixed in the work tree.
 
+- **1 Jan 23:21.** Reviewer notes on the interim report taken in. Three corrections.
+  - **Agents ran side by side:** the helper fixing the exclusions and the first reviews of the growth report and of the worktree restore ran at the same time from about 23:10 to 23:20. Both reviews are stopped without a result; from now on one agent at a time, the helper first.
+  - **Test account:** the saved credential does not work. One try of `runas /savecred` at 23:20 asked for a password and started nothing. Windows lists a saved entry, but the account's password was last set on 23 Aug 2026 and expired on 4 Oct 2026, and its last sign-in is 26 Aug. No test install happens until the account works.
+  - **Weekly clean, build 22:** the dry run took 125 s (it deletes nothing). Its 11.9 GB is an upper limit and not a forecast: for `pip`, `npm` and `uv` a dry run counts the whole cache. On 26 December `uv` held 3.7 GB and freed 0.21, `npm` held 3.4 and freed 1.65. That run kept no time per step, so whether the real run stays under 38 minutes is not proven; build 22 does record it. If it stops itself, the steps it did not finish are tried again at the next sign-in.
+  - **Growth report on the copy of the store** (newest snapshot 1 Jan 16:30): C: +14.2 GiB since 31 Dec 20:30. The fixed report lists 9.3 GiB of growth over the folders' own periods, but its two largest rows end on 31 Dec, before or as the drop began, so it does not explain the drop by itself. The list of new files does, for 8.2 GiB.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
