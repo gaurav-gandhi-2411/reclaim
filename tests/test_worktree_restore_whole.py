@@ -216,6 +216,50 @@ def test_a_kept_entry_that_changes_hands_after_the_look_loses_nothing(
     assert aa._admin_owned_by(admin, others[0])
 
 
+@pytest.mark.parametrize("entry", ["built by us", "still there"])
+def test_the_pointer_does_not_go_back_even_for_a_moment_when_the_entry_is_anothers(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+) -> None:
+    """The entry changes hands after it was put in place or looked at. Putting the pointer back and
+    taking it away again would end in the same state, but git run in the folder in between would
+    work on the other worktree's index."""
+    batch, vaulted, admin = _vaulted(setup)
+    others: list[Path] = []
+    put_back: list[Path] = []
+    real_rename, real_is_of = aa._rename_patiently, aa._Entry.is_of
+
+    def take() -> None:
+        if not others:
+            shutil.rmtree(admin)
+            others.append(_other(setup))
+
+    def rename(source: Path, target: Path, *, replace: bool = False) -> None:
+        if _gets_its_name_back(source, target):
+            put_back.append(target)
+        real_rename(source, target, replace=replace)
+        if _into_place(source, target):
+            take()
+
+    def is_of(self: aa._Entry, restored: Path) -> bool:
+        answer = real_is_of(self, restored)
+        if not others:
+            assert answer
+            take()
+        return answer
+
+    monkeypatch.setattr(aa, "_rename_patiently", rename)
+    if entry == "still there":
+        shutil.copytree(vaulted / aa.ADMIN_BACKUP_DIR / "admin", admin)
+        monkeypatch.setattr(aa._Entry, "is_of", is_of)
+    assert _restore(setup, batch).files_succeeded == 1
+    assert len(others) == 1, "the entry never changed hands: this test would prove nothing"
+    assert put_back == []
+    _back_without_git(setup)
+    _other_is_untouched(setup, others[0])
+
+
 def test_a_move_that_fails_leaves_the_vault_and_the_repository_as_they_were(
     setup: Setup,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
