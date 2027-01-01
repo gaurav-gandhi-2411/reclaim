@@ -107,7 +107,7 @@ hooks in `executor.py` (apply-time re-proof, rename-only move, prune/repair) and
    is reported as a failed item and the directory is left untouched. An item on a different volume
    than the vault is not offered (rule V). Worktrees: the git admin directory is copied into the
    vaulted directory (`.reclaim-gitadmin/`) and exactly that one entry is removed (item 12: not `git worktree prune`); restore puts it back,
-   removes the helper folder, runs `git worktree repair` and checks git lists the worktree.
+   connects the folder's git pointer last and removes the helper folder once git lists the worktree.
 4. **Always Tier B, off by default, forced off in SAFE mode** (added to
    `SAFE_MODE_FORCED_OFF_CATEGORY_GROUPS`: SAFE mode never uses the vault). Assistant (MCP) requests go
    through the same approval card as any delete (`reversible_only` batches vault these items).

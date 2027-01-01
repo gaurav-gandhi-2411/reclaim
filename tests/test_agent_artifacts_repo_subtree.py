@@ -546,10 +546,10 @@ def test_after_restore_runs_no_git_when_the_restored_worktree_is_now_excluded(
     assert (wt / aa.ADMIN_BACKUP_DIR / "meta.json").is_file()  # nothing consumed
 
 
-def test_after_restore_still_repairs_a_clean_worktree(tmp_path: Path) -> None:
+def test_after_restore_connects_a_clean_worktree(tmp_path: Path) -> None:
     _repo, wt = _restored_with_backup(tmp_path, "wt")
     run = _Counting()
     world = make_world(tmp_path, exclusions=(_NAME,), run=run)
 
     assert aa.after_restore(wt, run, repo_excluded=aa.repo_guard(world.safety)) is None
-    assert any(c[0][2:4] == ("worktree", "repair") for c in run.calls)
+    assert [c[0][:2] for c in run.calls] == [("rev-list", "--max-parents=0"), ("worktree", "list")]

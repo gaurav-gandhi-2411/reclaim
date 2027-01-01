@@ -2784,6 +2784,17 @@ def resolve_restorable_entries(
     return vault_entries, direct_delete_entries, recycle_bin_entries
 
 
+def _connect_worktree(restored: Path, safety: SafetyValidator) -> None:
+    try:
+        note = agent_artifacts.after_restore(
+            restored, repo_excluded=agent_artifacts.repo_guard(safety)
+        )
+    except Exception as exc:  # the files are back, and the rest of the batch must follow
+        note = f"restored, but git could not be connected ({type(exc).__name__})"
+    if note is not None:
+        logger.warning("executor.agent_worktree_repair_note", path=str(restored), note=note)
+
+
 def restore_batch(
     batch_id: str,
     *,
@@ -2890,6 +2901,11 @@ def restore_batch(
                 last_heartbeat = heartbeat_now
 
             if entry.restored:
+                if (
+                    entry.category == agent_artifacts.CAT_WORKTREE
+                    and agent_artifacts.is_disconnected(entry.original_path)
+                ):  # the files came back then, git could not be connected
+                    _connect_worktree(entry.original_path, safety)
                 items.append(
                     RestoreItemResult(
                         original_path=entry.original_path,
@@ -2961,7 +2977,12 @@ def restore_batch(
             )
             _append_and_sync(manifest_fh, intent_entry)
 
+            is_worktree = entry.category == agent_artifacts.CAT_WORKTREE
             try:
+                if is_worktree:
+                    # Its admin entry's name may be another worktree's by now: git must not find
+                    # the folder at the old place before `after_restore` has looked.
+                    agent_artifacts.detach_pointer(entry.vault_path)
                 _atomic_move(
                     entry.vault_path,
                     entry.original_path,
@@ -2971,6 +2992,10 @@ def restore_batch(
                 )
             except (OSError, VaultIntegrityError) as exc:
                 error_text = str(exc)
+                if is_worktree:
+                    # If this fails the next restore finds the pointer all the same.
+                    with contextlib.suppress(OSError):
+                        agent_artifacts.reattach_pointer(entry.vault_path)
                 # Say "safe in the vault" only when the disk shows it: there, and not also at
                 # the old place (a copy from another drive that could not be cleaned up).
                 if (
@@ -3015,16 +3040,8 @@ def restore_batch(
                     update={"phase": "done", "restored": True, "restored_at": now_ts}
                 ),
             )
-            if entry.category == agent_artifacts.CAT_WORKTREE:
-                note = agent_artifacts.after_restore(
-                    entry.original_path, repo_excluded=agent_artifacts.repo_guard(safety)
-                )
-                if note is not None:
-                    logger.warning(
-                        "executor.agent_worktree_repair_note",
-                        path=str(entry.original_path),
-                        note=note,
-                    )
+            if is_worktree:
+                _connect_worktree(entry.original_path, safety)
             items.append(
                 RestoreItemResult(
                     original_path=entry.original_path,

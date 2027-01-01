@@ -46,7 +46,7 @@ def test_setup_stops_for_an_assistant_and_never_ends_its_helper() -> None:
     same_copy = "if CompareText(ExtractFileDir(Process.ExecutablePath), Here) = 0 then"
     assert f"{same_copy}\n        Result := 'An AI assistant is using" in body
     assert "if VarIsNull(Process.ExecutablePath) then\n        continue;" in body
-    setup = _ISS.split("function InitializeUninstall")[0]  # the uninstaller does end the app
+    setup = _ISS.split("procedure EndRunningApp")[0]  # the uninstaller does end the app
     code = "\n".join(ln.split("//")[0] for ln in setup.splitlines()).lower()
     assert not re.search(r"\.terminate|taskkill|terminateprocess", code)
 
