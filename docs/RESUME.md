@@ -712,6 +712,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Nothing is merged into main before #344.** Main needs up-to-date branches: another merge, #338 included, would put #344 behind and block the owner's merge button. Changes the earlier plan to merge #338 at the end of the run.
   - **#345, draft** (`test/tray-budget-script`, `a1a0db7`): six tests for the script that decides the tray budget, 12 of 12 planted faults caught; one invalid escape in a docstring fixed, lint rule `W605` added. **Missing: one review and the full suite, after it is brought up to date with #344.**
 
+- **1 Jan 06:21, checkpoint 70.**
+  - **#345 reviewed and improved** (`eb2ecdf`): the first tests caught 20 of the reviewer's 40 planted faults, the new ones 37; the other three are harmless. Full suite still to come, after #344.
+  - **Build 22 by itself:** growth snapshot 04:32 and disk check 05:00, both started by Windows, both fine.
+  - **Closed without a change:** the scale test for an unreadable folder is not enforced in CI, because GitHub's runners have admin rights. Known and written in the fixture; on a normal PC the test insists on the denial.
+  - **The 44 `garbage-*` folders in Temp are ours** (test names of this repository, 29 December, 0.8 MB). Not deleted, the owner decides.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
