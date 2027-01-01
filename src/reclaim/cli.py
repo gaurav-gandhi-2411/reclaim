@@ -32,7 +32,7 @@ from reclaim.config import (
     load_config,
     load_effective_config,
 )
-from reclaim.dedup import generate_duplicate_candidates, materiality_exclusion_stats
+from reclaim.dedup import DedupStopped, generate_duplicate_candidates, materiality_exclusion_stats
 from reclaim.detectors import generate_candidates
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
 from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
@@ -46,6 +46,8 @@ from reclaim.exclusion_watch import (
     ScanStop,
     collapse_newly_excluded,
     scan_stopped_message,
+    stop_duplicate_check,
+    watch_loaded,
 )
 from reclaim.executor import (
     DEFAULT_MANIFEST_PATH,
@@ -1332,7 +1334,17 @@ def _run_apply(args: argparse.Namespace) -> int:
         safety = SafetyValidator(config)
         candidates: list[Candidate] = generate_candidates(index, config, safety)
         if args.include_duplicates:
-            candidates += generate_duplicate_candidates(index, config, safety, skips=hash_skips)
+            try:
+                candidates += generate_duplicate_candidates(
+                    index,
+                    config,
+                    safety,
+                    skips=hash_skips,
+                    checkpoint=stop_duplicate_check(watch),
+                )
+            except DedupStopped as exc:
+                print(f"{COMMAND_NAME} apply: {exc}", file=sys.stderr)  # noqa: T201
+                return 1
             materiality = materiality_exclusion_stats(index, min_reclaim_bytes=min_reclaim_bytes)
         else:
             print(  # noqa: T201
@@ -1551,7 +1563,13 @@ def _scheduled_growth_snapshot(config: Config, config_path: Path, store_path: Pa
         logger.warning("growth.index_location_failed", exc_info=True)
         index_path = None  # still take the snapshot, without the opaque keys
     try:
-        return growth_alerts.scheduled_snapshot(config, store_path, index_path=index_path)
+        watch = watch_loaded(config_path, config)
+        return growth_alerts.scheduled_snapshot(
+            config,
+            store_path,
+            index_path=index_path,
+            must_stop=lambda: watch.stop_reason() is not None,
+        )
     except Exception:  # scheduled_snapshot contains its own; this is the last line
         logger.warning("growth.scheduled_snapshot_failed", exc_info=True)
         return "failed"
@@ -1702,6 +1720,7 @@ def _open_growth_index(index_path: Path | None) -> ScanIndex | None:
 def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStore) -> int:
     from reclaim import growth
 
+    watch = watch_loaded(args.config, config)
     env = growth.environment_from_config(config, args.volume)
     index_path: Path | None = args.index
     if index_path is None:
@@ -1717,6 +1736,7 @@ def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStor
             index=index,
             budget_s=args.budget_seconds or config.growth.budget_seconds,
             budget_entries=config.growth.budget_entries,
+            must_stop=lambda: watch.stop_reason() is not None,
         )
     finally:
         if index is not None:

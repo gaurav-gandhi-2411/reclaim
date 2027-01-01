@@ -4,6 +4,7 @@ from __future__ import annotations
 # when a folder was added to the exclusions since it started, or the file can no longer be used.
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -16,6 +17,7 @@ from reclaim.config import (
     load_config,
     written_exclusion_patterns,
 )
+from reclaim.dedup import DedupStopped
 from reclaim.excluded_rows import collapse_excluded_rows
 from reclaim.index import ScanIndex
 from reclaim.preflight import PreflightSkipReason
@@ -134,6 +136,30 @@ class ScanStop(LookingEvent):
 
     def is_set(self) -> bool:
         return super().is_set() or (self._also is not None and self._also.is_set())
+
+
+def watch_loaded(config_path: Path, config: Config) -> ExclusionWatch:
+    """For a config that was loaded before anyone took the file's signature: the first look
+    reads the file again."""
+    unseen = None if config_signature(config_path) is None else (-1, -1, -1)
+    return ExclusionWatch(config_path, config, unseen)
+
+
+def stop_duplicate_check(
+    watch: ExclusionWatch, also: Callable[[], None] | None = None
+) -> Callable[[], None]:
+    """A `checkpoint` for the duplicate check: after `also`, raises once the run must stop."""
+
+    def checkpoint() -> None:
+        if also is not None:
+            also()
+        reason = watch.stop_reason()
+        if reason is not None:
+            raise DedupStopped(
+                f"The duplicate check {STOP_DETAIL[reason]} while it ran. Run it again."
+            )
+
+    return checkpoint
 
 
 def scan_stopped_message(reason: StopReason) -> str:

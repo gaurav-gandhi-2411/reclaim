@@ -127,6 +127,7 @@ from reclaim.exclusion_watch import (
     ScanStop,
     collapse_newly_excluded,
     scan_stopped_message,
+    stop_duplicate_check,
 )
 from reclaim.executor import (
     BatchApplyReport,
@@ -284,12 +285,12 @@ def _all_candidates(
     per call and handed to `generate_duplicate_candidates(clusters=...)`, so a caller that also
     needs them (the cluster review endpoint, via `_cached_all_candidates`) never needs a second
     whole-index dedup pass."""
+    # ADR-0059: nothing of a folder excluded since is read, shown or cached
+    checkpoint = stop_duplicate_check(exclusions.watch_for_run(state), checkpoint)
     config = state.effective_config
-    if checkpoint is not None:
-        checkpoint()
+    checkpoint()
     candidates = generate_candidates(index, config, state.safety)
-    if checkpoint is not None:
-        checkpoint()
+    checkpoint()
     clusters = find_duplicate_clusters(
         index,
         min_reclaim_bytes=config.categories.duplicates.min_reclaim_bytes,
@@ -300,6 +301,7 @@ def _all_candidates(
     if clusters_out is not None:
         clusters_out.extend(clusters)
     candidates += generate_duplicate_candidates(index, config, state.safety, clusters=clusters)
+    checkpoint()
     allowed_roots = resolve_allowed_apply_roots(state)
     return [
         c for c in candidates if check_within_allowed_scope(c.path, allowed_roots=allowed_roots)
@@ -1593,6 +1595,7 @@ def list_candidates(
                     index,
                     min_reclaim_bytes=state.config.categories.duplicates.min_reclaim_bytes,
                     exclusion_patterns=state.safety.exclusion_patterns,
+                    checkpoint=stop_duplicate_check(exclusions.watch_for_run(state)),
                 )
             )
             if needs_cluster_info
