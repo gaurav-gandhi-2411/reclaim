@@ -88,6 +88,13 @@ def _steps(folder: str) -> list[str]:
 
 
 @functools.lru_cache(maxsize=16_384)
+def _is_one_letter(text: str) -> bool:
+    """Whether `[text]` stands for that one letter of a name: a wildcard taken literally, or a
+    `;`, `,` or unusual space as it is written for a folder added in Settings."""
+    odd_space = text != " " and text.isspace()
+    return len(text) == 1 and (text in _WILDCARDS or text in ";," or odd_space)
+
+
 def _places(pattern: str) -> list[tuple[str, str]]:
     """`(folder, rest)` splits of a pattern that starts at a place on a local drive: the folder
     before its first wildcard, and for `C:/work*` also `C:/work` itself. `[[]` in a pattern is
@@ -103,7 +110,7 @@ def _places(pattern: str) -> list[tuple[str, str]]:
     at = slash = slash_literal = 0
     while at < len(text):
         if text[at] in _WILDCARDS:
-            if text[at] != "[" or text[at + 2 : at + 3] != "]" or text[at + 1] not in _WILDCARDS:
+            if text[at] != "[" or text[at + 2 : at + 3] != "]" or not _is_one_letter(text[at + 1]):
                 break
             literal += text[at + 1]
             at += 3

@@ -14,9 +14,8 @@ const dom = new JSDOM(
 );
 globalThis.window = dom.window;
 globalThis.document = dom.window.document;
-const { loadExclusionSettings, describeExclusionChange, openExclusionSettings } = await import(
-  "../../src/reclaim/api/static/app.js"
-);
+const { loadExclusionSettings, describeExclusionChange, openExclusionSettings, renderScanStatus } =
+  await import("../../src/reclaim/api/static/app.js");
 
 const reply = (body, status = 200) => ({
   ok: status < 400,
@@ -110,6 +109,23 @@ test("the form adds a folder, and a refusal is shown with its reason", async () 
   assert.equal(el("exclusions-status").textContent, "There is no folder at D:\\x.");
   assert.equal(el("exclusions-input").value, "D:\\x");
   assert.equal(el("exclusions-input").disabled, false);
+});
+
+test("the typed path is sent as it is: a no-break space can be part of a name", async () => {
+  const calls = serve(reply(LIST), reply({ detail: "no" }, 400));
+  await loadExclusionSettings();
+  el("exclusions-input").value = "D:\\nb\u00a0";
+  el("exclusions-form").requestSubmit();
+  await settle();
+  assert.equal(JSON.parse(calls[1][2]).path, "D:\\nb\u00a0");
+});
+
+test("a scan that an exclusion stopped says why", () => {
+  document.body.insertAdjacentHTML("beforeend", '<p id="scan-status"></p>');
+  renderScanStatus({ status: "cancelled", entries_total: 3, error: "The list changed." });
+  assert.match(el("scan-status").textContent, /before it was stopped\. The list changed\./);
+  renderScanStatus({ status: "cancelled", entries_total: 3, error: null });
+  assert.match(el("scan-status").textContent, /before it was stopped\.$/);
 });
 
 test("what a change did is said in words", () => {

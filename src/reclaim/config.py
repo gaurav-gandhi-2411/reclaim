@@ -1,20 +1,26 @@
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.wintypes
 import os
 import re
 import secrets
 import stat
+import sys
 import threading
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+if sys.platform == "win32":
+    import msvcrt
+
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -925,7 +931,12 @@ def _other_readings(raw: str) -> list[str]:
     ]
 
 
-_SEPARATOR = re.compile(r"""[;,](?=[\s"']*(?:[A-Za-z]:[/\\]|[~%]|//|\\\\))|;|,\s*$""")
+# `[;]` is a `;` in a folder's name, as it is written for a folder added in Settings: no separator.
+_SEPARATOR = re.compile(
+    r"""(?!(?<=\[)[;,]\])(?:[;,](?=[\s"']*(?:[A-Za-z]:[/\\]|[~%]|//|\\\\))|;|,\s*$)"""
+)
+# a `;`, `,` or a space that is not the plain one, written as itself: see `_entry_for`
+_ESCAPED = re.compile(r"\[([;,]|[^\S ])\]")
 # `"D:\temp"` in double quotes is TOML for "D:", a tab and "emp". No name on Windows can hold one.
 _EATEN_BY_TOML = str.maketrans({"\b": "/b", "\t": "/t", "\n": "/n", "\f": "/f", "\r": "/r"})
 
@@ -1083,6 +1094,8 @@ class ConfigEditError(ValueError):
 
 # One writer at a time in this process (the dashboard answers requests on several threads).
 _WRITE_LOCK = threading.Lock()
+# How long a write waits for another process's write.
+_CONFIG_LOCK_WAIT_S = 5.0
 
 
 def _read_text(path: Path, *, newline: str | None) -> str:
@@ -1126,7 +1139,7 @@ def _update_config_text(
     assert_not_real_profile_under_pytest(config_path, operation="write the config")
     config_path.parent.mkdir(parents=True, exist_ok=True)
     target = Path(os.path.realpath(config_path))  # a linked config.toml stays a link
-    with _WRITE_LOCK:
+    with _WRITE_LOCK, _locked_against_other_processes(target):
         for _attempt in range(3):
             signature = config_signature(target)
             before = _read_text(target, newline=newline)
@@ -1140,27 +1153,62 @@ def _update_config_text(
                     fh.flush()
                     os.fsync(fh.fileno())
                 written = Written(signature, config_signature(tmp))
-                if (
-                    _read_text(target, newline=newline) != before
-                    or config_signature(target) != signature
-                ):
-                    continue
-                _replace_waiting_out_a_hold(tmp, target)
-                return written
+
+                def unchanged(old: str = before, seen: Signature = signature) -> bool:
+                    return (
+                        _read_text(target, newline=newline) == old
+                        and config_signature(target) == seen
+                    )
+
+                if _replace_waiting_out_a_hold(tmp, target, unchanged):
+                    return written
             finally:
                 tmp.unlink(missing_ok=True)
     raise ConfigEditError("config.toml kept changing while it was being saved; try again")
 
 
-def _replace_waiting_out_a_hold(source: Path, target: Path) -> None:
+def _replace_waiting_out_a_hold(source: Path, target: Path, unchanged: Callable[[], bool]) -> bool:
+    """False, with nothing replaced, once `target` is no longer what `source` was made from:
+    whoever held it may have written it. Asked again after every wait."""
     for wait in (*RENAME_HOLD_WAITS_S, None):
         try:
+            if not unchanged():
+                return False
             source.replace(target)
-            return  # noqa: TRY300 -- the loop ends here
+            return True  # noqa: TRY300 -- the loop ends here
         except OSError as exc:
             if wait is None or not is_hold(exc):
                 raise
             time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
+@contextlib.contextmanager
+def _locked_against_other_processes(target: Path) -> Iterator[None]:
+    """One writer of `target` at a time across processes, by a lock on a small file beside it.
+    Windows lets go of the lock when its process ends, so a file left behind means nothing.
+    Elsewhere there is no lock: the program runs on Windows only."""
+    if sys.platform != "win32":
+        yield
+        return
+    with target.with_name(target.name + ".lock").open("ab") as fh:
+        deadline = time.monotonic() + _CONFIG_LOCK_WAIT_S
+        while True:
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise ConfigEditError(
+                        "config.toml is being saved by another program; try again"
+                    ) from exc
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _is_header(line: str, header: str) -> bool:
@@ -1405,7 +1453,7 @@ def plain_folder(entry: str) -> str | None:
     text = _without_long_path_prefix(entry).replace("\\", "/")
     if not re.match(r"[A-Za-z]:/", text) or _PATH_AFTER_SEPARATOR.search(text):
         return None
-    marked = text.replace("[[]", "\x00")
+    marked = _ESCAPED.sub(r"\1", text.replace("[[]", "\x00"))
     if "[" in marked or "*" in marked or "?" in marked:
         return None
     literal = marked.replace("\x00", "[").rstrip("/")
@@ -1449,9 +1497,11 @@ def covering_entry(config: Config, folder: str, *, folders_only: bool = False) -
 
 def _folder_as_written(text: str) -> str:
     """The text of a folder to add as `C:/a/b`; raises for what is not a full local path."""
-    raw = text.strip()
-    if len(raw) >= 2 and raw[0] == raw[-1] == '"':  # "Copy as path" in Explorer adds quotes
-        raw = raw[1:-1].strip()
+    # Only what is never part of a name is taken off: a no-break space can be.
+    raw = text.lstrip(" \t\r\n").rstrip("\t\r\n")
+    quoted = raw.rstrip(" ")
+    if len(quoted) >= 2 and quoted[0] == quoted[-1] == '"':  # "Copy as path" in Explorer
+        raw = quoted[1:-1].lstrip(" ")
     raw = _without_long_path_prefix(raw).replace("\\", "/")
     if raw.startswith("//"):
         raise ExclusionChangeError("A network folder cannot be added. Choose a folder on this PC.")
@@ -1466,9 +1516,22 @@ def _folder_as_written(text: str) -> str:
         if part == "..":
             del parts[-1:]
         elif part not in ("", "."):
-            # Windows drops dots and spaces at the end of a name
-            parts.append(part.rstrip(" .") or part)
+            # Windows drops them when it opens a path: `foo.` would be taken for `foo`.
+            if part != part.rstrip(" ."):
+                raise ExclusionChangeError(
+                    f'"{part}" ends in a dot or a space. Windows leaves those out of a path, so '
+                    "this would name another folder. Rename the folder, or add the folder above it."
+                )
+            parts.append(part)
     return f"{raw[0].upper()}:/" + "/".join(parts)
+
+
+def _entry_for(folder: str) -> str:
+    """The `[safety] deny` entry that names `folder` and nothing else. `[` is special in a
+    pattern, a `;` or `,` can be read as the border between two folders, and an entry is stripped
+    of outer spaces when it is read."""
+    entry = _SEPARATOR.sub(lambda m: f"[{m[0][0]}]{m[0][1:]}", folder.replace("[", "[[]"))
+    return f"{entry[:-1]}[{entry[-1]}]" if entry[-1].isspace() else entry
 
 
 def _refuse_too_wide(places: list[str]) -> None:
@@ -1504,7 +1567,7 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
     and not even that when a listed folder already covers it."""
     folder = _folder_as_written(text)
     shown = folder.replace("/", "\\")
-    entry = folder.replace("[", "[[]")
+    entry = _entry_for(folder)
     if len(folder) <= 3:
         _refuse_too_wide([folder])
     if is_remote_drive(folder[:2]):

@@ -163,7 +163,8 @@ class ScanStatusOut(BaseModel):
 
     status: str  # "idle" | "running" | "completed" | "failed" | "cancelled" -- see
     # `reclaim.api.state.ScanStatusLiteral`. "cancelled" (scan cancellation, `POST
-    # /api/scan/cancel`) is a user-requested stop, never an error -- `error` stays `None`.
+    # /api/scan/cancel`) is a user-requested stop, never an error -- `error` stays `None`. It is
+    # set when a change of the excluded folders stopped the scan (ADR-0059), and says so.
     root: str | None
     started_at: float | None
     finished_at: float | None

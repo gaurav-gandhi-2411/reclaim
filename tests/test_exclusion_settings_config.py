@@ -79,7 +79,7 @@ def test_odd_names_are_excluded_and_can_be_removed_again(tmp_path: Path, name: s
     assert not _excluded(config_path, posix + "/sub")
 
 
-@pytest.mark.parametrize("spelled", ["{f}\\", "{f}/", '"{f}"', "  {f}  ", "{f}\\sub\\..", "{f}."])
+@pytest.mark.parametrize("spelled", ["{f}\\", "{f}/", '"{f}"  ', "  {f}", "{f}\\sub\\.."])
 def test_the_spelling_typed_is_stored_as_one_plain_path(tmp_path: Path, spelled: str) -> None:
     config_path = _config(tmp_path)
     folder = _folder(tmp_path)

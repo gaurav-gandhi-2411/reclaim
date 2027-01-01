@@ -440,7 +440,8 @@ function renderScanStatus(status) {
     statusEl.textContent =
       `Scan cancelled — ${status.entries_total ?? 0} entries indexed so far ` +
       `(${status.files_written ?? 0} written, ${status.files_unchanged ?? 0} unchanged) ` +
-      `before it was stopped.`;
+      `before it was stopped.` +
+      (status.error ? ` ${status.error}` : ""); // set when it was not the user who stopped it
   } else if (status.status === "failed") {
     statusEl.dataset.tone = "error";
     statusEl.textContent = `Scan of ${status.root} failed: ${status.error}`;
@@ -1823,7 +1824,9 @@ async function pollSimpleScan() {
     // non-error informational message, not "error"'s alert-styled panel.
     renderState(container, "empty", {
       title: "Scan cancelled",
-      message: `${status.entries_total ?? 0} items indexed so far before it was stopped.`,
+      message:
+        `${status.entries_total ?? 0} items indexed so far before it was stopped.` +
+        (status.error ? ` ${status.error}` : ""),
       actionLabel: "Scan again",
       onAction: renderSimpleIdle,
     });
@@ -2511,6 +2514,7 @@ export {
   renderClusterTable,
   renderAISuggestionCard,
   formatEtaSeconds,
+  renderScanStatus,
   renderSimpleScanning,
   renderSimpleGroups,
   renderSimpleEmpty,
@@ -3309,8 +3313,9 @@ export function openExclusionSettings() {
 
 async function addExclusion() {
   const input = document.getElementById("exclusions-input");
-  const path = input.value.trim();
-  if (!path) {
+  // Sent as typed: trim() would also take a no-break space, which can be part of a folder's name.
+  const path = input.value;
+  if (!path.trim()) {
     setExclusionStatus("Type the full path of a folder, for example D:\\Photos.", true);
     input.focus();
     return;
