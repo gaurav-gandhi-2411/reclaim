@@ -734,10 +734,15 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
 
 - **1 Jan 08:55, checkpoint 72.**
   - **Harness corrected** (`naming/migration/make8.py` with `identity_guard.py`): both trees get their name through `identity.py`, and no installer is compiled unless its finished names are exactly the made-up ones. It refuses the installer of 07:24 and an untouched export. Both correct installers were built, neither was run.
-  - **Full suite on the private merge:** 6,233 of 6,233 run, 6,171 passed, 52 skipped, 7 failed. Two were tests out of date after the merge, corrected in `82b76a7`, two planted faults caught; only the installer tests were run again, 71 passed. The other five wait for real test installs: `CurStepChanged`, `CurUninstallStepChanged`, `EndRunningApp`, `RemoveLegacyDiskSpaceTask` and the whole-script pin. Checkpoint 71 named one too few.
+  - **Full suite on the private merge:** 6,233 of 6,233 run, 6,174 passed, 52 skipped, 7 failed. Two were tests out of date after the merge, corrected in `82b76a7`, two planted faults caught; only the installer tests were run again, 71 passed. The other five wait for real test installs: `CurStepChanged`, `CurUninstallStepChanged`, `EndRunningApp`, `RemoveLegacyDiskSpaceTask` and the whole-script pin. Checkpoint 71 named one too few.
   - **Installed app:** growth snapshot of 08:30 fine; tasks, entries, program files and settings at 08:19 the same as before the incident.
   - **Scratch:** this morning's 13 test folders checked and deleted, about 5.6 GiB.
   - **#344** open, clean, not merged yet.
+
+- **1 Jan 09:45, checkpoint 73.**
+  - **#345 on top of #344, full suite:** 6,060 of 6,060 run, 6,008 passed, 52 skipped, 0 failed. Tree `49a2b63`. After the owner's merge of #344, bring #345 up to date and compare the tree of its tip: the same tree needs no second suite, a different one does. CI, ready, gate and merge still follow.
+  - **Number corrected:** the private merge had 6,174 passed, not 6,171; the three time-budget tests run separately and were left out.
+  - **Installed app:** disk check of 09:00 fine. **#344** open and clean.
 
 <!-- AUTONOMOUS-RUN-END -->
 
