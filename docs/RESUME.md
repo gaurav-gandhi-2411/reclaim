@@ -3,6 +3,14 @@
 Written for a session with zero prior context. Full depth/history: `docs/AUDIT-2026-08.md`. Always
 `git fetch origin` + `gh pr list` before trusting any claim below, including this one (rule 118a).
 
+## INCIDENT, 1 January 2027, 07:24 to 07:28: a test installer overwrote entries of the owner's installed app
+
+- **What:** the harness for made-up product names built its "earlier" installer from `origin/main`. Main has kept the name in `packaging/identity.iss` since the identity change, so the harness's text replacement in the `.iss` no longer renamed it. Setup installed itself as "Reclaim" (own AppId, own folder) and overwrote five entries of the real app: `HKCU\...\Run` value `Reclaim`, the commands of `reclaim-notify` and `reclaim-digest`, and both Start menu shortcuts. It also added its own uninstall entry, "Reclaim 1.4.0".
+- **Not touched (VERIFIED):** 291 program files, `config.toml`, the three tasks, the running tray, the data folder's contents by the install log, and every excluded project.
+- **Repair:** the test's uninstaller was NOT run (its `uninsdeletekey` entries would have deleted the real app's keys). Values written back from the record of 07:23, the 04:02 snapshot and build 22's script; the test's uninstall entry removed. Comparison with the record before the run: 304 of 304 lines the same. Evidence: `D:\reclaim-build\evidence\build22\after-put-back`.
+- **Why my guard missed it:** it checked `identity.iss` of the "new" tree only, and the script text of both.
+- **Rule from now on:** a made-up-name installer is run only after the finished `identity.iss` of EVERY tree was read and does not say "Reclaim", and after `real_state.ps1` recorded the real app. **No more test installs in the run that ends 1 January.**
+
 <!-- AUTONOMOUS-RUN-BEGIN -->
 ## AUTONOMOUS RUN 2026-10-23 to 2026-10-27 (owner unreachable) -- READ THIS FIRST
 
@@ -716,7 +724,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **#345 reviewed and improved** (`eb2ecdf`): the first tests caught 20 of the reviewer's 40 planted faults, the new ones 37; the other three are harmless. Full suite still to come, after #344.
   - **Build 22 by itself:** growth snapshot 04:32 and disk check 05:00, both started by Windows, both fine.
   - **Closed without a change:** the scale test for an unreadable folder is not enforced in CI, because GitHub's runners have admin rights. Known and written in the fixture; on a normal PC the test insists on the denial.
-  - **The 44 `garbage-*` folders in Temp are ours** (test names of this repository, 29 December, 0.8 MB). Not deleted, the owner decides.
+  - **The 44 `garbage-*` folders in Temp are ours** (29 December, 0.8 MB; four of the test names were looked up, all four are in this repository, other projects were not searched). Not deleted, the owner decides.
+
+- **1 Jan 07:29, checkpoint 71.**
+  - **Incident at 07:24, repaired by 07:28:** see the top of this file.
+  - **#345:** CI green, 6 of 6. Merges cleanly onto #344, as do these notes. Waits for the owner's merge of #344.
+  - **Private branch prepared:** `private/identity-next7` = `d08ce06`, #344 merged in, never pushed. Three conflicts resolved. The merge showed that the shared disk-space task of very old versions would stay behind after the name change, because the earlier exe name is kept as a second name of the exe; corrected, with a test.
+  - **Left red there on purpose:** the pins of `CurStepChanged`, `CurUninstallStepChanged` and `EndRunningApp`, `RemoveLegacyDiskSpaceTask` as part of the whole-script pin, and the test that every part is pinned. They need real test installs under made-up names, after the harness is corrected. The full suite has not run on that branch.
 
 <!-- AUTONOMOUS-RUN-END -->
 
