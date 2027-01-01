@@ -152,7 +152,7 @@ def _unc_alias(path: Path) -> Path:
 def test_unc_alias_of_real_protected_root_fixture_is_denied(
     golden_tree_cases: list[FixtureCase], golden_tree_config: Config
 ) -> None:
-    """The audit's exact adversarial case, against a REAL materialized fixture file (not just a
+    r"""The audit's exact adversarial case, against a REAL materialized fixture file (not just a
     synthetic path): the golden tree's `protected_root_windows` case is a real file physically
     under `<tmp_path>/Windows/...`; addressed via its UNC admin-share alias
     (`\\localhost\<drive>$/...`) instead of its drive-letter path, it must still be BLOCKED --
