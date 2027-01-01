@@ -822,6 +822,11 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **#338** fails the size gate (799 lines), so it goes into the release PR.
   - **Rule slip of a review agent (read-only):** it searched for a program folder from `/` in Git Bash. That covers the Git program folder and `%TEMP%` to a depth of 7 (checked: `/` does not list the drives), so no project folder was reached, but names of temporary folders of the excluded projects may have been listed. Nothing was opened, changed or deleted. The instructions for agents now forbid searches from a root or a profile folder.
 
+- **1 Jan 23:08.** Growth report measured on the real folders; the last part of the worktree restore is built. Both are on their own branches and under a first independent review.
+  - **Growth report** (`fix/growth-over-each-folders-own-period`, `f8bf777`, no PR). 14 snapshots of 120 s over the real folders, into a copy of the store (`D:\reclaim-build\tmp\growthfix\out\rounds.log`, code `2efc2de`): folders with a figure for the last day went from 0 of 1,511 to 1,229 of 1,748, another 493 get one over their own period (1,455 before, which the old report never showed), and the median time between two full sizes fell from 44 h to 24 h. 0 excluded names stored. The rounds ran one after the other with made-up times, so the sizes in that copy say nothing about growth; the coverage does.
+  - **Worktree restore** (`fix/say-when-git-is-not-connected`, `d0555b5`, no PR): when a folder comes back and git cannot be connected, the undo command, the API and the page now say so, and "Connect git again" stays available (the button was greyed out before). A worktree whose git works is never touched a second time. Tests: 153 in the three worktree files (one test had a mistake of its own and passes since), 7 of them new.
+  - **Exclusions in Settings:** the eleven findings are still being fixed in the work tree.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
