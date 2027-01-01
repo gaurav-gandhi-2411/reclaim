@@ -670,8 +670,8 @@ def start_ai_analysis(
             status="running", scan_generation=scan_generation, started_at=started_at
         )
         status_snapshot = state.ai_status
+        state.ai_cancel_event.clear()  # in here: a Cancel sent from now on stays
 
-    state.ai_cancel_event.clear()
     background_tasks.add_task(service.run_ai_analysis, state, scan_generation, started_at)
     response.status_code = 202
     return service.to_ai_status_out(status_snapshot, current_scan_generation=scan_generation)
@@ -818,6 +818,11 @@ def add_exclusion(payload: AddExclusionRequest, request: Request) -> ExclusionCh
     note = relocate_routes.running_job_note(request, added.folder) if added.changed else None
     if note is not None:
         added.notes.append(note)
+    if added.changed and get_state(request).apply_status.status == "running":
+        added.notes.append(
+            "A clean is running now. From here on it leaves this folder alone, and it deletes "
+            "nothing more for good."
+        )
     return added
 
 
