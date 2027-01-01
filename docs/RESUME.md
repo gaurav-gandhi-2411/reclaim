@@ -750,6 +750,17 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - Private copy: one outdated sentence about #344 corrected.
   - **#344** open and clean.
 
+- **1 Jan 11:58, checkpoint 75, one more test for the worktree restore (tests only).**
+  - **Gap:** a restore compares the repository's entry right before it puts the folder's git pointer back. No test failed without that comparison, because the one after it cleans up. In between, git in the folder would have used another worktree's entry.
+  - **Branch `test/pointer-after-proof`** = `db7a57c`, two commits on top of #344 (`2f22edd`). One test with two cases.
+  - **Planted faults, VERIFIED:** comparison removed, and comparison moved ahead of the copy. Each time only the two new cases fail; the other 42 tests of the file pass. Without a fault: 44 passed.
+  - **Two independent reviews.** The first looked at the first version (`b978149`): no defect, but the entry changed hands too early in one case. Changed, and the running suite stopped and started again. The second looked at `db7a57c`: nothing to change.
+  - **Full suite** on `db7a57c` on top of #344 and #345: 6,062 of 6,062 run, 6,010 passed, 52 skipped, 0 failed; tree `80eced6b4c9a8b45f6aec15698b227cf2614c517`. VERIFIED.
+  - **No PR yet:** it would show all of #344. Opened after the merge of #344; still to do then: CI and the gate.
+  - **For the hardening list (release PR, restore path), BELIEVED, from a review:** if somebody changes the repository's entry by hand in the moment between our look and our copy, our copy could add files that the other worktree's entry does not have. It never writes over a file.
+  - My own test folders of this hour (8, about 3.9 GiB) checked, then deleted separately.
+  - **#344** open and clean; 08:30 and 09:00 runs of the installed app fine; C: 221 GiB free.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
