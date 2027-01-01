@@ -27,12 +27,17 @@ _BUILD_FILES = {"OutputBaseFilename=reclaim-setup", "SetupIconFile=reclaim.ico"}
 _OWN_FILES = re.compile(r"logs\\reclaim\.log|reclaim_index\.sqlite3")
 
 
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _seen_by_the_compiler(identity: Identity) -> list[str]:
     """The script's lines without comments, with every value of identity.iss filled in."""
     defines = installer_defines(identity)
     values = dict(re.findall(r'^#define (\w+) "([^"]*)"$', defines, re.MULTILINE))
     text = (_ROOT / "packaging" / "reclaim.iss").read_text("utf-8")
     text = text.replace('#include "identity.iss"', defines)
+    assert text.count("#include") == text.count('#include "which_product.iss"') == 2
     for key, value in values.items():
         text = text.replace("{#" + key + "}", value)
     lines = [ln.strip() for ln in text.splitlines()]
@@ -161,27 +166,37 @@ def test_the_real_values_are_the_ones_installed_copies_use() -> None:
     assert len(ids) == 4 and real.app_id not in ids
 
 
-def test_the_script_compares_all_five_names_of_the_installed_app() -> None:
+def test_the_script_asks_twice_which_product_it_is_for() -> None:
     """Text only, so it also runs where Inno Setup is missing (CI)."""
     script = (_ROOT / "packaging" / "reclaim.iss").read_text("utf-8")
+    parts = script.split('#include "which_product.iss"')
+    assert len(parts) == 3
+    # After the entries of [Setup]: before them there is nothing to read back.
+    assert "\nAppId=" in parts[0] and "\nAppName=" in parts[0]
+    assert parts[1].strip().startswith("[Languages]")
+    assert parts[1].endswith("\n[Setup]\n")  # its comments would be read as Pascal
+    assert parts[2].strip() == ""  # nothing behind the last one can change an answer
+    check = (_ROOT / "packaging" / "which_product.iss").read_text("utf-8")
     real = Identity("Reclaim")
-    asked = re.findall(
-        r'^#define Real\w+ GetSHA256OfString\(Lowercase\((.+)\)\) == "(\w{64})"$', script, re.M
-    )
-    total = "#define OfTheRealApp RealName + RealSlug + RealExe + RealAppId + RealWindow"
-    assert total in script.splitlines()
     values = {
-        "MyAppName": real.name,
-        "MyAppSlug": real.slug,
-        "MyAppExeName": real.exe_name,
-        'SetupSetting("AppId")': f"{{{{{real.app_id}}}",
-        "MyTrayWindowClass": real.tray_window_class,
+        "RealName": ("MyAppName", real.name),
+        "RealTitle": ('SetupSetting("AppName")', real.name),
+        "RealSlug": ("MyAppSlug", real.slug),
+        "RealExe": ("MyAppExeName", real.exe_name),
+        "RealAppId": ('SetupSetting("AppId")', f"{{{{{real.app_id}}}"),
+        "RealWindow": ("MyTrayWindowClass", real.tray_window_class),
     }
-    assert asked == [(k, hashlib.sha256(v.lower().encode()).hexdigest()) for k, v in values.items()]
-    directives = [ln.strip() for ln in script.splitlines() if re.match(r"\s*#\s*[a-z]", ln)]
-    first = directives.index("#if OfTheRealApp == 5")
-    assert [d.split(" ")[0] if "#error" in d else d for d in directives[first : first + 8]] == [
-        "#if OfTheRealApp == 5",
+    directives = [ln.strip() for ln in check.splitlines() if not ln.lstrip().startswith(";")]
+    assert [d.split(" ")[0] if "#error" in d else d for d in directives] == [
+        "#define Plain(str S) Lowercase(Trim(StringChange(S, '\"', '')))",
+        *(
+            f'#define {key} GetSHA256OfString(Plain({asked})) == "{_sha256(value.lower())}"'
+            for key, (asked, value) in values.items()
+        ),
+        "#define OfTheRealApp RealName + RealTitle + RealSlug + RealExe + RealAppId + RealWindow",
+        '#if Plain(SetupSetting("AppId")) == ""',
+        "#error",
+        "#elif OfTheRealApp == 6",
         "#ifndef TheInstalledProduct",
         "#error",
         "#endif",
@@ -189,15 +204,17 @@ def test_the_script_compares_all_five_names_of_the_installed_app() -> None:
         "#error",
         "#elif !defined(AsksForTheTestAccount)",
         "#error",
+        "#endif",
     ]
-    # After the entries of [Setup]: before them there is no AppId to read back.
-    assert script.index("\nAppId=") < script.index("#define RealName") < script.index("\n[Lang")
-    assert "\n[Setup]" not in script[script.index("#define RealName") :]
 
 
 def test_only_the_release_build_may_make_the_installer_of_the_real_app() -> None:
     build = (_ROOT / "packaging" / "build_installer.ps1").read_text("utf-8")
-    assert build.count('"/DTheInstalledProduct"') == 1
+    line = '& $InnoSetupCompiler "/DTheInstalledProduct" "$PSScriptRoot\\reclaim.iss"'
+    assert build.splitlines().count(line) == 1
+    # A new name without the rest of a rename is a test build: say so before hours of building.
+    asked = build.index("if ($makesTestBuild -ne [bool]$TestBuild) {")
+    assert asked < build.index("$nuitkaArgs = @(")
     assert "#define TheInstalledProduct" not in installer_defines(CURRENT)
     assert "#define AsksForTheTestAccount" in installer_defines(Identity("Codename"))
 
@@ -297,6 +314,12 @@ _TOGETHER, _RELEASE, _ACCOUNT = "do not belong together", "installer of the real
         ("other name, real id", _TOGETHER),
         ("other name and id, real program", _TOGETHER),
         ("other window only", _TOGETHER),
+        ("real id in quotes", _TOGETHER),
+        ("real id in a second [Setup]", "no AppId"),
+        ("no id at all", "no AppId"),
+        ("real name as the title", _TOGETHER),
+        ("real name defined later", _TOGETHER),
+        ("real name with a space behind it", _TOGETHER),
         ("test build without its account", _ACCOUNT),
     ],
 )
@@ -325,6 +348,24 @@ def test_the_compiler_refuses_what_could_reach_the_installed_app(
     elif case == "other window only":
         generated = generated.replace("DiskSpaceTrayWindow", "AnotherWindow")
         switches = ["/DTheInstalledProduct"]
+    elif case == "real id in quotes":
+        generated = test
+        script = script.replace("AppId={#MyAppId}", f'AppId="{{{{{real.app_id}}}"')
+    elif case == "real id in a second [Setup]":
+        generated = test
+        script = script.replace("AppId={#MyAppId}\n", "")
+        script = script.replace(
+            "\n[Languages]", f"\n[Setup]\nAppId={{{{{real.app_id}}}\n\n[Languages]"
+        )
+    elif case == "no id at all":
+        generated, script = test, script.replace("AppId={#MyAppId}\n", "")
+    elif case == "real name as the title":
+        generated, script = test, script.replace("AppName={#MyAppName}", "AppName=Reclaim")
+    elif case == "real name defined later":
+        generated = test
+        script = script.replace("\n[Languages]", '\n#define MyAppName "Reclaim"\n[Languages]')
+    elif case == "real name with a space behind it":
+        generated = test.replace('MyAppName "Codename"', 'MyAppName "Reclaim "')
     elif case == "test build without its account":
         generated = test[: test.index("[Code]")]
     done = _compile(tmp_path, script, generated, *switches)

@@ -77,7 +77,9 @@ param(
     # .o files from an interrupted build are exactly the stale state a full clean exists to rule
     # out, and Scons' own content-signature cache has no way to distinguish "unchanged since a
     # clean success" from "unchanged since a crash mid-write."
-    [string]$InnoSetupCompiler = "C:\Program Files\Inno Setup 7\ISCC.exe"
+    [string]$InnoSetupCompiler = "C:\Program Files\Inno Setup 7\ISCC.exe",
+    # A build under another name. It installs only in the test account (src/reclaim/identity.py).
+    [switch]$TestBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -439,6 +441,10 @@ if ($branding -notmatch '(?m)^PRODUCT_NAME = "([^"]+)"' -or $exeName -cne "$($Ma
     throw "packaging\identity.iss does not match src\reclaim\branding.py -- run: python -m reclaim.identity packaging/identity.iss"
 }
 $productName = $Matches[1]
+$makesTestBuild = (Get-Content "$PSScriptRoot\identity.iss" -Raw) -match '#define AsksForTheTestAccount'
+if ($makesTestBuild -ne [bool]$TestBuild) {
+    throw "PRODUCT_NAME '$productName' makes a test build: $makesTestBuild, asked for with -TestBuild: $TestBuild. A rename of the product also changes _REAL_NAME in src\reclaim\identity.py and keeps the AppId."
+}
 $nuitkaArgs = @(
     "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
     "--low-memory", # Real, targeted fix (not a contention workaround -- see $NuitkaJobs comment

@@ -98,7 +98,7 @@ def test_what_setup_installs_runs_and_removes_is_what_was_proved() -> None:
     head = installer_script().split("\n[Code]\n")[0]
     lines = [ln for ln in head.splitlines() if ln and not ln.startswith((";", "#define"))]
     now = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
-    assert now == "5f217566e1e03cfc", (
+    assert now == "b4876468437bb67e", (
         "The declarative part of packaging/reclaim.iss changed. Check that no entry touches "
         f"config.toml or data, repeat the install cases, then set this value to {now!r}."
     )
