@@ -785,6 +785,11 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - A line at the top now points to what the owner has to do.
   - **#344** open and clean; #338's CI was green on `d894794`. C: 220 GiB free.
 
+- **1 Jan 17:05, checkpoint 80, the review pack is complete.**
+  - The runs of 16:30 (growth) and 17:00 (disk check) ended well, in the app's own records. Tray: 19.0 MB of its own memory, 183 handles. VERIFIED.
+  - **Next weekly clean:** the run of 27 Dec, 10:00 deleted nothing because a full run was less than six days old (`FULL_RUN_MAX_AGE`). The next full run is on 3 Jan, 10:00, **or three minutes after the first Windows sign-in after 1 Jan, 17:15**, because the task has a sign-in trigger as well; build 22 stops itself at 38 minutes. VERIFIED in the state file, the code and the task. The measurement for rows 17 and 32 of the beta list is the first full run after that time, whichever it is.
+  - **#344** open and clean, not merged yet; #343 and #345 green; #338 was green (6 of 6) on `5f848ad`. C: 219.5 GiB free, D: 1,304 GiB.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
