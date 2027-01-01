@@ -88,9 +88,11 @@ def test_a_write_waits_for_another_process_only_so_long(
         msvcrt.locking(other.fileno(), msvcrt.LK_UNLCK, 1)
 
     assert config_path.read_bytes() == before
-    # a lock file left behind means nothing
+    # a lock file left behind means nothing, and the next write takes it away: the uninstaller
+    # must find no file of ours that it does not know
     assert (tmp_path / "config.toml.lock").exists()
     assert add_excluded_folder(config_path, str(folder)).changed
+    assert not (tmp_path / "config.toml.lock").exists()
 
 
 @pytest.mark.parametrize(

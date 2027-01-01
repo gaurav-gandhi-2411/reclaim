@@ -14,7 +14,7 @@ import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import structlog
 
@@ -1187,28 +1187,42 @@ def _replace_waiting_out_a_hold(source: Path, target: Path, unchanged: Callable[
 def _locked_against_other_processes(target: Path) -> Iterator[None]:
     """One writer of `target` at a time across processes, by a lock on a small file beside it.
     Windows lets go of the lock when its process ends, so a file left behind means nothing.
+    The file is removed after use, because the uninstaller does not know it. Windows refuses
+    that while another writer has it open, so nobody can hold a lock on a removed file.
     Elsewhere there is no lock: the program runs on Windows only."""
     if sys.platform != "win32":
         yield
         return
-    with target.with_name(target.name + ".lock").open("ab") as fh:
-        deadline = time.monotonic() + _CONFIG_LOCK_WAIT_S
-        while True:
-            fh.seek(0)
-            try:
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                break
-            except OSError as exc:
-                if time.monotonic() >= deadline:
-                    raise ConfigEditError(
-                        "config.toml is being saved by another program; try again"
-                    ) from exc
-                time.sleep(0.05)
+    lock = target.with_name(target.name + ".lock")
+    fh = _open_locked(lock)
+    try:
+        yield
+    finally:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        fh.close()
+        with contextlib.suppress(OSError):
+            lock.unlink()
+
+
+def _open_locked(lock: Path) -> BinaryIO:
+    deadline = time.monotonic() + _CONFIG_LOCK_WAIT_S
+    while True:
         try:
-            yield
-        finally:
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            fh = lock.open("ab")  # can fail for a moment while the last writer removes it
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                fh.close()
+                raise
+            return fh  # noqa: TRY300 -- the loop ends here
+        except OSError as exc:
+            if time.monotonic() >= deadline:
+                raise ConfigEditError(
+                    "config.toml is being saved by another program; try again"
+                ) from exc
+            time.sleep(0.002)  # often: a writer saving back to back leaves only short gaps
 
 
 def _is_header(line: str, header: str) -> bool:
