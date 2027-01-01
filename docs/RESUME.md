@@ -773,6 +773,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - Review pack: these runs and today's disk figures.
   - **#344** open and clean; #338's CI was green on `12a998d`, this push starts it again. C: 220 GiB free.
 
+- **1 Jan 14:20, checkpoint 78, the owner's step "widen your exclusion names" tried on a copy.**
+  - The edit from the pack and six likely slips, on a scratch copy of the installed config, with the code of build 22 (`529ac56`) and of #344. Paths compared as text only, no folder opened; the installed file was only read. Both versions give the same results. VERIFIED.
+  - **As written it works:** 11 names, all nine protected spellings covered, the one unrelated folder not.
+  - **Slips:** curly quotes, a missing comma, a lost bracket, text after the bracket, or a file saved with a byte order mark: the file is refused with an error. An edit in the commented example line loads and changes nothing, without a word.
+  - The pack's step now says which line, makes a copy first, and ends with a check by me.
+  - **#344** open and clean; #338's CI was green on `4dfc041`.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
