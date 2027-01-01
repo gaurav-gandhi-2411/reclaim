@@ -222,13 +222,13 @@ def test_the_pointer_does_not_go_back_even_for_a_moment_when_the_entry_is_anothe
     monkeypatch: pytest.MonkeyPatch,
     entry: str,
 ) -> None:
-    """The entry changes hands after it was put in place or looked at. Putting the pointer back and
-    taking it away again would end in the same state, but git run in the folder in between would
-    work on the other worktree's index."""
+    """The entry changes hands right after it was put in place or filled from our copy. Putting the
+    pointer back and taking it away again would end in the same state, but git run in the folder in
+    between would work on the other worktree's index."""
     batch, vaulted, admin = _vaulted(setup)
     others: list[Path] = []
     put_back: list[Path] = []
-    real_rename, real_is_of = aa._rename_patiently, aa._Entry.is_of
+    real_rename, real_copy = aa._rename_patiently, aa._copy_entry
 
     def take() -> None:
         if not others:
@@ -242,19 +242,18 @@ def test_the_pointer_does_not_go_back_even_for_a_moment_when_the_entry_is_anothe
         if _into_place(source, target):
             take()
 
-    def is_of(self: aa._Entry, restored: Path) -> bool:
-        answer = real_is_of(self, restored)
-        if not others:
-            assert answer
+    def copy(saved: Path, target: Path) -> None:
+        real_copy(saved, target)
+        if target == admin:
             take()
-        return answer
 
     monkeypatch.setattr(aa, "_rename_patiently", rename)
     if entry == "still there":
         shutil.copytree(vaulted / aa.ADMIN_BACKUP_DIR / "admin", admin)
-        monkeypatch.setattr(aa._Entry, "is_of", is_of)
+        monkeypatch.setattr(aa, "_copy_entry", copy)
     assert _restore(setup, batch).files_succeeded == 1
     assert len(others) == 1, "the entry never changed hands: this test would prove nothing"
+    assert aa._admin_owned_by(admin, others[0])
     assert put_back == []
     _back_without_git(setup)
     _other_is_untouched(setup, others[0])
