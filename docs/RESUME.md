@@ -833,6 +833,13 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Weekly clean, build 22:** the dry run took 125 s (it deletes nothing). Its 11.9 GB is an upper limit and not a forecast: for `pip`, `npm` and `uv` a dry run counts the whole cache. On 26 December `uv` held 3.7 GB and freed 0.21, `npm` held 3.4 and freed 1.65. That run kept no time per step, so whether the real run stays under 38 minutes is not proven; build 22 does record it. If it stops itself, the steps it did not finish are tried again at the next sign-in.
   - **Growth report on the copy of the store** (newest snapshot 1 Jan 16:30): C: +14.2 GiB since 31 Dec 20:30. The fixed report lists 9.3 GiB of growth over the folders' own periods, but its two largest rows end on 31 Dec, before or as the drop began, so it does not explain the drop by itself. The list of new files does, for 8.2 GiB.
 
+- **2 Jan 00:48.** Exclusions in Settings: the ten findings of the first review are fixed on `feat/exclusions-in-settings` (`a7ba7b7`, pushed, no PR). NOT ready: second review, data-safety pass and full suite are still to come.
+  - Checks so far, by the helper on `1265154`: 3,211 tests of the affected files passed, 29 skipped; 184 page tests passed; all 33 planted faults of the first reviewer and 17 new ones caught.
+  - Found while reading the change: a helper function had been put between the cache and the function it belongs to, so every look at a path worked each pattern out again (10.7 instead of 0.18 microseconds). No wrong result. Fixed in `a7ba7b7` with a test; 163 tests of the three files around it passed.
+  - Behaviour to know: a folder name typed with a space at its end is refused with a message; a permanent delete and a move stop when any folder is added to the exclusions; a move that has already renamed the folder is finished.
+  - Open: a picture of the "Scan cancelled" text, which now says when a change of the exclusions was the reason.
+  - The second review started at 00:50, alone. Next, one after the other: data-safety pass, review of the worktree restore, review of the growth report.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
