@@ -112,12 +112,15 @@ def watch_for_run(state: AppState) -> ExclusionWatch:
 
 
 def watch_for_computing(state: AppState) -> ExclusionWatch:
-    """For work a change may be waiting to see stop (the warm-up, and whoever holds the
-    candidates cache): never takes `config_lock`, which the change holds while it waits. The
-    first look reads the file and compares it with the config loaded here."""
+    """`watch_for_run` for work a change may be waiting to see stop (the warm-up, and whoever
+    holds the candidates cache): it never takes `config_lock`, which the change holds while it
+    waits."""
+    # The signature first: `_adopt` publishes it last, so the config read after it is never
+    # older. An old signature only makes the first look read the file again.
+    signature = _NEVER_SEEN if state.config_problem else state.config_signature
     with state.lock:
         config = state.config
-    return ExclusionWatch(state.config_path, config, _NEVER_SEEN)
+    return ExclusionWatch(state.config_path, config, signature)
 
 
 def _marker(state: AppState) -> Path:
