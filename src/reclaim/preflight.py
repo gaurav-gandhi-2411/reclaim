@@ -50,6 +50,8 @@ PreflightSkipReason = Literal[
     # ADR-0059: config.toml changed (or became unusable) while the batch was running
     "excluded_during_this_run",
     "settings_file_unreadable",
+    # a permanent delete not started or not finished because folders were added meanwhile
+    "stopped_exclusions_changed",
 ]
 
 # --- (a) live-process handle probe -------------------------------------------------------------

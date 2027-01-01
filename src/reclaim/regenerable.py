@@ -40,6 +40,7 @@ from reclaim.branding import PRODUCT_NAME
 from reclaim.deletion_manifest import MANIFEST_DIR_NAME, DeletionManifest, ManifestSummary
 from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.exclusion_locations import place_below
+from reclaim.exclusion_watch import STOP_DETAIL as EXCLUSIONS_DETAIL
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
     still_present,
@@ -507,11 +508,6 @@ class _ExclusionsChangedError(_TimeLimitReachedError):
     """The same kind of stop, for the reason of ADR-0059."""
 
 
-# by `exclusion_watch.StopReason`
-EXCLUSIONS_DETAIL: dict[str, str] = {
-    "added": "stopped because the excluded folders changed",
-    "unreadable": "stopped because the settings file could not be read",
-}
 # What a run left for the next clean.
 STOPPED_STATUSES: tuple[ItemStatus, ...] = ("stopped_time_limit", "stopped_exclusions_changed")
 

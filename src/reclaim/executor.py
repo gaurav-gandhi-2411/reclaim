@@ -22,7 +22,7 @@ from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME
 from reclaim.dirlist import held_is_link, held_location, hold_folder, is_link, release_folder
 from reclaim.exclusion_guard import require_loaded
-from reclaim.exclusion_watch import ExclusionWatch
+from reclaim.exclusion_watch import STOP_DETAIL, ExclusionStopError, ExclusionWatch
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
     copy_is_redundant,
@@ -429,6 +429,9 @@ class ItemApplyResult:
     # the motivating real-world example, but this check is deliberately root-cause-independent)
     # can do so. Always `False` when `succeeded` is `True`.
     postcondition_verification_failed: bool = False
+    # ADR-0059: a permanent delete of a folder that was stopped part-way: the bytes that are gone.
+    # `succeeded` is False, and they count as freed.
+    partly_removed_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -727,6 +730,15 @@ def _stop_unless(in_place: bool, path: str) -> None:
         raise OSError(None, "another program replaced the folder during the delete", path)
 
 
+@dataclass(slots=True)
+class Removal:
+    """Lets a caller end a tree removal between two entries, and says what went."""
+
+    look: Callable[[], None]  # raises to end the removal before the next file or folder
+    entries: int = 0
+    bytes: int = 0
+
+
 class _HeldFolder(NamedTuple):
     path: str
     handle: int
@@ -769,7 +781,28 @@ def _hold_tree(top: str, held: list[_HeldFolder]) -> None:
         held.append(folder)
 
 
-def _remove_held_tree(top: str) -> None:
+def _remove_held_file(path: str, removal: Removal | None) -> None:
+    size = 0
+    if removal is not None:
+        with contextlib.suppress(OSError):
+            size = os.lstat(path).st_size
+        removal.look()  # last, right before it goes
+    with contextlib.suppress(FileNotFoundError):  # gone already
+        unlink_clear_readonly(path)
+        if removal is not None:
+            removal.entries += 1
+            removal.bytes += size
+
+
+def _remove_held_folder(path: str, removal: Removal | None) -> None:
+    if removal is not None:
+        removal.look()
+    _rmdir_clear_readonly(path)
+    if removal is not None:
+        removal.entries += 1
+
+
+def _remove_held_tree(top: str, removal: Removal | None = None) -> None:
     r"""Deletes the folder `top` (`\\?\` form) and everything in it.
 
     The whole tree is held open before the first entry goes. Nobody can move or replace a folder
@@ -779,24 +812,23 @@ def _remove_held_tree(top: str) -> None:
     try:
         _hold_tree(top, held)
         if not held:
-            _rmdir_clear_readonly(top)
+            _remove_held_folder(top, removal)
         while held:
             path, handle, others = held[-1]
             for other in others:
                 # Only an empty folder can be turned into a link while it is held: another program
                 # must have taken the files out first. Then these names are the target's.
                 _stop_unless(not held_is_link(handle, path), path)
-                with contextlib.suppress(FileNotFoundError):  # gone already
-                    unlink_clear_readonly(other)
+                _remove_held_file(other, removal)
             held.pop()
             release_folder(handle)
-            _rmdir_clear_readonly(path)
+            _remove_held_folder(path, removal)
     finally:
         for folder in held:
             release_folder(folder.handle)
 
 
-def rmtree_reparse_point_safe(path: str) -> None:
+def rmtree_reparse_point_safe(path: str, removal: Removal | None = None) -> None:
     """K2b: the fix for `shutil.rmtree`'s silently-defeated junction guard (see this section's
     module comment above) -- every direct-delete/permanent-removal call site in this module (and
     `purge.py`'s) that could be handed a path that is ITSELF a reparse point must call this
@@ -817,9 +849,12 @@ def rmtree_reparse_point_safe(path: str) -> None:
     assert_not_real_profile_under_pytest(path, operation="remove the tree")
     path = to_extended(path)  # idempotent; keeps a trailing dot/space (ADR-0047)
     if _is_reparse_point(path):
-        _rmdir_clear_readonly(path)
+        _remove_held_folder(path, removal)
         return
-    _remove_held_tree(path)
+    if removal is None:
+        _remove_held_tree(path)
+    else:
+        _remove_held_tree(path, removal)
 
 
 def _remove_source_after_copy(src: Path, dst: Path, long_src: str, *, is_dir: bool) -> None:
@@ -1112,18 +1147,18 @@ def _is_moved_not_freed(item: ItemApplyResult) -> bool:
 def _category_breakdown(items: Sequence[ItemApplyResult]) -> dict[str, CategoryBreakdown]:
     breakdown: dict[str, CategoryBreakdown] = {}
     for item in items:
-        if not item.succeeded:
+        if not item.succeeded and not item.partly_removed_bytes:
             continue
-        moved = item.size_bytes if _is_moved_not_freed(item) else 0
-        freed = item.size_bytes - moved
+        moved = item.size_bytes if item.succeeded and _is_moved_not_freed(item) else 0
+        freed = item.size_bytes - moved if item.succeeded else item.partly_removed_bytes
         existing = breakdown.get(item.category)
         if existing is None:
             breakdown[item.category] = CategoryBreakdown(
-                count=1, bytes_freed=freed, bytes_moved=moved
+                count=int(item.succeeded), bytes_freed=freed, bytes_moved=moved
             )
         else:
             breakdown[item.category] = CategoryBreakdown(
-                count=existing.count + 1,
+                count=existing.count + int(item.succeeded),
                 bytes_freed=existing.bytes_freed + freed,
                 bytes_moved=existing.bytes_moved + moved,
             )
@@ -2012,6 +2047,49 @@ def _failed_manifest_entry(
     return intent_entry.model_copy(update={"phase": phase, "failure_reason": reason})
 
 
+def _stopped_delete_result(
+    candidate: Candidate,
+    stop: ExclusionStopError,
+    removal: Removal,
+    intent_entry: QuarantineManifestEntry,
+    manifest_fh: TextIO,
+) -> ItemApplyResult:
+    """A permanent delete the exclusions stopped: closes its intent and says what is gone."""
+    error = None
+    if removal.entries:
+        error = (
+            f"partly removed: {STOP_DETAIL[stop.reason]}; {removal.entries} files and folders "
+            f"({removal.bytes} bytes) are gone, the rest is left"
+        )
+    _append_and_sync(
+        manifest_fh,
+        _failed_manifest_entry(intent_entry, error or str(stop), keep_vault_copy=False),
+    )
+    logger.info(
+        "executor.apply_delete_stopped",
+        path=str(candidate.path),
+        reason=stop.reason,
+        entries_removed=removal.entries,
+        bytes_removed=removal.bytes,
+    )
+    skip: PreflightSkipReason = (
+        "settings_file_unreadable" if stop.reason == "unreadable" else "stopped_exclusions_changed"
+    )
+    return ItemApplyResult(
+        path=candidate.path,
+        category=candidate.category,
+        category_group=candidate.category_group,
+        size_bytes=candidate.size_bytes,
+        tier=candidate.tier,
+        method="direct_delete",
+        succeeded=False,
+        error=error,
+        vault_path=None,
+        skip_reason=None if error else skip,
+        partly_removed_bytes=removal.bytes,
+    )
+
+
 def _verify_apply_postcondition(
     original_path: Path, *, item_method: QuarantineMethod, vault_path: Path | None
 ) -> str | None:
@@ -2357,6 +2435,10 @@ def apply_batch(
             # ADR-0059: config.toml as it is now, right before this item is touched
             if skip_reason is None and exclusion_watch is not None:
                 skip_reason = exclusion_watch.skip_reason(candidate.path, is_dir=candidate.is_dir)
+                # A permanent delete stops at any addition, as a running clean does.
+                permanent = skip_reason is None and item_method == "direct_delete"
+                if permanent and exclusion_watch.stop_reason() is not None:
+                    skip_reason = "stopped_exclusions_changed"
             if skip_reason is not None:
                 logger.info(
                     "executor.apply_item_skipped_preflight",
@@ -2407,6 +2489,7 @@ def apply_batch(
             )
             _append_and_sync(manifest_fh, intent_entry)
 
+            removal = None if exclusion_watch is None else Removal(exclusion_watch.check)
             try:
                 if item_method == "vault":
                     resolved_vault_path = _require_vault_path(vault_path)
@@ -2429,9 +2512,21 @@ def apply_batch(
                         # K2b: `candidate.path` is this call's own top-level target -- exactly
                         # the shape that can itself be a reparse point (a junction/symlink
                         # candidate). Plain `shutil.rmtree` here silently no-ops on that case.
-                        rmtree_reparse_point_safe(long_path(candidate.path))
+                        if removal is None:
+                            rmtree_reparse_point_safe(long_path(candidate.path))
+                        else:
+                            rmtree_reparse_point_safe(long_path(candidate.path), removal)
                     else:
+                        if removal is not None:
+                            removal.look()
                         unlink_clear_readonly(long_path(candidate.path))
+            except ExclusionStopError as exc:  # ADR-0059: only a permanent delete raises it
+                items.append(
+                    _stopped_delete_result(
+                        candidate, exc, removal or Removal(lambda: None), intent_entry, manifest_fh
+                    )
+                )
+                continue
             except Exception as exc:  # broad: isolates one item's failure from the batch
                 logger.warning(
                     "executor.apply_item_failed",
@@ -2600,6 +2695,15 @@ def apply_batch(
                 purge_vault_path = vault_done_entry.vault_path
                 if purge_vault_path is None:  # unreachable: only "vault" entries were collected
                     continue
+                # ADR-0059: excluded since it was moved: the copy stays in the vault, restorable.
+                if exclusion_watch is not None and exclusion_watch.skip_reason(
+                    vault_done_entry.original_path, is_dir=vault_done_entry.is_dir
+                ):
+                    logger.info(
+                        "executor.apply_synchronous_purge_left",
+                        path=str(vault_done_entry.original_path),
+                    )
+                    continue
                 purge_intent = vault_done_entry.model_copy(
                     update={
                         "phase": "intent",
@@ -2680,7 +2784,8 @@ def apply_batch(
         files_failed=len(failed_items),
         bytes_freed=sum(
             item.size_bytes for item in succeeded_items if not _is_moved_not_freed(item)
-        ),
+        )
+        + sum(item.partly_removed_bytes for item in items),
         category_breakdown=_category_breakdown(items),
         disk_free_before_bytes=disk_free_before,
         disk_free_after_bytes=disk_free_after,

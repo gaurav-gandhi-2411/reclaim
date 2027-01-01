@@ -82,6 +82,21 @@ _CLOUD_ROOT_FOLDER_PREFIXES = ("onedrive", "dropbox", "google drive")
 _LONG_PATH_PREFIX = "\\\\?\\"
 
 
+class LookingEvent(threading.Event):
+    """A cancel event that also has something to look at. The walk asks `is_set` for every entry,
+    so a look, which touches the disk, is a call of its own that it makes once per folder."""
+
+    def look(self) -> None:
+        """Sets the event when what is looked at says stop."""
+
+
+def _asked_to_stop(cancel_event: threading.Event | None) -> bool:
+    """Asked at each new folder (ADR-0059: config.toml is looked at here)."""
+    if isinstance(cancel_event, LookingEvent):
+        cancel_event.look()
+    return cancel_event is not None and cancel_event.is_set()
+
+
 def long_path(path: Path) -> str:
     r"""Returns an absolute, `\\?\`-prefixed path string so the Win32 APIs behind `os`/`shutil`
     bypass the legacy 260-character MAX_PATH limit (this tool targets Windows/NTFS exclusively —
@@ -345,7 +360,7 @@ def count_entries_fast(
     last_heartbeat = start_time
     stack = [root]
     while stack:
-        if cancel_event is not None and cancel_event.is_set():
+        if _asked_to_stop(cancel_event):
             break
         current_dir = stack.pop()
         try:
@@ -1277,7 +1292,7 @@ def aggregate_tree(
     # `Path(".") / "x"` is `x`, not `./x`: an exclusion must not miss it.
     stack = [(long_path(root), root.as_posix() if root.parts else "")]
     while stack:
-        if cancel_event is not None and cancel_event.is_set():
+        if _asked_to_stop(cancel_event):
             return None
         long_dir, posix_dir = stack.pop()
         long_prefix = long_dir if long_dir.endswith("\\") else long_dir + "\\"
@@ -1586,7 +1601,7 @@ def _walk_subtree(
     cached_stats = stat_cache if incremental else None
     stack = [start]
     while stack:
-        if cancel_event is not None and cancel_event.is_set():
+        if _asked_to_stop(cancel_event):
             break
         current_dir = stack.pop()
         dirs_visited += 1
@@ -1900,7 +1915,7 @@ def scan_tree(
     scan_ok = False
     try:
         for entry in top_level_entries:
-            if cancel_event is not None and cancel_event.is_set():
+            if _asked_to_stop(cancel_event):
                 break
             excluded_row = _excluded_entry(entry, root, excluded_patterns, excluded_known)
             if excluded_row is not None:
