@@ -761,6 +761,18 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - My own test folders of this hour (8, about 3.9 GiB) checked, then deleted separately.
   - **#344** open and clean; 08:30 and 09:00 runs of the installed app fine; C: 221 GiB free.
 
+- **1 Jan 12:28, checkpoint 76, the restore's ownership comparison looked at in halves (nothing changed).**
+  - Question left by a review: does a test notice when only the owner, or only the checked-out commit, of a worktree's entry is compared?
+  - **VERIFIED, yes.** Three planted faults on top of #344, #345 and `test/pointer-after-proof`, 147 tests in three files: owner only, 1 fails; commit only, 2 fail; no comparison after the pointer is back, 2 fail. Without a fault all 147 pass. No new test needed.
+  - My four test folders checked, then deleted separately.
+  - **#344** open and clean.
+
+- **1 Jan 13:22, checkpoint 77, midday runs and the tray.**
+  - Growth snapshot 12:30 and disk check 13:00, started by Windows in build 22: result 0 for both. VERIFIED.
+  - **Tray after 13 hours:** 19.4 MB private (limit 25), 183 handles, 1.5 s of processor time. Its working set is 50 MB; that includes memory shared with Windows and has no limit. VERIFIED.
+  - Review pack: these runs and today's disk figures.
+  - **#344** open and clean; #338's CI was green on `12a998d`, this push starts it again. C: 220 GiB free.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
