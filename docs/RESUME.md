@@ -849,6 +849,15 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - No deadlock and no lost exclusion found (80 writes by two processes, 0 lost). For users without exclusions no changed result was found.
   - Picture of a scan stopped by a new exclusion added (`9f1a362`): real run on made-up folders, one row left in the index for the folder.
 
+- **2 Jan 04:41.** Exclusions in Settings: the second review's findings are fixed (`10ed68b` to `91db44d`, main merged in as `1ace4df`, pushed). I read every source change. **Not ready:** full suite (verify01j) running, third review with the data-safety pass still to come.
+  - Both permanent deletes of vault copies (the purge right after an Apply, and `reclaim purge --apply`) now look at the exclusions before each item and before each file in it. ADR-0059 lists every caller that removes files and says which of them look.
+  - A purge that ends part-way is recorded: undo and the vault list say how much is gone.
+  - A copy to another drive stops and takes its unfinished copy away; the source is untouched.
+  - `reclaim purge` keeps an excluded item and purges the rest (before: the whole run was refused).
+  - Helper's figures: 124 planted faults, 116 caught at once, 8 missed, all 8 caught after new or tighter tests. 5,349 passed and 117 failed in 209 files; the failures came from one fault in its own last-but-one fix. After the fix it reran those 13 files and the new test file (434 passed), **not the other files**; verify01j covers them.
+  - It had also brought in, found and fixed a deadlock (warm-up against an addition).
+  - This push is late: it was due at 03:25.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
