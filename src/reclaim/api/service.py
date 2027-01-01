@@ -115,6 +115,7 @@ from reclaim.dedup import (
 )
 from reclaim.detectors import generate_candidates
 from reclaim.drives import list_fixed_drives
+from reclaim.exclusion_watch import ExclusionWatch
 from reclaim.executor import (
     BatchApplyReport,
     QuarantineManifestEntry,
@@ -2004,6 +2005,13 @@ def to_apply_status_out(status: ApplyStatus) -> ApplyStatusOut:
     )
 
 
+def _exclusion_watch(state: AppState) -> ExclusionWatch:
+    """For a clean that starts now: config.toml against what this process has loaded."""
+    with state.lock:
+        config = state.config
+    return ExclusionWatch(state.config_path, config, state.config_signature)
+
+
 def run_apply(
     state: AppState,
     selected: list[Candidate],
@@ -2032,6 +2040,7 @@ def run_apply(
             state.apply_status.items_total = items_total
             state.apply_status.current_category = current_category
 
+    watch = _exclusion_watch(state)
     try:
         # P0-K1a/M1: a fresh `ScanIndex` opened right here so `apply_batch`'s full-subtree
         # re-walk has the SAME persisted scan data to re-verify irreversible directory
@@ -2056,6 +2065,7 @@ def run_apply(
                 allowed_roots=resolve_allowed_apply_roots(state),
                 on_progress=_on_progress,
                 scan_index=apply_scan_index,
+                exclusion_watch=watch,
             )
     except BaseException as exc:  # broad on purpose: a background-task exception must surface via
         # the status endpoint, never crash silently into Starlette's background-task machinery.
@@ -2221,6 +2231,7 @@ def mcp_execute_delete(state: AppState, selected: list[Candidate]) -> ApplyRespo
                 state.config.safety.direct_delete_size_guard_retention_days
             ),
             scan_index=mcp_apply_scan_index,
+            exclusion_watch=_exclusion_watch(state),
             allowed_roots=resolve_allowed_apply_roots(state),
             # Invariant (docs/specs/assistant-mcp.md): assistant-initiated deletes are always
             # reversible -- vault or Recycle Bin, never a permanent delete.
@@ -3121,12 +3132,15 @@ def _execute_regenerable_clean(
     pytest_temp: regenerable.PytestTempMode = "off",
     trigger: str = "unknown",
     time_budget_seconds: float | None = None,
+    exclusion_watch: ExclusionWatch | None = None,
 ) -> RegenerableCleanResponse:
     """Runs the allow-list and shapes the report. The caller owns `_regenerable_clean_lock`.
     `pytest_temp` (ADR-0034 addendum) is "off" unless the caller was told the user opted in."""
     env = regenerable_clean_env(excluded_patterns)
     env.pytest_temp_mode = pytest_temp
     env.time_budget_seconds = time_budget_seconds
+    if exclusion_watch is not None:
+        env.exclusions_stop = exclusion_watch.stop_reason
     # ADR-0039: required (no default) so no caller can run the tier without stating its exclusions.
     env.excluded_patterns = tuple(excluded_patterns)
     report = regenerable.run_regenerable_clean(
@@ -3226,6 +3240,7 @@ def start_regenerable_clean(
         raise RegenerableCleanBusyError("a clean is already running")
     excluded_patterns = state.safety.exclusion_patterns
     pytest_temp = _pytest_temp_mode(state)
+    watch = _exclusion_watch(state)
     job = _RegenerableJob(run_id=uuid.uuid4().hex[:12], started_monotonic=time.monotonic())
     with _regenerable_job_lock:
         _regenerable_job = job
@@ -3256,6 +3271,7 @@ def start_regenerable_clean(
                 run_id=job.run_id,
                 pytest_temp=pytest_temp,
                 trigger="one-click",
+                exclusion_watch=watch,
             )
         except Exception as exc:
             logger.warning("regenerable.job_failed", run_id=job.run_id, exc_info=True)
@@ -3329,6 +3345,7 @@ def regenerable_clean_response(
     pytest_temp: regenerable.PytestTempMode = "off",
     trigger: str = "auto-clean",
     time_budget_seconds: float | None = None,
+    exclusion_watch: ExclusionWatch | None = None,
 ) -> RegenerableCleanResponse:
     """State-free synchronous run shared by `reclaim auto-clean` (which blocks, so it may wait on
     uv's lock) and the preview: same shape, same audit log as the dashboard endpoint."""
@@ -3343,6 +3360,7 @@ def regenerable_clean_response(
             pytest_temp=pytest_temp,
             trigger=trigger,
             time_budget_seconds=time_budget_seconds,
+            exclusion_watch=exclusion_watch,
         )
     finally:
         _regenerable_clean_lock.release()

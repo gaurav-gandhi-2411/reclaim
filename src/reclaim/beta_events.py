@@ -27,6 +27,7 @@ EVENTS: frozenset[str] = frozenset(
         "autoclean_state.newer_schema",
         "autoclean_state.unreadable",
         "candidates.raw_path_not_in_inventory",
+        "clean.settings_unreadable",
         "config.exclusion_collapse_failed",
         "config.exclusion_step_failed",
         "config.newer_schema_version_detected",

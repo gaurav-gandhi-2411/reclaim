@@ -1068,6 +1068,7 @@ class DigestResponse(BaseModel):
     files_in_use: int
     entries_failed: int
     unfinished: int  # items the time limit left for the next clean
+    stopped_for_exclusions: int = 0  # items left because the exclusions changed during a clean
     excluded_entries: int
     cleaned: list[DigestCleanedOut]
     skipped: list[DigestSkippedOut]

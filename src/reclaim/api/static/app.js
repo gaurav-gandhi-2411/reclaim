@@ -738,6 +738,11 @@ function digestSummaryText(d) {
   if (d.unfinished > 0) {
     parts.push("The last clean stopped at its time limit; the rest is left for the next one.");
   }
+  if (d.stopped_for_exclusions > 0) {
+    parts.push(
+      "The last clean stopped because your excluded folders changed; the rest is left for the next one.",
+    );
+  }
   return parts.join(" ");
 }
 
@@ -1530,6 +1535,7 @@ const REGENERABLE_STATUS_TEXT = {
   skipped_no_access: "Skipped — needs administrator rights",
   partial: "Partly cleaned — some files could not be removed",
   stopped_time_limit: "Not finished — the clean reached its time limit",
+  stopped_exclusions_changed: "Not finished — the excluded folders changed during the clean",
   failed: "Failed",
 };
 

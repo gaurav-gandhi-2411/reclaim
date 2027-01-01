@@ -22,6 +22,7 @@ from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME
 from reclaim.dirlist import held_is_link, held_location, hold_folder, is_link, release_folder
 from reclaim.exclusion_guard import require_loaded
+from reclaim.exclusion_watch import ExclusionWatch
 from reclaim.fsverify import (
     STILL_PRESENT_REASON,
     copy_is_redundant,
@@ -2066,6 +2067,7 @@ def apply_batch(
     direct_delete_entry_count_guard: int = _DEFAULT_DIRECT_DELETE_ENTRY_COUNT_GUARD,
     on_progress: ProgressCallback | None = None,
     scan_index: ScanIndex | None = None,
+    exclusion_watch: ExclusionWatch | None = None,
     allowed_roots: Sequence[Path] | None = None,
     reversible_only: bool = False,
 ) -> BatchApplyReport:
@@ -2352,6 +2354,9 @@ def apply_batch(
                 safety=safety,
                 vault_dir=resolved_vault_dir,
             )
+            # ADR-0059: config.toml as it is now, right before this item is touched
+            if skip_reason is None and exclusion_watch is not None:
+                skip_reason = exclusion_watch.skip_reason(candidate.path, is_dir=candidate.is_dir)
             if skip_reason is not None:
                 logger.info(
                     "executor.apply_item_skipped_preflight",

@@ -136,6 +136,9 @@ ItemStatus = Literal[
     # The run reached its time limit before this item was finished (or started). What was removed
     # until then is counted; the rest was not touched.
     "stopped_time_limit",
+    # ADR-0059: the same stop, because the excluded folders changed (or the file that holds them
+    # could no longer be read) while the run went on.
+    "stopped_exclusions_changed",
     "failed",
 ]
 
@@ -444,7 +447,17 @@ class RegenerableEnv:
     def seconds_left(self) -> float:
         return math.inf if self.deadline is None else self.deadline - self.monotonic()
 
+    # ADR-0059: why a run must stop because of config.toml, or None (`ExclusionWatch.stop_reason`).
+    exclusions_stop: Callable[[], str | None] | None = None
+
+    def check_exclusions(self) -> None:
+        """Called before every removal and before each tool command."""
+        reason = self.exclusions_stop() if self.exclusions_stop is not None else None
+        if reason is not None:
+            raise _ExclusionsChangedError(EXCLUSIONS_DETAIL[reason])
+
     def check_time(self) -> None:
+        self.check_exclusions()
         if self.seconds_left() <= 0:
             raise _TimeLimitReachedError(TIME_LIMIT_DETAIL)
 
@@ -488,6 +501,19 @@ def _pytest_user_name() -> str:
 
 class _TimeLimitReachedError(Exception):
     """Raised only between two files or folders, never while one is being deleted."""
+
+
+class _ExclusionsChangedError(_TimeLimitReachedError):
+    """The same kind of stop, for the reason of ADR-0059."""
+
+
+# by `exclusion_watch.StopReason`
+EXCLUSIONS_DETAIL: dict[str, str] = {
+    "added": "stopped because the excluded folders changed",
+    "unreadable": "stopped because the settings file could not be read",
+}
+# What a run left for the next clean.
+STOPPED_STATUSES: tuple[ItemStatus, ...] = ("stopped_time_limit", "stopped_exclusions_changed")
 
 
 @dataclass(slots=True)
@@ -549,7 +575,7 @@ class RegenerableReport:
 
     @property
     def unfinished_keys(self) -> list[str]:
-        return [i.key for i in self.items if i.status == "stopped_time_limit"]
+        return [i.key for i in self.items if i.status in STOPPED_STATUSES]
 
     @property
     def excluded(self) -> list[str]:
@@ -908,6 +934,7 @@ def _delete_tree_contents(
             _record_skip(result, directory)
             continue
         dir_stat = _lstat_or_none(directory) if env.manifest is not None else None
+        env.check_exclusions()
         try:
             os.rmdir(directory)  # noqa: PTH106 -- \\?\ str, not Path
         except FileNotFoundError:
@@ -982,6 +1009,7 @@ def _remove_reparse_entry(
     enforce_age: bool = False,
 ) -> None:
     """A junction/symlink inside an allow-listed tree: remove the link itself only."""
+    env.check_exclusions()
     assert_not_real_profile_under_pytest(path, operation="remove the link", link_itself=True)
     path = to_extended(path)
     changed = _changed_since_plan(path, st, env=env, enforce_age=enforce_age)
@@ -1071,6 +1099,7 @@ def _delete_one_file(
     if changed or must_stay():
         _record_skip(result, path)
         return
+    env.check_exclusions()  # last, after the slow probes
     try:
         try:
             os.unlink(path)  # noqa: PTH108 -- \\?\ str, not Path
@@ -1268,6 +1297,7 @@ def _run_native_tool(
         if env.deadline is not None:
             timeout = left
     argv = [exe, *spec.argv_tail]
+    env.check_exclusions()
     result.applied_paths.append(str(cache_root))
     outcome = env.run_command(argv, timeout, child_env)
 
@@ -1623,7 +1653,7 @@ def _aged_children(
         note = "left pytest-of-<user> alone (the opt-in pytest temp category owns it)"
         result.detail = f"{result.detail}; {note}" if result.detail else note
     if stopped:
-        _mark_stopped(result)
+        _mark_stopped(result, env)
     elif apply:
         result.status = _apply_status(result)
     else:
@@ -1631,9 +1661,11 @@ def _aged_children(
     return result
 
 
-def _mark_stopped(result: RegenerableItemResult) -> None:
-    result.status = "stopped_time_limit"
-    result.detail = f"{TIME_LIMIT_DETAIL}; {result.detail}" if result.detail else TIME_LIMIT_DETAIL
+def _mark_stopped(result: RegenerableItemResult, env: RegenerableEnv) -> None:
+    reason = env.exclusions_stop() if env.exclusions_stop is not None else None
+    result.status = "stopped_time_limit" if reason is None else "stopped_exclusions_changed"
+    why = TIME_LIMIT_DETAIL if reason is None else EXCLUSIONS_DETAIL[reason]
+    result.detail = f"{why}; {result.detail}" if result.detail else why
 
 
 _MAX_LISTED_PYTEST_DIRS = 25
@@ -1830,7 +1862,7 @@ def _run_pytest_temp(
     result.detail = " | ".join(notes)
     cleaned = bool(result.files_removed or dirs_removed) if apply else qualifying > 0
     if stopped:
-        _mark_stopped(result)
+        _mark_stopped(result, env)
     elif in_use:
         # Even if other dirs were removed: never say "cleaned" while any qualifying dir remains.
         result.status = "skipped_in_use"
@@ -1965,7 +1997,7 @@ def _run_browser(spec: BrowserSpec, env: RegenerableEnv, *, apply: bool) -> Rege
         try:
             _delete_tree_contents(str(target), env=env, result=result, remove_top=False)
         except _TimeLimitReachedError:
-            _mark_stopped(result)
+            _mark_stopped(result, env)
             return result
     if apply:
         result.status = _apply_status(result)
@@ -2141,7 +2173,17 @@ def run_regenerable_clean(
             if on_item_start is not None:
                 _notify(on_item_start, planned.key, planned.label, planned.waits_on_lock)
             item_started = resolved.monotonic()
-            item = _guarded(planned.runner, planned.key, planned.kind, planned.label)
+            reason = resolved.exclusions_stop() if resolved.exclusions_stop else None
+            if reason is None:
+                item = _guarded(planned.runner, planned.key, planned.kind, planned.label)
+            else:  # no further item is started
+                item = RegenerableItemResult(
+                    planned.kind,
+                    planned.key,
+                    planned.label,
+                    "stopped_exclusions_changed",
+                    detail=EXCLUSIONS_DETAIL[reason],
+                )
             item.duration_seconds = resolved.monotonic() - item_started
             items.append(item)
             if on_item_done is not None:
@@ -2217,6 +2259,10 @@ def _guarded(
 ) -> RegenerableItemResult:
     try:
         return runner()
+    except _ExclusionsChangedError as exc:
+        return RegenerableItemResult(
+            kind, key, label, "stopped_exclusions_changed", detail=str(exc)
+        )
     except _TimeLimitReachedError:  # nothing of this item was started
         return RegenerableItemResult(
             kind, key, label, "stopped_time_limit", detail=TIME_LIMIT_DETAIL
@@ -2270,7 +2316,14 @@ def _write_audit(report: RegenerableReport, path: Path | None) -> None:
                         "entries_failed": report.entries_failed,
                         "disk_free_delta_bytes": report.disk_free_delta_bytes,
                         "duration_seconds": round(report.duration_seconds, 3),
-                        "stopped_at_time_limit": bool(report.unfinished_keys),
+                        "stopped_at_time_limit": any(
+                            i.status == "stopped_time_limit" for i in report.items
+                        ),
+                        **(
+                            {"stopped_exclusions_changed": True}
+                            if any(i.status == "stopped_exclusions_changed" for i in report.items)
+                            else {}
+                        ),
                         "manifest": report.manifest_name,
                         "manifest_incomplete": report.manifest_incomplete,
                         "manifest_truncated": report.manifest_truncated,

@@ -47,6 +47,9 @@ PreflightSkipReason = Literal[
     "outside_user_scope",
     "agent_artifact_not_provably_finished",
     "agent_artifact_requires_vault",
+    # ADR-0059: config.toml changed (or became unusable) while the batch was running
+    "excluded_during_this_run",
+    "settings_file_unreadable",
 ]
 
 # --- (a) live-process handle probe -------------------------------------------------------------

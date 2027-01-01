@@ -41,6 +41,7 @@ from reclaim.exclusion_guard import (
     refusal_text,
     require_exclusions,
 )
+from reclaim.exclusion_watch import ExclusionWatch
 from reclaim.executor import (
     DEFAULT_MANIFEST_PATH,
     BatchNotFoundError,
@@ -1299,6 +1300,7 @@ def _run_apply(args: argparse.Namespace) -> int:
 
     config_path: Path = args.config
     mode_log: Path = args.mode_log if args.mode_log is not None else DEFAULT_MODE_LOG_PATH
+    signature = config_signature(config_path)
     config = _load_config_or_none("apply", config_path, mode=current_mode(mode_log), effective=True)
     if config is None:
         return 1
@@ -1359,6 +1361,7 @@ def _run_apply(args: argparse.Namespace) -> int:
                 direct_delete_entry_count_guard=config.safety.direct_delete_entry_count_guard,
                 on_progress=_cli_progress_printer("apply"),
                 scan_index=apply_scan_index,
+                exclusion_watch=ExclusionWatch(config_path, config, signature),
                 # AE1: defense-in-depth — `selected` above is already filtered to `_under_root(
                 # c.path, root)`, so this never restricts anything further here; it exists so the
                 # apply choke point itself never trusts an already-filtered caller's list without
@@ -1909,6 +1912,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
         print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "error", "elevated", type(exc).__name__)
         return 1
+    signature = config_signature(args.config)
     config = _load_config_or_none("auto-clean", args.config)
     if config is None:
         _auto_clean_status_json(args, "error", "config_invalid")
@@ -1971,6 +1975,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             time_budget_seconds=(
                 regenerable.SCHEDULED_RUN_BUDGET_SECONDS if args.scheduled and apply else None
             ),
+            exclusion_watch=ExclusionWatch(args.config, config, signature) if apply else None,
         )
     except service.RegenerableCleanBusyError as exc:
         print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201
@@ -2058,6 +2063,12 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.entries_failed,
             _digest_growth_line(config) if args.scheduled else None,
             stopped=bool(response.unfinished),
+            # only said when true: the line is about this one cause (ADR-0059)
+            **(
+                {"exclusions_changed": True}
+                if any(i.status == "stopped_exclusions_changed" for i in response.items)
+                else {}
+            ),
         )
     return 0
 
