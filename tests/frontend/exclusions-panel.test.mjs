@@ -4,7 +4,9 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM(
-  "<!doctype html><html><body>" +
+  '<!doctype html><html data-mode="simple"><body>' +
+    '<h2 id="exclusions-heading" tabindex="-1">Excluded folders</h2>' +
+    '<div id="settings-state"></div><div id="settings-content"></div>' +
     '<div id="exclusions-state"></div><ul id="exclusions-list"></ul>' +
     '<form id="exclusions-form"><input id="exclusions-input" type="text" disabled />' +
     '<button id="exclusions-add-btn" type="submit" disabled>Exclude folder</button></form>' +
@@ -12,7 +14,7 @@ const dom = new JSDOM(
 );
 globalThis.window = dom.window;
 globalThis.document = dom.window.document;
-const { loadExclusionSettings, describeExclusionChange } = await import(
+const { loadExclusionSettings, describeExclusionChange, openExclusionSettings } = await import(
   "../../src/reclaim/api/static/app.js"
 );
 
@@ -119,4 +121,19 @@ test("what a change did is said in words", () => {
     describeExclusionChange({ folder: "D:\\x", covered_by: "*x*", notes: ["Later."] }, true),
     /stays excluded because of \*x\*\. Later\./
   );
+});
+
+test("Simple mode leads straight to the list", async () => {
+  const store = {};
+  globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => (store[k] = v) };
+  globalThis.fetch = () => new Promise(() => {}); // the rest of Settings keeps loading
+  let scrolled = 0;
+  el("exclusions-heading").scrollIntoView = () => (scrolled += 1);
+  openExclusionSettings();
+  assert.equal(document.documentElement.getAttribute("data-mode"), "advanced");
+  assert.equal(document.activeElement.id, "exclusions-heading");
+  // From Advanced it stays there
+  openExclusionSettings();
+  assert.equal(document.documentElement.getAttribute("data-mode"), "advanced");
+  assert.equal(scrolled, 2);
 });

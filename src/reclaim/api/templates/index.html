@@ -359,8 +359,8 @@
       </div>
       <!-- ADR-0059: excluded folders. Loading, empty, error and locked (config.toml unusable)
            go to #exclusions-state; what a change did goes to #exclusions-status. -->
-      <section class="rc-settings-panel" aria-labelledby="exclusions-heading">
-        <h2 id="exclusions-heading">Excluded folders</h2>
+      <section id="exclusions-panel" class="rc-settings-panel" aria-labelledby="exclusions-heading">
+        <h2 id="exclusions-heading" tabindex="-1">Excluded folders</h2>
         <p>{{ product_name }} does not scan or clean inside these folders, and the weekly clean follows the same list. A change counts at once.</p>
         <div id="exclusions-state"></div>
         <ul id="exclusions-list" class="rc-exclusion-list" aria-labelledby="exclusions-heading"></ul>

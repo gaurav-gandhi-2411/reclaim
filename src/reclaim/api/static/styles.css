@@ -699,6 +699,14 @@ a:active {
   padding: 0;
 }
 
+#exclusions-panel {
+  margin-bottom: var(--rc-space-5);
+}
+
+#exclusions-status {
+  margin-top: var(--rc-space-3);
+}
+
 .rc-exclusion-list li {
   display: flex;
   align-items: center;
@@ -1491,7 +1499,8 @@ html[data-mode="simple"] #simple-view {
    P0 fix (2026-08-22): the whole-drive-scan opt-in sits visually secondary to the default
    "Clean My Computer" action -- smaller, muted, never competing for the same primary attention. */
 .rc-simple-review-btn,
-.rc-simple-advanced-btn {
+.rc-simple-advanced-btn,
+.rc-simple-exclude-btn {
   display: block;
   margin: var(--rc-space-4) auto 0;
 }

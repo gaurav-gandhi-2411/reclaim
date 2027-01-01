@@ -1506,6 +1506,13 @@ function renderSimpleIdle() {
   advancedBtn.addEventListener("click", openFullDriveConfirmDialog);
   container.appendChild(advancedBtn);
 
+  const excludeBtn = document.createElement("button");
+  excludeBtn.type = "button";
+  excludeBtn.className = "rc-btn rc-btn-secondary rc-simple-exclude-btn";
+  excludeBtn.textContent = "Choose folders it must never touch";
+  excludeBtn.addEventListener("click", openExclusionSettings);
+  container.appendChild(excludeBtn);
+
   if (simpleLastCleanedNote) {
     const note = document.createElement("p");
     note.className = "rc-scan-status";
@@ -3289,6 +3296,15 @@ export async function loadExclusionSettings() {
       onAction: loadExclusionSettings,
     });
   }
+}
+
+// From Simple mode, which has no Settings tab: the list must be in reach before the first scan.
+export function openExclusionSettings() {
+  if (document.documentElement.getAttribute("data-mode") !== "advanced") toggleDashboardMode();
+  activateTab("settings");
+  const heading = document.getElementById("exclusions-heading");
+  heading.scrollIntoView({ block: "center" });
+  heading.focus({ preventScroll: true });
 }
 
 async function addExclusion() {
