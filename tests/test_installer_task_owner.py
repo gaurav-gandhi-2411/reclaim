@@ -68,7 +68,7 @@ def test_the_script_as_a_whole_is_the_one_that_was_proved() -> None:
         ln for ln in lines if ln and ln[0] != ";" and ln[:2] != "//" if not version.fullmatch(ln)
     ]
     now = hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()[:16]
-    assert now == "ab5c20476c9febe6", f"the installer script changed: {now!r}"
+    assert now == "a88be147ec712131", f"the installer script changed: {now!r}"
 
 
 def test_the_app_is_ended_only_after_the_user_has_confirmed() -> None:

@@ -741,7 +741,9 @@ Write-Output "==> [6/6] Packaging with Inno Setup..."
 if (-not (Test-Path $InnoSetupCompiler)) {
     throw "Inno Setup compiler not found at $InnoSetupCompiler -- pass -InnoSetupCompiler with the correct path."
 }
-& $InnoSetupCompiler "$PSScriptRoot\reclaim.iss"
+# The script refuses to make the installer of the real app without this define, so that a test tool
+# that calls the compiler itself cannot make one by mistake.
+& $InnoSetupCompiler "/DTheInstalledProduct" "$PSScriptRoot\reclaim.iss"
 if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed (exit $LASTEXITCODE)" }
 
 $installerPath = "$PSScriptRoot\dist\reclaim-setup.exe"

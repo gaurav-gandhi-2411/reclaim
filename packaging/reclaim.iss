@@ -13,14 +13,6 @@
 #define MyAppPublisher "Gaurav Gandhi"
 #define MyDistDir "build\entry_point.dist"
 
-; The real name belongs to the real AppId, and the other way round. A test installer with an AppId of
-; its own and the real name overwrote entries of the installed app (1 Jan 2027): Windows knows most of
-; them by the name. Written as hashes, so that a test tool which replaces the name does not replace it
-; here as well.
-#if (GetSHA256OfString(MyAppName) == "1d2867cd18de611f6987e47ce37b57d57b666da6d2a8c7ec5d56f0810347e52d") != (GetSHA256OfString(MyAppId) == "76e0bbc351a865c0de78262911fce9c19da5c3de886c21033dc76de3a9199cb1")
-  #error The name and the AppId do not belong together: change only PRODUCT_NAME, then generate identity.iss
-#endif
-
 [Setup]
 AppId={#MyAppId}
 AppName={#MyAppName}
@@ -56,6 +48,28 @@ WizardSmallImageFile=wizard_small.bmp
 WizardImageFile=wizard_large.bmp
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+
+; Which product is this? Windows knows an installed copy by these five, so they are all the real app's
+; or none is. On 1 Jan 2027 a test installer with an AppId of its own and the real name overwrote
+; entries of the installed app. The AppId is read back from [Setup]: what counts is what Setup will use.
+; Written as hashes, so that a tool which replaces the name or the AppId does not replace them here.
+#define RealName GetSHA256OfString(Lowercase(MyAppName)) == "7d311408adaf2092a9df399a34f2dd2f3496e7faac0839237901b96e7d92b32d"
+#define RealSlug GetSHA256OfString(Lowercase(MyAppSlug)) == "7d311408adaf2092a9df399a34f2dd2f3496e7faac0839237901b96e7d92b32d"
+#define RealExe GetSHA256OfString(Lowercase(MyAppExeName)) == "96e2b0e21c709eba968c9e547226edcc058dcb93af1c8c7fc6c603fea7fe37ed"
+#define RealAppId GetSHA256OfString(Lowercase(SetupSetting("AppId"))) == "99a6c9d91cf445aeb9c32851862e247881c97a16cc5a0106b4eb767fdf92d4b9"
+#define RealWindow GetSHA256OfString(Lowercase(MyTrayWindowClass)) == "9dc4b406d7567d12296d40a38b4ab315d67194f374fc5184d33d22586eb26c91"
+#define OfTheRealApp RealName + RealSlug + RealExe + RealAppId + RealWindow
+#if OfTheRealApp == 5
+  ; Only build_installer.ps1 passes this. A test tool that was meant to change the names, and did not,
+  ; stops here instead of making an installer that replaces the installed app.
+  #ifndef TheInstalledProduct
+    #error This is the installer of the real app: build it with packaging\build_installer.ps1
+  #endif
+#elif OfTheRealApp != 0
+  #error The names and the AppId do not belong together: change only PRODUCT_NAME, then generate identity.iss
+#elif !defined(AsksForTheTestAccount)
+  #error A test build has to ask for its Windows account: generate identity.iss, do not edit it
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

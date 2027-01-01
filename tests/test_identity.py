@@ -47,7 +47,7 @@ def test_the_installer_takes_its_names_only_from_the_generated_file() -> None:
     lines = [ln.strip() for ln in script.splitlines()]
     code = [ln for ln in lines if not ln.startswith((";", "//"))]
     assert code.count('#include "identity.iss"') == 1
-    redefined = re.compile(r"#\s*(?:define|undef)\s+MyApp(?:Name|Slug|Exe)")
+    redefined = re.compile(r"#\s*(?:define|undef)\s+My(?:App(?:Name|Slug|Exe|Id)|Tray)")
     assert [ln for ln in code if redefined.match(ln)] == []
     assert [ln for ln in code if CURRENT.exe_name in ln] == []
     build = (_ROOT / "packaging" / "build_installer.ps1").read_text(encoding="utf-8")

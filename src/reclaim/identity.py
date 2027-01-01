@@ -7,8 +7,8 @@ from __future__ import annotations
 #
 # NOT here, on purpose: names inside the user's data (index and log file names, `.reclaim-*`
 # suffixes, the vault's folders) and the install folder. Files on users' disks carry them.
+import re
 import sys
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +24,14 @@ TEST_ACCOUNT = "ReclaimSmokeTest"
 @dataclass(frozen=True, slots=True)
 class Identity:
     name: str
+
+    def __post_init__(self) -> None:
+        # Windows ignores case, and a trailing space in most places: such a name would be a
+        # test build that addresses the entries of the installed app.
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", self.name) or (
+            self.name.lower() == _REAL_NAME.lower() and self.name != _REAL_NAME
+        ):
+            raise ValueError(f"not a usable product name: {self.name!r}")
 
     @property
     def slug(self) -> str:
@@ -71,6 +79,8 @@ class Identity:
         """The GUID Windows' list of installed apps knows a copy by."""
         if self.is_real:
             return _REAL_APP_ID
+        import uuid  # the installed app, which starts at sign-in, never gets here
+
         return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.slug}.test-build.invalid")).upper()
 
     # Setup closes the tray through its window, and there is one tray per session.
@@ -100,12 +110,15 @@ _TEST_BUILD_CODE = f"""
 function TestBuildIsInItsAccount(): Boolean;
 begin
   Result := CompareText(GetUserNameString, '{TEST_ACCOUNT}') = 0;
-  if not Result then
-    SuppressibleMsgBox('This is a test build. It installs only in the Windows account ' +
-      '{TEST_ACCOUNT}. Nothing was changed.', mbCriticalError, MB_OK, IDOK);
+  if Result then Exit;
+  Log('This is a test build, and this is not its Windows account. Nothing was changed.');
+  if not WizardSilent then
+    MsgBox('This is a test build. It installs only in the Windows account ' +
+      '{TEST_ACCOUNT}. Nothing was changed.', mbCriticalError, MB_OK);
 end;
 
 [Setup]
+#define AsksForTheTestAccount
 """
 
 

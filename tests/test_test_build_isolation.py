@@ -3,8 +3,8 @@ from __future__ import annotations
 # A test build of the installer must not reach one entry of the installed app. On 1 Jan 2027 one
 # did: it had its own AppId and folder, but Windows knows the sign-in entry, the links, the
 # shortcuts, the tasks and the tray by the product's NAME, and the name was still the real one.
-# Three things prevent that now: everything follows from the name (identity.py), the compiler
-# refuses a name and an AppId that do not belong together, and a test build asks for its account.
+# Now everything follows from the name (identity.py), a test build asks for its account, and the
+# compiler refuses a mix, a test build that does not ask, and the real app outside a release build.
 import hashlib
 import json
 import os
@@ -92,7 +92,7 @@ def test_a_test_build_shares_no_entry_with_the_installed_app(name: str) -> None:
 
 @pytest.mark.parametrize("name", _TEST_NAMES)
 def test_nothing_of_the_real_app_is_left_in_a_test_build(name: str) -> None:
-    """Catches what the list above has no pattern for: a new entry spelled out in the script."""
+    """Also for entries the list above has no pattern for, as far as they spell the name out."""
     traces = re.compile(r"reclaim|DiskSpaceTray|B6C1B6C7", re.IGNORECASE)
     lines = [ln for ln in _seen_by_the_compiler(Identity(name)) if ln not in _BUILD_FILES]
     left = [_OWN_FILES.sub("", ln.replace(TEST_ACCOUNT, "")) for ln in lines]
@@ -157,27 +157,109 @@ def test_the_real_values_are_the_ones_installed_copies_use() -> None:
     assert real.app_id == "B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21"
     assert real.tray_window_class == "DiskSpaceTrayWindow"
     assert "[Code]" not in installer_defines(real)
-    ids = {Identity(name).app_id for name in (*_TEST_NAMES, "reclaim", "Reclaim2")}
+    ids = {Identity(name).app_id for name in (*_TEST_NAMES, "Another", "Reclaim2")}
     assert len(ids) == 4 and real.app_id not in ids
 
 
-def test_the_hashes_in_the_script_are_those_of_the_real_name_and_id() -> None:
+def test_the_script_compares_all_five_names_of_the_installed_app() -> None:
+    """Text only, so it also runs where Inno Setup is missing (CI)."""
     script = (_ROOT / "packaging" / "reclaim.iss").read_text("utf-8")
     real = Identity("Reclaim")
-    assert re.findall(r'GetSHA256OfString\((\w+)\) == "(\w{64})"', script) == [
-        ("MyAppName", hashlib.sha256(real.name.encode()).hexdigest()),
-        ("MyAppId", hashlib.sha256(f"{{{{{real.app_id}}}".encode()).hexdigest()),
+    asked = re.findall(
+        r'^#define Real\w+ GetSHA256OfString\(Lowercase\((.+)\)\) == "(\w{64})"$', script, re.M
+    )
+    total = "#define OfTheRealApp RealName + RealSlug + RealExe + RealAppId + RealWindow"
+    assert total in script.splitlines()
+    values = {
+        "MyAppName": real.name,
+        "MyAppSlug": real.slug,
+        "MyAppExeName": real.exe_name,
+        'SetupSetting("AppId")': f"{{{{{real.app_id}}}",
+        "MyTrayWindowClass": real.tray_window_class,
+    }
+    assert asked == [(k, hashlib.sha256(v.lower().encode()).hexdigest()) for k, v in values.items()]
+    directives = [ln.strip() for ln in script.splitlines() if re.match(r"\s*#\s*[a-z]", ln)]
+    first = directives.index("#if OfTheRealApp == 5")
+    assert [d.split(" ")[0] if "#error" in d else d for d in directives[first : first + 8]] == [
+        "#if OfTheRealApp == 5",
+        "#ifndef TheInstalledProduct",
+        "#error",
+        "#endif",
+        "#elif OfTheRealApp != 0",
+        "#error",
+        "#elif !defined(AsksForTheTestAccount)",
+        "#error",
     ]
-    assert re.search(r"^AppId=\{#MyAppId\}$", script, re.MULTILINE)
+    # After the entries of [Setup]: before them there is no AppId to read back.
+    assert script.index("\nAppId=") < script.index("#define RealName") < script.index("\n[Lang")
+    assert "\n[Setup]" not in script[script.index("#define RealName") :]
 
 
-def test_a_test_build_asks_for_its_account_first() -> None:
-    lines = _seen_by_the_compiler(Identity("Codename"))
-    event = lines.index("<event('InitializeSetup')>")
-    assert lines[event + 3] == f"Result := CompareText(GetUserNameString, '{TEST_ACCOUNT}') = 0;"
+def test_only_the_release_build_may_make_the_installer_of_the_real_app() -> None:
+    build = (_ROOT / "packaging" / "build_installer.ps1").read_text("utf-8")
+    assert build.count('"/DTheInstalledProduct"') == 1
+    assert "#define TheInstalledProduct" not in installer_defines(CURRENT)
+    assert "#define AsksForTheTestAccount" in installer_defines(Identity("Codename"))
 
 
-def _compile(tmp_path: Path, script: str, generated: str) -> subprocess.CompletedProcess[str]:
+@pytest.mark.parametrize("name", ["reclaim", "RECLAIM", "Reclaim ", "Re claim", "", "A-b"])
+def test_a_name_windows_could_take_for_the_real_one_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="not a usable product name"):
+        Identity(name)
+
+
+def test_an_entry_of_a_new_kind_is_noticed() -> None:
+    """The comparison above reads these places only. Another one needs a pattern in `_entries`."""
+    lines = _seen_by_the_compiler(CURRENT)
+    sections = {ln for ln in lines if re.fullmatch(r"\[\w+\]", ln)}
+    assert sections == {
+        *("[Setup]", "[Languages]", "[Tasks]", "[Files]", "[Registry]", "[Icons]", "[Run]"),
+        "[Code]",
+    }
+    writes = re.compile(r"(?:Reg(?:Write|Delete)\w+|SetIniString|CreateShellLink)\([^;]*")
+    assert sorted({m[0] for ln in lines for m in writes.finditer(ln)}) == [
+        "RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\\' + Name)",
+        "RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, 'Software\\Reclaim')",
+        "RegDeleteValue(HKEY_CURRENT_USER, 'Software\\' + Name, 'KeptFolder')",
+        "RegDeleteValue(HKEY_CURRENT_USER, 'Software\\Reclaim', 'KeptFolder')",
+        "RegWriteStringValue(HKEY_CURRENT_USER, 'Software\\Reclaim', 'KeptFolder', Folder) then",
+    ]
+
+
+# Spelled out, also the account: with the constant from identity.py any other account would pass.
+_ACCOUNT_QUESTION = """
+[Code]
+<event('InitializeSetup')>
+function TestBuildIsInItsAccount(): Boolean;
+begin
+  Result := CompareText(GetUserNameString, 'ReclaimSmokeTest') = 0;
+  if Result then Exit;
+  Log('This is a test build, and this is not its Windows account. Nothing was changed.');
+  if not WizardSilent then
+    MsgBox('This is a test build. It installs only in the Windows account ' +
+      'ReclaimSmokeTest. Nothing was changed.', mbCriticalError, MB_OK);
+end;
+
+[Setup]
+#define AsksForTheTestAccount
+"""
+
+
+def test_the_generated_file_holds_the_names_and_for_a_test_build_the_question() -> None:
+    """The file is part of the installer script: a section in it would run on every user's PC."""
+    line = re.compile(r'#define My\w+ "[^"]+"')
+    real = installer_defines(CURRENT).splitlines()
+    assert real[0].startswith("; Generated by")
+    assert len(real) == 6 and all(line.fullmatch(ln) for ln in real[1:])
+    test = installer_defines(Identity("Codename"))
+    names, question = test[: test.index("\n[Code]")], test[test.index("\n[Code]") :]
+    assert all(line.fullmatch(ln) for ln in names.splitlines()[1:])
+    assert question == _ACCOUNT_QUESTION
+
+
+def _compile(
+    tmp_path: Path, script: str, generated: str, *switches: str
+) -> subprocess.CompletedProcess[str]:
     """Compiles without writing an installer (`/O-`), and runs nothing."""
     packaging = tmp_path / "packaging"
     dist = packaging / "build" / "entry_point.dist"
@@ -191,7 +273,7 @@ def _compile(tmp_path: Path, script: str, generated: str) -> subprocess.Complete
     (packaging / "reclaim.iss").write_text(script, "utf-8")
     (packaging / "identity.iss").write_text(generated, "utf-8")
     return subprocess.run(  # noqa: S603 -- a fixed program, our own file
-        [str(_ISCC), "/O-", "/Q", str(packaging / "reclaim.iss")],
+        [str(_ISCC), "/O-", "/Q", *switches, str(packaging / "reclaim.iss")],
         capture_output=True,
         text=True,
         check=False,
@@ -199,27 +281,53 @@ def _compile(tmp_path: Path, script: str, generated: str) -> subprocess.Complete
     )
 
 
+_TOGETHER, _RELEASE, _ACCOUNT = "do not belong together", "installer of the real app", "has to ask"
+
+
 @pytest.mark.skipif(not _ISCC.is_file(), reason="Inno Setup 7 is not installed here")
 @pytest.mark.parametrize(
-    ("case", "compiles"),
-    [("real", True), ("test build", True), ("1 January", False), ("other name, real id", False)],
+    ("case", "refused"),
+    [
+        ("release build", None),
+        ("test build", None),
+        ("real app, not the release build", _RELEASE),
+        ("1 January: own id in the script", _TOGETHER),
+        ("1 January: own id in the generated file", _TOGETHER),
+        ("the same tool today: nothing was replaced", _RELEASE),
+        ("other name, real id", _TOGETHER),
+        ("other name and id, real program", _TOGETHER),
+        ("other window only", _TOGETHER),
+        ("test build without its account", _ACCOUNT),
+    ],
 )
-def test_the_compiler_refuses_a_name_with_another_id(
-    tmp_path: Path, case: str, compiles: bool
+def test_the_compiler_refuses_what_could_reach_the_installed_app(
+    tmp_path: Path, case: str, refused: str | None
 ) -> None:
     script = (_ROOT / "packaging" / "reclaim.iss").read_text("utf-8")
-    real, test = installer_defines(CURRENT), installer_defines(Identity("Codename"))
-    if case == "1 January":
-        # That tool gave the script an AppId of its own and replaced the name in the script's text,
-        # but not in the generated file the name comes from.
-        script = script.replace("Reclaim", "Codename")
-        generated = real.replace(CURRENT.app_id, Identity("Codename").app_id)
+    real, codename = CURRENT, Identity("Codename")
+    generated, test = installer_defines(real), installer_defines(codename)
+    switches: list[str] = []
+    if case == "release build":
+        switches = ["/DTheInstalledProduct"]
+    elif case == "test build":
+        generated = test
+    elif case == "1 January: own id in the script":
+        script = script.replace("AppId={#MyAppId}", f"AppId={{{{{codename.app_id}}}")
+    elif case == "1 January: own id in the generated file":
+        generated = generated.replace(real.app_id, codename.app_id)
+    elif case == "the same tool today: nothing was replaced":
+        script = script.replace(real.app_id, codename.app_id).replace("Reclaim", "Codename")
     elif case == "other name, real id":
-        generated = test.replace(Identity("Codename").app_id, CURRENT.app_id)
-    else:
-        generated = real if case == "real" else test
-    done = _compile(tmp_path, script, generated)
+        generated = test.replace(codename.app_id, real.app_id)
+    elif case == "other name and id, real program":
+        generated = generated.replace(real.app_id, codename.app_id)
+        generated = generated.replace('MyAppName "Reclaim"', 'MyAppName "Codename"')
+    elif case == "other window only":
+        generated = generated.replace("DiskSpaceTrayWindow", "AnotherWindow")
+        switches = ["/DTheInstalledProduct"]
+    elif case == "test build without its account":
+        generated = test[: test.index("[Code]")]
+    done = _compile(tmp_path, script, generated, *switches)
     output = done.stdout + done.stderr
-    assert (done.returncode == 0) is compiles, output
-    if not compiles:
-        assert "do not belong together" in output
+    assert (done.returncode == 0) is (refused is None), output
+    assert refused is None or refused in output, output
