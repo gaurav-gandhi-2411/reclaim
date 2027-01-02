@@ -61,7 +61,9 @@ def _by(way: str, folder: Path, link: Path) -> Path:
     return folder
 
 
-def _clean(client: object, temp: Path, tmp_path: Path) -> regenerable.RegenerableReport:
+def _clean(
+    client: object, temp: Path, tmp_path: Path, patterns: tuple[str, ...] | None = None
+) -> regenerable.RegenerableReport:
     env = regenerable.RegenerableEnv(
         home=tmp_path / "home",
         local_appdata=tmp_path / "local",
@@ -70,7 +72,9 @@ def _clean(client: object, temp: Path, tmp_path: Path) -> regenerable.Regenerabl
         which=lambda _name: None,
         running_process_names=lambda: frozenset(),
         has_open_handle=lambda _path: False,
-        excluded_patterns=client.app.state.reclaim.safety.exclusion_patterns,
+        excluded_patterns=client.app.state.reclaim.safety.exclusion_patterns
+        if patterns is None
+        else patterns,
     )
     return regenerable.run_regenerable_clean(
         env, apply=True, audit_log_path=tmp_path / "audit.jsonl"
@@ -116,14 +120,16 @@ def test_a_link_inside_the_scanned_folder_does_not_lead_into_an_excluded_one(
     kept = place / "elsewhere" / "photos"
     mine = _old_files(kept, 3)
     temp = place / "temp"
-    _old_files(temp / "junk", 2)
+    junk = _old_files(temp / "junk", 2)
     _add(client, kept)
     _by(way, kept, temp / "shortcut")
 
     _scan(client, temp)
     _clean(client, temp, place)
 
+    # Two things keep them: no link inside is followed, and the folder is on the list.
     assert all(file.exists() for file in mine)
+    assert not any(file.exists() for file in junk)  # the clean did run
     assert _rows_under(place, kept) == []
     assert [p for p, _s in _rows_under(place, temp / "shortcut") if p.endswith(".tmp")] == []
 
@@ -174,13 +180,14 @@ def test_service_uses_the_same_patterns_for_the_weekly_clean(place: Path) -> Non
     """The cleans above are given the server's own list; the weekly one reads the file."""
     client, config_path = _app(place)
     kept = place / "temp" / "photos of the summer"
-    _old_files(kept, 1)
+    mine = _old_files(kept / "deep", 2)
+    junk = _old_files(place / "temp" / "junk", 2)
     _add(client, kept)
     from reclaim.config import exclusion_patterns, load_config
 
     assert set(exclusion_patterns(load_config(config_path))) == set(
         client.app.state.reclaim.safety.exclusion_patterns
     )
-    assert service.regenerable_clean_env(
-        exclusion_patterns(load_config(config_path))
-    ).excluded_patterns
+    env = service.regenerable_clean_env(exclusion_patterns(load_config(config_path)))
+    _clean(client, place / "temp", place, tuple(env.excluded_patterns))
+    assert all(file.exists() for file in mine) and not any(file.exists() for file in junk)

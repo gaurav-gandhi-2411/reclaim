@@ -2,13 +2,15 @@ from __future__ import annotations
 
 # ADR-0058: the scan index holds nothing about the inside of an excluded folder. This module turns
 # rows an older build wrote there into the folder's one row. It works on path text and database
-# rows only: no filesystem call, so it is safe to run on any index for any exclusion list.
-from collections.abc import Callable, Sequence
+# rows. The disk is asked one thing only: where the topmost folders of the index really are. A scan
+# follows no link inside its root, so only the root itself can have been reached through one.
+from collections.abc import Callable, Container, Sequence
 from pathlib import Path
 
 from reclaim.exclusion_guard import require_exclusions
+from reclaim.exclusion_locations import is_remote_drive
 from reclaim.index import ScanIndex
-from reclaim.safety import directory_is_excluded
+from reclaim.safety import directory_is_excluded, root_exclusion
 
 
 def excluded_root_finder(patterns: Sequence[str]) -> Callable[[str], str | None]:
@@ -45,14 +47,54 @@ def rows_inside_excluded(
     find = excluded_root_finder(patterns)
     done = index.excluded_aggregates(under)
     inside: dict[str, int] = {}
+    folders: set[str] = set()
+    above: set[str] = set()
     for path, is_dir in index.iter_paths(under):
+        if is_dir:
+            folders.add(path)
         parent = path.rpartition("/")[0]
+        above.add(parent)
         root = find(parent) if parent else None
         if root is not None:
             inside[root] = inside.get(root, 0) + 1
         elif is_dir and find(path) is not None and path.lower() not in done:
             inside.setdefault(path, 0)
+    # A scan root may have a row of its own or not: then the folders in it are asked about as well.
+    tops = (above - folders) | {f for f in folders if f.rpartition("/")[0] not in folders}
+    for top in sorted(tops, key=len):
+        in_one = any(top == root or top.startswith(root + "/") for root in inside)
+        if not in_one and find(top) is None:
+            _add_by_real_place(index, patterns, top, done, inside)
     return inside
+
+
+def _add_by_real_place(
+    index: ScanIndex,
+    patterns: Sequence[str],
+    top: str,
+    done: Container[str],
+    inside: dict[str, int],
+) -> None:
+    """The same for the rows below `top`, by where it really is."""
+    if top[1:2] != ":" or is_remote_drive(top[:2]):
+        return  # a server that is gone can take a minute
+    hit, rooted = root_exclusion(Path(top + "/"), patterns)
+    if hit is None and rooted is patterns:
+        return  # it is its own real place
+    if hit is not None:
+        rows = sum(path != top for path, _ in index.iter_paths(Path(top + "/")))
+        if rows or top.lower() not in done:
+            inside[top] = rows
+        return
+    find = excluded_root_finder(rooted)
+    found: dict[str, int] = {}
+    for path, is_dir in index.iter_paths(Path(top + "/")):
+        root = find(path.rpartition("/")[0])
+        if root is not None:
+            found[root] = found.get(root, 0) + 1
+        elif is_dir and find(path) is not None and path.lower() not in done:
+            found.setdefault(path, 0)
+    inside.update(found)
 
 
 def collapse_excluded_rows(

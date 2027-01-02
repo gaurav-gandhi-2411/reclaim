@@ -59,6 +59,12 @@ def real_locations(folder: str) -> list[str]:
     return _real_locations(folder)
 
 
+def leads_to_network(folder: str) -> bool:
+    """Whether a link on the way to `folder` leads to a share or a network drive, found by reading
+    the links only: a server that is gone is not asked."""
+    return any(p.startswith("//") or is_remote_drive(p[:2]) for p in _steps(folder))
+
+
 def _steps(folder: str) -> list[str]:
     """The places between `folder` and its real location, when a link leads to a link. Removing one
     of them would end the exclusion as surely as removing the first."""
@@ -75,8 +81,8 @@ def _steps(folder: str) -> list[str]:
             except (OSError, ValueError):
                 return out
             target = os.path.normpath(target).removeprefix("\\\\?\\").replace("\\", "/")
-            if target[1:2] != ":":
-                return out  # a share
+            if target[1:2] != ":":  # a share
+                return [*out, "//" + target.removeprefix("UNC/").lstrip("/")]
             current = "/".join([target.rstrip("/"), *parts[n:]])
             out.append(current)
             if is_remote_drive(target[:2]):

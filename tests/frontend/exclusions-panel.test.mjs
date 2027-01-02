@@ -142,6 +142,10 @@ test("what a change did is said in words", () => {
     describeExclusionChange(link, true),
     /stays excluded because of D:\\p\. It leads to D:\\y; that folder is no longer excluded\.$/
   );
+  assert.match(
+    describeExclusionChange({ ...link, covered_by: null }, true),
+    /^D:\\p\\x is no longer excluded\..*again\. It leads to D:\\y; that folder is no longer excluded\.$/
+  );
 });
 
 test("Simple mode leads straight to the list", async () => {

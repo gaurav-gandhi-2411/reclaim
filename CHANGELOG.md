@@ -13,7 +13,16 @@ regenerable-cache list, in safe mode, without a review step and not through the 
 
 ## Unreleased
 
+### Added
+
+- **Excluded folders in Settings** (ADR-0059): add a folder by its path, or remove one. A change
+  counts at once, also for a clean, a move or a scan that is already running. Network folders are
+  refused, and the page says so.
+
 ### Security
+
+- A link on the exclusion list that is pointed to another folder while a clean runs stops that
+  clean. It went on with the list it had started with and removed files at the new place.
 
 - Agent Leftovers walks a worktree's main repository for excluded projects too, before any
   git command runs in it (#239 walked only the worktree). The walk is answered once per
@@ -41,6 +50,11 @@ regenerable-cache list, in safe mode, without a review step and not through the 
 - "What changed" named nothing on a drive that takes longer to measure than one snapshot allows.
   Folders without a figure for the chosen window are now listed below it, each with the dates it was
   measured at, and folders that were never finished are measured in parts (ADR-0060).
+- A git worktree restored from the vault could be left without a working git, and nothing said so.
+  Every restore now ends with git proven to work, or with "Connect git again" on the page
+  (ADR-0043).
+- The uninstaller refuses to remove a copy that another Windows account installed. It would have
+  removed the program and ended and unregistered things of the wrong account.
 
 ## [1.4.0] - unreleased
 

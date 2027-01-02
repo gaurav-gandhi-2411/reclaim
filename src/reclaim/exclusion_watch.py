@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # ADR-0059 decision 6: a run that is under way looks at config.toml between two files. It stops
 # when a folder was added to the exclusions since it started, or the file can no longer be used.
+# A link on the list that leads somewhere else since then counts as a folder added.
 import threading
 import time
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from reclaim.config import (
 )
 from reclaim.dedup import DedupStopped
 from reclaim.excluded_rows import collapse_excluded_rows
+from reclaim.exclusion_locations import CurrentPatterns
 from reclaim.index import ScanIndex
 from reclaim.preflight import PreflightSkipReason
 from reclaim.safety import SafetyValidator
@@ -55,6 +57,9 @@ class ExclusionWatch:
         self.config = config
         self._path = config_path
         self._baseline = frozenset(written_exclusion_patterns(config))
+        self._latest = config
+        self._places = CurrentPatterns(written_exclusion_patterns(config))
+        self._led_to = frozenset(p.casefold() for p in self._places.fresh())
         self._signature = signature
         self._newer: SafetyValidator | None = None
         self._stopped: StopReason | None = None
@@ -69,6 +74,7 @@ class ExclusionWatch:
             return self._stopped
 
     def _look(self) -> None:
+        self._look_where_links_lead()
         signature = config_signature(self._path)
         if signature == self._signature:
             return
@@ -92,6 +98,16 @@ class ExclusionWatch:
         if added:
             self._stopped = "added"
         self._signature = signature
+        self._latest = config
+
+    def _look_where_links_lead(self) -> None:
+        """Not at every file, as it opens each listed folder: `CurrentPatterns.recent` spends a
+        small share of the time on it. So what a link leads to can be up to a second old, or older
+        where a lookup itself takes over a second."""
+        current = self._places.recent()
+        if self._newer is None and any(p.casefold() not in self._led_to for p in current):
+            self._newer = SafetyValidator(self._latest)
+            self._stopped = "added"
 
     def check(self) -> None:
         """Raises `ExclusionStopError` when the run must stop."""

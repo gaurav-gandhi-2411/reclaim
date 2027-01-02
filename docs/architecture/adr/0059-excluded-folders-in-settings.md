@@ -40,7 +40,7 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    Remove button; the server refuses them too. Removing needs a second step that names the folder and
    says that scans and cleans will look inside again. The last remaining entry cannot be removed (an
    empty list means "not loaded", ADR-0054). A folder that another entry still covers stays excluded,
-   and the answer says so; when it is a junction whose target is open again, the answer names the target.
+   and the answer says so. When it is a junction whose target is open again, the answer names the target.
 4. **At once, in this order:** leave a marker file beside the index that says its rows are still to be
    tidied; write `config.toml` (to a file beside it, then replace, so that it is never half written); take
    the new list into use (the safety rules before the new configuration is published); cancel a running
@@ -62,7 +62,10 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
 6. **What is already running looks at the file too.** Each clean, apply, move or scan takes, before it
    reads any pattern, the configuration and the file's signature as one pair, and looks again as it goes
    (one `stat` per look). It keeps looking after the first change: a second exclusion, or the file
-   becoming unreadable, counts at once, and unreadable stays unreadable for that run.
+   becoming unreadable, counts at once, and unreadable stays unreadable for that run. A junction on
+   the list that is pointed elsewhere during the run counts as an added exclusion (since 2 Jan 2027:
+   a clean went on with the list it had started with and removed files at the new target). Where
+   junctions lead is looked up at most about once a second, so files can still go for that long.
    - One-click and weekly clean look before every removal and before each tool command. When an
      exclusion was added since the start, or the file can no longer be read, the clean stops there the
      way it stops at its time limit: what was removed stays counted, the rest is left for the next clean.
@@ -97,6 +100,12 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    - A scan in another process (`scan` on the command line, the assistant server) stops, says why, and
      turns the rows it wrote inside a newly excluded folder into the folder's one row before it ends.
 7. **Removing an exclusion** never looks inside by itself: the one row stays until the next scan.
+
+8. **Rows stored through a junction.** A scan of a junction stores paths through it. When its target, or a
+   folder in it, is excluded later, those rows are turned into the one row as well. For this the disk
+   is asked where the topmost folders of the index really are, and nothing else (since 2 Jan 2027:
+   the treemap still named folders inside). A link to a network folder is refused from the link
+   alone, before the server is asked.
 
 ## Consequences
 

@@ -160,8 +160,7 @@ def test_removing_a_link_to_a_link_goes_by_where_the_files_are(
     protected = _protected(config_path, real / "a.txt")
     assert protected is target_listed
     assert removed.covered_by == (others[0].as_posix() if others else None)
-    only_the_path = parent_listed and not target_listed
-    assert removed.bare_place == (real.as_posix() if only_the_path else None)
+    assert removed.bare_place == (None if target_listed else real.as_posix())
 
 
 @pytest.mark.parametrize("typed", [str.upper, str.lower])

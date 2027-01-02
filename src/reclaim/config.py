@@ -27,7 +27,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from reclaim.branding import PRODUCT_NAME
 from reclaim.exclusion_guard import usable
-from reclaim.exclusion_locations import is_remote_drive, real_locations, with_real_locations
+from reclaim.exclusion_locations import (
+    is_remote_drive,
+    leads_to_network,
+    real_locations,
+    with_real_locations,
+)
 from reclaim.mode import current_mode
 from reclaim.models import SAFE_MODE_FORCED_OFF_CATEGORY_GROUPS, Mode
 from reclaim.rename_hold import RENAME_HOLD_WAITS_S, is_hold
@@ -1609,8 +1614,8 @@ def _real_place(folder: str) -> str | None:
     """Where `folder` really is, when a link or a short name leads somewhere else."""
     if is_remote_drive(folder[:2]):
         return None  # not asked: a server that is gone can take a minute
-    real = os.path.realpath(folder).replace("\\", "/").removeprefix("//?/").rstrip("/")
-    return None if real.casefold() == folder.casefold() else real
+    # The real location comes first, then the steps on the way there.
+    return next(iter(real_locations(folder)), None)
 
 
 def _folder_to_add(config: Config, text: str) -> AddedExclusion:
@@ -1630,8 +1635,12 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
     covered = covering_entry(Config(safety=SafetyConfig(deny=same)), folder)
     if covered is not None:
         return AddedExclusion(entry, folder, changed=False, covered_by=covered)
+    to_network = "This folder leads to a network folder. Choose a folder on this PC."
+    if leads_to_network(folder):
+        raise ExclusionChangeError(to_network)
     try:
-        is_folder = stat.S_ISDIR(Path(folder).stat().st_mode)
+        # The extended form, or a path over 260 characters is not found.
+        is_folder = stat.S_ISDIR(Path("\\\\?\\" + os.path.normpath(folder)).stat().st_mode)
     except FileNotFoundError as exc:
         raise ExclusionChangeError(f"There is no folder at {shown}.") from exc
     except OSError as exc:
@@ -1640,9 +1649,7 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
         raise ExclusionChangeError(f"{shown} is a file. Add the folder that holds it.")
     places = real_locations(folder)
     if any(p.startswith("//") or is_remote_drive(p[:2]) for p in places):
-        raise ExclusionChangeError(
-            "This folder leads to a network folder. Choose a folder on this PC."
-        )
+        raise ExclusionChangeError(to_network)
     _refuse_too_wide([folder, *places])
     real_place = _real_place(folder)
     # Covered only through a link or a short name: it is written, as that can be pointed
@@ -1744,7 +1751,7 @@ def remove_excluded_folder(config_path: Path, entry: str) -> RemovedExclusion:
         # What counts is where the files are: a place on the way there has none of its own.
         real = _real_place(folder)
         by, real_by = excluded_by(folder), None if real is None else excluded_by(real)
-        bare = real if by is not None and real_by is None else None
+        bare = real if real_by is None else None
         outcome[:] = [RemovedExclusion(entry, folder, by or real_by, bare)]
         return _deny_changed_text(old, remove_string(old, "safety", "deny", entry), left)
 
