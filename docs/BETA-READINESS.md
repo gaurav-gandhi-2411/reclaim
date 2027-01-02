@@ -6,8 +6,9 @@ What must be true before the first public beta under the new name. Written 27 De
 The plan behind it is `docs/specs/product-roadmap.md` (3a to 3c). Nothing is released, bought,
 registered or posted from this list without the owner.
 
-**Today: 17 done, 16 open.** Eleven of the open ones need a decision or an action by the owner:
-5, 6, 7, 13, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted text.
+**Today (2 Jan 2027): 18 done, 15 open.** Ten of the open ones need a decision or an action by the
+owner: 5, 6, 7, 15, 25, 26, 28, 29, 30 and 33. For 7, 26, 28 and 29 that is only to approve a drafted
+text; for 33 it is the merge of the release PR.
 
 ## 1. Name and identity
 
@@ -30,7 +31,7 @@ registered or posted from this list without the owner.
 | 10 | An exclusion also covers a folder reached through a junction | DONE | ADR-0058 addendum, #306 in `40efd23`, installed as build 19 | |
 | 11 | Every cleanup records what it deleted, and a deletion is checked afterwards | DONE | ADR-0047 and #259, #255; on build 17 since 20 Dec | |
 | 12 | A vault restore works and leaves no orphans | DONE | #268, measured on build 17: up to 5 GiB and 20,000 files in under 1 s (`RELEASE-1.4.0-BUILD17.md`) | |
-| 13 | No known way to lose data | OPEN | Three were found by 31 Dec 2026, in build 21 and before unless noted. A folder excluded by its plain path, without `/*`, did not protect what is in it (#342). A delete could leave its folder if another program swapped a subfolder for a link at that moment (#339, #341; for the weekly clean #327, already in build 21). All are merged (`3d8b698`) and in build 22, installed on 1 Jan 2027. Still open, found 31 Dec: an entry in `[safety] deny` with `[ ]` in the name, a relative path or `folder/*.*` protects less than it says, without a warning. Fixed in the release PR #344, which waits for the owner's merge. Before that: every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | Yes: merge #344 |
+| 13 | No known way to lose data | OPEN | Three were found by 31 Dec 2026, in build 21 and before unless noted. A folder excluded by its plain path, without `/*`, did not protect what is in it (#342). A delete could leave its folder if another program swapped a subfolder for a link at that moment (#339, #341; for the weekly clean #327, already in build 21). All are merged (`3d8b698`) and in build 22, installed on 1 Jan 2027. Still open, found 31 Dec: an entry in `[safety] deny` with `[ ]` in the name, a relative path or `folder/*.*` protects less than it says, without a warning. Fixed in the release PR #344, merged by the owner on 1 Jan 2027 (`3cfaad9`); not in build 22, it reaches this PC with build 23. Before that: every build up to 18 had six, all where a junction or a later exclusion is involved (`RESUME.md`, checkpoint 36). All are fixed in #306, installed as build 19 on 28 Dec 2026 | No: build 23 |
 
 ## 3. It works on other people's PCs
 
@@ -55,7 +56,7 @@ registered or posted from this list without the owner.
 | 24 | The forecast is shown only if it passes its own test | DONE | It does not pass on every kind of PC, so it is hidden (ADR-0056). The beta does not need it | |
 | 25 | Whether the growth alert is on by default is decided | OPEN | Its four weeks end on 15 Jan 2027. It is off until then | Yes: decide on the numbers |
 | 26 | Testers know which mode to use | OPEN | Decided 27 Dec 2026: testers start in safe mode, as every install does. A draft of the guide says so; it waits for the owner's approval | Yes: approve the text |
-| 33 | A tester can exclude a folder without editing a file | OPEN | Found 31 Dec 2026 while writing the guide: the list is only in `config.toml`. The app has no page for it. It works, but it is the most important safety setting, and a typing mistake there stops the app from cleaning at all | Say whether it must be in before the beta |
+| 33 | A tester can exclude a folder without editing a file | OPEN | Found 31 Dec 2026 while writing the guide: the list is only in `config.toml`. The app has no page for it. It works, but it is the most important safety setting, and a typing mistake there stops the app from cleaning at all. **2 Jan 2027:** the page exists (Settings, Excluded folders; ADR-0059) on `integration/run-2027-01-02`, reviewed twice with planted faults; it waits for the release PR and then build 23 | Yes: merge the release PR |
 | 27 | The license is clear | DONE | Apache-2.0, ADR-0049, #283 | |
 | 28 | Installer, README and download page say it is unsigned, with the Windows steps | OPEN | README, HOWTO and the download page have it for the old name; all three need the new name and link. Decided 27 Dec 2026: the text says plainly that Windows will warn, and why. A draft of 31 Dec waits for the owner's approval | Yes: approve the text |
 | 29 | A tester guide, a feedback form and a script that adds up the reports | OPEN | The script is merged (#332, `3d8b698`). The guide and the form are drafts for the owner's approval. The repository has bug and feature forms only | Yes: approve the text |
