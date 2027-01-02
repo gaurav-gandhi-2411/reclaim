@@ -880,6 +880,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - Left for the hardening list: a retry does not see that the branch is checked out elsewhere by now; a kill while an entry is built leaves `.git/reclaim-xxxxxxxx`.
   - Next: second review with the data-safety pass, then the growth review, one at a time; full suite on the final commit; then the release PR.
 
+- **2 Jan 11:27.** **Second review of the worktree restore (`4d0f159`), with the data-safety pass: NOT SAFE.** In no probe was a file, commit, index, staged work or branch lost (88 kill points, each with recovery and a new restore); in narrow cases git stays unusable in a folder and the app says nothing, or cannot repair it.
+  - Findings: our saved copy had to be complete even when the repository still had the entry; a pointer to an entry that is gone counted as fine; a moved worktree seen through a junction lost its git; an excluded `.git` folder below a repository that is not excluded was read; a network path could hold up the list; two untrue notes. 53 planted faults: 43 caught, 5 real gaps, 5 equivalent.
+  - Fixed in the work tree, not committed yet: tests for each finding and each gap; 36 planted faults in the new code are running now.
+  - Hardening list, new: leftovers after a kill (`.git.reclaim-none`, `.reclaim-gitadmin`) stay in a working folder without a note; one `stat` of `<repo>/.git` before the exclusion of the repository is asked.
+  - Next: commit, a third look at these changes only, then the growth review, full suite on the final commit, release PR.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
