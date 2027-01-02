@@ -234,6 +234,55 @@ def test_a_git_that_does_not_answer_once_costs_nothing(
     assert git(setup.wt, "status", "--porcelain", "-uno").stdout.strip() == "A  new.txt"
 
 
+def test_the_next_try_records_a_cut_off_restore_even_when_nothing_else_is_written(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault X8: with the repository away, the next try writes no git line. The line that the
+    files are back must still be written, or the open intent stays for ever."""
+    import time
+
+    from reclaim.recovery import cut_off_worktrees
+
+    batch, _vault, _admin = _vaulted(setup)
+    real = executor._append_and_sync
+
+    def cut(handle: object, entry: executor.QuarantineManifestEntry) -> None:
+        if entry.restored:
+            raise Killed  # the files are back; the line that says so is never written
+        real(handle, entry)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as m:
+        m.setattr(executor, "_append_and_sync", cut)
+        with pytest.raises(Killed):
+            _restore(setup, batch)
+    assert (setup.wt / "README.md").is_file()
+    setup.repo.rename(setup.repo.with_name("away"))
+    assert cut_off_worktrees(setup.manifest, setup.vault, time.time())
+    (item,) = _restore(setup, batch).items
+    assert item.note is not None and "repository" in item.note
+    assert cut_off_worktrees(setup.manifest, setup.vault, time.time()) == []
+
+
+def test_a_record_that_cannot_be_closed_still_gives_the_result(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault X9: a full disk at the close of the record must not turn a done restore into an error
+    the page shows instead of what happened to each folder."""
+    batch, _vault, _admin = _vaulted(setup)
+    real = executor._close_manifest_for_sync
+
+    def full(handle: object) -> None:
+        real(handle)  # type: ignore[arg-type]
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(executor, "_close_manifest_for_sync", full)
+    (item,) = _restore(setup, batch).items
+    assert item.succeeded
+    _works(setup)
+
+
 def test_git_is_there_all_the_time_when_it_works_already(
     setup: Setup,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
