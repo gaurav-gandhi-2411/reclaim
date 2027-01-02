@@ -19,6 +19,7 @@ SPELLED_OUT = re.compile(
 )
 
 ALLOWED = {
+    "identity.py": "Reclaim",  # which name is the installed app's, whatever PRODUCT_NAME says
     "branding.py": "Reclaim",  # the one place
     "ai/labeling_app.py": "Gold-Set Labeling",  # a developer's tool, not in the installer
     "cli.py": "exact_duplicate reclaim estimate",  # the verb

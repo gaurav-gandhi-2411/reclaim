@@ -16,6 +16,7 @@ import logging
 from ctypes import wintypes
 from typing import TYPE_CHECKING
 
+from reclaim.identity import CURRENT
 from reclaim.safety_env import refuse_real_side_effect_under_pytest
 from reclaim.tray_icons import ICON_SIZE, render_icon_bgra
 from reclaim.tray_state import IconState, MenuItem, TrayView
@@ -25,8 +26,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-WINDOW_CLASS = "DiskSpaceTrayWindow"
-MUTEX_NAME = "Local\\DiskSpaceTraySingleton"
+WINDOW_CLASS = CURRENT.tray_window_class
+MUTEX_NAME = CURRENT.tray_mutex
 
 _LRESULT = ctypes.c_ssize_t
 _WNDPROC = ctypes.WINFUNCTYPE(

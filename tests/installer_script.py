@@ -18,6 +18,7 @@ def installer_script() -> str:
         )
     )
     text = (_PACKAGING / "reclaim.iss").read_text(encoding="utf-8")
-    for key in ("MyAppName", "MyAppSlug"):
-        text = text.replace("{#" + key + "}", names[key])
+    for key, value in names.items():
+        if key != "MyAppExeName":
+            text = text.replace("{#" + key + "}", value)
     return text

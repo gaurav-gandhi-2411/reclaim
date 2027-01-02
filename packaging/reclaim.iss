@@ -7,14 +7,14 @@
 ; working directory at the install folder itself so reclaim's relative data/ and config.toml
 ; paths land somewhere the user already owns.
 
-; MyAppName, MyAppSlug and MyAppExeName: generated from src/reclaim/identity.py.
+; The names, the AppId and the tray's window class: generated from src/reclaim/identity.py.
 #include "identity.iss"
 #define MyAppVersion "1.4.0"
 #define MyAppPublisher "Gaurav Gandhi"
 #define MyDistDir "build\entry_point.dist"
 
 [Setup]
-AppId={{B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21}
+AppId={#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -48,6 +48,8 @@ WizardSmallImageFile=wizard_small.bmp
 WizardImageFile=wizard_large.bmp
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+
+#include "which_product.iss"
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -160,7 +162,7 @@ Root: HKCU; Subkey: "Software\{#MyAppName}"; ValueType: none; ValueName: "KeptFo
 // which embeds the current Windows username, so two accounts can never collide in the shared
 // machine-wide Task Scheduler namespace again, by construction, regardless of install order.
 const
-  LegacyDiskSpaceTaskName = 'Reclaim Disk Space Check';
+  LegacyDiskSpaceTaskName = '{#MyAppName} Disk Space Check';
 
 function GetDiskSpaceTaskName(): String;
 begin
@@ -394,7 +396,7 @@ end;
 function InstalledFolder(): String;
 begin
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
-     ExpandConstant('{#SetupSetting("AppId")}') + '_is1', 'Inno Setup: App Path', Result) then
+     ExpandConstant('{#MyAppId}') + '_is1', 'Inno Setup: App Path', Result) then
     Result := '';
   Result := RemoveBackslashUnlessRoot(Result);
 end;
@@ -593,14 +595,14 @@ begin
     Log('Stopped: ' + Result);
     exit;
   end;
-  Wnd := FindWindowByClassName('DiskSpaceTrayWindow');
+  Wnd := FindWindowByClassName('{#MyTrayWindowClass}');
   if Wnd = 0 then
     exit;
   TrayStopped := True;
   PostMessage(Wnd, 16, 0, 0);
   for Tries := 1 to 50 do
   begin
-    if FindWindowByClassName('DiskSpaceTrayWindow') = 0 then
+    if FindWindowByClassName('{#MyTrayWindowClass}') = 0 then
       break;
     Sleep(100);
   end;
@@ -868,3 +870,6 @@ begin
     end;
   end;
 end;
+
+[Setup]
+#include "which_product.iss"

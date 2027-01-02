@@ -29,6 +29,7 @@ from reclaim.approvals import channel_file_path, remove_channel_file, write_chan
 from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
 from reclaim.config import Config
 from reclaim.first_run import DEFAULT_FIRST_RUN_STATE_PATH
+from reclaim.identity import CURRENT
 from reclaim.logging_config import DEFAULT_LOG_PATH, configure_logging
 from reclaim.mode import DEFAULT_MODE_LOG_PATH
 from reclaim.safety import SafetyValidator
@@ -51,7 +52,7 @@ _TEMPLATES_DIR = _PACKAGE_DIR / "templates"
 _DEFAULT_VAULT_DIR = data_root() / "data" / "quarantine"
 _DEFAULT_MANIFEST_PATH = _DEFAULT_VAULT_DIR / "manifest.jsonl"
 _DEFAULT_HOST = "127.0.0.1"
-_DEFAULT_PORT = 8420
+_DEFAULT_PORT = CURRENT.dashboard_port
 
 _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
 
