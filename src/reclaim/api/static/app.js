@@ -3113,10 +3113,11 @@ export function renderBatchList(batches) {
     const restoreBtn = document.createElement("button");
     restoreBtn.type = "button";
     restoreBtn.className = "rc-btn rc-btn-secondary";
-    const allBack = batch.restored_count === batch.item_count;
+    const left = batch.left_count ?? batch.item_count - batch.restored_count;
     const withoutGit = batch.without_git_count ?? 0;
-    restoreBtn.textContent = allBack && withoutGit > 0 ? "Connect git again" : "Restore batch";
-    restoreBtn.disabled = !batch.can_restore || (allBack && withoutGit === 0);
+    restoreBtn.textContent =
+      withoutGit === 0 ? "Restore batch" : left === 0 ? "Connect git again" : "Restore the rest and connect git again";
+    restoreBtn.disabled = !batch.can_restore || (left === 0 && withoutGit === 0);
     restoreBtn.addEventListener("click", () => restoreBatch(batch.batch_id));
     card.appendChild(restoreBtn);
 
@@ -3127,11 +3128,13 @@ export function renderBatchList(batches) {
       card.appendChild(blocked);
     }
 
-    for (const item of (batch.items ?? []).filter((each) => each.note)) {
-      const note = document.createElement("p");
-      note.className = "rc-restore-blocked";
-      note.textContent = `${item.original_path}: ${item.note}`;
-      card.appendChild(note);
+    for (const item of batch.items ?? []) {
+      for (const text of [item.note, item.git_note].filter(Boolean)) {
+        const note = document.createElement("p");
+        note.className = "rc-restore-blocked";
+        note.textContent = `${item.original_path}: ${text}`;
+        card.appendChild(note);
+      }
     }
 
     list.appendChild(card);

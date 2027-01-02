@@ -308,3 +308,23 @@ The vault page shows every restored worktree that is not proven connected, with 
 - *Exclusions.* The repository, its entry and the folder's own `.git` are each asked before they are read. A pointer to a network path is never followed.
 
 **Consequences.** One more line per restored worktree, and two more `git` calls per restore and per press of the button. An older version of the app ignores the new field. A batch with one worktree that can never be connected, because its repository was deleted, keeps saying so as long as the folder is there.
+
+## Addendum (2027-01-02, second): git is asked first, and the proof reads what git needs
+
+The third review of the addendum above found a restore that ended with git broken and the record saying "connected", and a button that took git away from a folder where it worked. Each finding was reproduced by the reviewer and now has a test that fails without the change (`tests/test_worktree_restore_every_step.py`).
+
+**Decision.**
+
+- *Ask git first.* "Connect git again" first asks git whether it works in the folder with the folder's own entry. If it does, our copy is removed and `true` is recorded; nothing is taken apart. A restore whose pointer leads to our own entry with the saved HEAD never takes that pointer away, also when a later step fails. (C1, H4)
+- *Our copy goes in one step.* After the proof `.reclaim-gitadmin` is renamed to `.reclaim-gitadmin-done` and only then deleted, so half a copy is never taken for one that does not fit the entry. A leftover under either name is removed on the next press; one that holds anything but `admin` and `meta.json` stays. (C1)
+- *A stronger proof.* `HEAD^{commit}` must resolve, and `git diff --cached --numstat` (which reads the staged objects) must end with 0. `--quiet` said "differs" on a branch that no longer exists without reading anything. (C2)
+- *A branch deleted while the folder was in the vault* (a squash-merged pull request) is not connected. The note names the branch and, where its last commit is still in the repository, the command that brings it back: `git -C "<repo>" branch "<name>" <sha>`. After it, the button connects. (C2)
+- *An empty or damaged HEAD* in git's entry, or in our copy, is told as such, not as "another commit", and nothing is changed; where our copy holds a good HEAD the note names it.
+- *A saved copy without an index* counts as complete only when the worktree had none when it was vaulted (`had_index` in `meta.json`; older notes without the field count as incomplete). Before, every file would have shown as deleted. (M2)
+- *Through a junction.* Git answers with the real path; the entry and the worktree list are also compared by real path, the restored folder's only. (H5)
+- *A restore cut off between the move and its "done" line* is shown and repaired from the record (`recovery.cut_off_worktrees`): the page counts it as restored without git, and the next press goes on from there, without `reclaim recover`. (H1)
+- *A line that cannot be written* (a full disk) no longer ends the batch: an intent line that fails means that item is not moved and the rest go on; a "done" line that fails is told beside the item, and its git is still looked at. (H2)
+- *The page* gives a reason per folder without git, also after a reload, and counts what restoring can still bring back (`left_count`), so the button reads "Restore the rest and connect git again" when both are open, and an item in the Recycle Bin, deleted or purged no longer hides missing git. (H3)
+- *A user who went on without our git* (`.git` is now a folder of their own, or nothing of ours is left) is not listed for ever: the first case counts as fine, the second is said once and then closed with `git_closed`, never with `git_connected: true`. (M1)
+
+**Consequences.** Two more git calls per proof. A worktree created on an orphan branch and vaulted before its first commit cannot be connected by the app, because its branch resolves to no commit; it is reported, and `git worktree repair` connects it by hand.

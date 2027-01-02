@@ -190,8 +190,9 @@ def test_the_bookkeeping_guard_is_required_and_the_executor_passes_it() -> None:
     source = inspect.getsource(executor)
     assert source.count("repo_excluded=agent_artifacts.repo_guard(safety)") == 1  # the vault move
     assert source.count("guard = agent_artifacts.repo_guard(safety)\n") == 2
-    assert source.count("repo_excluded=guard)") == 3
-    assert source.count("repo_excluded=") == 4  # no other one
+    # `_connect_worktree`: after_restore + git_works; `_connect_again`: git_works + untouchable.
+    assert source.count("repo_excluded=guard)") == 4
+    assert source.count("repo_excluded=") == 5  # no other one
 
 
 def test_the_bookkeeping_guard_lets_a_clean_repository_through(tmp_path: Path) -> None:
@@ -561,7 +562,9 @@ def test_after_restore_connects_a_clean_worktree(tmp_path: Path) -> None:
     assert aa.after_restore(wt, run, repo_excluded=aa.repo_guard(world.safety)) is None
     assert [c[0][:2] for c in run.calls] == [
         ("rev-list", "--max-parents=0"),
+        ("rev-parse", "--verify"),  # the saved HEAD's commit is still in the repository
         ("worktree", "list"),
         ("rev-parse", "--absolute-git-dir"),
+        ("rev-parse", "--verify"),  # HEAD is a commit git can read
         ("diff", "--cached"),
     ]

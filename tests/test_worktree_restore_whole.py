@@ -770,7 +770,7 @@ def test_a_folder_that_lost_its_pointer_is_not_called_connected(
 
 
 @pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("gone", ["HEAD", "commondir", "gitdir", "index"])
+@pytest.mark.parametrize("gone", ["HEAD", "commondir", "gitdir", "index", "index never there"])
 def test_a_saved_copy_that_lost_a_part_builds_no_entry(
     setup: Setup,  # noqa: F811
     gone: str,
@@ -779,11 +779,18 @@ def test_a_saved_copy_that_lost_a_part_builds_no_entry(
     """A purge that was stopped can have taken it, or a power cut left it empty. The repository
     kept an entry of no use, and our copy went."""
     batch, vaulted, admin = _vaulted(setup)
+    never = gone == "index never there"
+    if never:
+        gone = "index"
+        note = vaulted / aa.ADMIN_BACKUP_DIR / "meta.json"
+        meta = json.loads(note.read_text(encoding="utf-8"))
+        assert meta["had_index"] is True
+        note.write_text(json.dumps(meta | {"had_index": False}), encoding="utf-8")
     (vaulted / aa.ADMIN_BACKUP_DIR / "admin" / gone).unlink()
     if empty:
         (vaulted / aa.ADMIN_BACKUP_DIR / "admin" / gone).touch()
     (item,) = _restore(setup, batch).items
-    if gone == "index" and not empty:  # git works without one
+    if never and not empty:
         assert item.note is None and worktree_listed(setup.repo, setup.wt)
         return
     assert item.note is not None and "no longer complete" in item.note
@@ -909,6 +916,8 @@ def test_an_entry_at_our_path_is_not_given_up_for_half_a_copy(
     assert not aa._put_aside(setup.wt, lambda _p: False)
     assert (setup.wt / ".git").is_file()
     (saved / "index").unlink()
+    assert not aa._put_aside(setup.wt, lambda _p: False)
+    (saved / "index").write_bytes(b"ours")
     assert aa._put_aside(setup.wt, lambda _p: False)
 
 
@@ -1010,6 +1019,7 @@ def test_a_lost_pointer_is_not_blamed_on_an_exclusion(setup: Setup) -> None:  # 
 def _state(s: Setup) -> AppState:
     state = AppState.__new__(AppState)
     state.manifest_path = s.manifest
+    state.vault_dir = s.vault
     state.safety = s.safety
     return state
 
@@ -1061,14 +1071,14 @@ def test_a_worktree_that_moved_on_is_not_connected_a_second_time(
     """Connected, but our copy could not be removed; then the user changed the branch. The old copy
     no longer matches, and another try would take the folder's git away."""
     batch, _vaulted_at, _admin = _vaulted(setup)
-    real = aa._remove_tree
+    real = aa._rename_patiently
 
-    def held(path: Path) -> None:
-        if path.name == aa.ADMIN_BACKUP_DIR:
+    def held(source: Path, target: Path, *, replace: bool = False) -> None:
+        if source.name == aa.ADMIN_BACKUP_DIR:
             raise OSError(32, "in use")
-        real(path)
+        real(source, target, replace=replace)
 
-    monkeypatch.setattr(aa, "_remove_tree", held)
+    monkeypatch.setattr(aa, "_rename_patiently", held)
     (first,) = _restore(setup, batch).items
     assert first.note is not None and "restored and connected" in first.note
     git(setup.wt, "switch", "-c", "later")
@@ -1242,15 +1252,15 @@ def test_work_done_since_is_not_undone_for_a_missing_record(
     """Connected, with our copy left over and no record of it; then the user changed the branch.
     It looks like another worktree's entry at our path: visible, but not touched."""
     batch, _vault, _admin = _vaulted(setup)
-    real = aa._remove_tree
+    real = aa._rename_patiently
 
-    def held(path: Path) -> None:
-        if path.name == aa.ADMIN_BACKUP_DIR:
+    def held(source: Path, target: Path, *, replace: bool = False) -> None:
+        if source.name == aa.ADMIN_BACKUP_DIR:
             raise OSError(32, "in use")
-        real(path)
+        real(source, target, replace=replace)
 
     with monkeypatch.context() as m:
-        m.setattr(aa, "_remove_tree", held)
+        m.setattr(aa, "_rename_patiently", held)
         (item,) = _restore(setup, batch).items
     assert item.note is not None and "restored and connected" in item.note
     assert _count(setup) == 0  # it is connected, and recorded

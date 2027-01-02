@@ -162,7 +162,7 @@ from reclaim.models import (
 )
 from reclaim.preflight import check_identity_unchanged_since_scan, check_within_allowed_scope
 from reclaim.reconciliation import NotAVolumeRootError, compute_disk_reconciliation, is_volume_root
-from reclaim.recovery import compute_reconciliation
+from reclaim.recovery import compute_reconciliation, cut_off_worktrees
 from reclaim.safety import SafetyValidator
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 from reclaim.scanner import (
@@ -2518,12 +2518,13 @@ def _bytes_left(entry: QuarantineManifestEntry) -> int:
     return max(0, entry.size_bytes - entry.vault_lost_bytes)
 
 
-def _quarantine_item_out(entry: QuarantineManifestEntry) -> QuarantineItemOut:
+def _quarantine_item_out(entry: QuarantineManifestEntry, git_note: str | None) -> QuarantineItemOut:
     return QuarantineItemOut(
         original_path=entry.original_path.as_posix(),
         size_bytes=_bytes_left(entry),
         size_human=format_bytes(_bytes_left(entry)),
         note=incomplete_copy_note(entry),
+        git_note=git_note,
         category=entry.category,
         category_group=entry.category_group,
         rationale=entry.rationale,
@@ -2572,12 +2573,27 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
     )
 
 
-def _without_git(state: AppState, entry: QuarantineManifestEntry) -> bool:
-    if not entry.restored or entry.category != agent_artifacts.CAT_WORKTREE:
-        return False
+_GIT_NOTES: dict[agent_artifacts.GitState, str] = {
+    "lacks git": "The files are back, but git does not work in this folder.",
+    "repository away": (
+        "The files are back, but the git repository of this folder is not where it was."
+    ),
+    "unproven": "The files are back, but it is not proven that git works in this folder.",
+    "excluded": (
+        "The files are back without git. The folder is excluded now, or could not be checked, so "
+        "nothing is done in it."
+    ),
+}
+
+
+def _git_note(state: AppState, entry: QuarantineManifestEntry) -> str | None:
+    if not entry.restored or entry.category != agent_artifacts.CAT_WORKTREE or entry.git_closed:
+        return None
     found = agent_artifacts.git_state(entry.original_path, state.safety, entry.git_connected)
     # An excluded folder is not looked at: only the record says that git is missing there.
-    return found != "fine" and (found != "excluded" or entry.git_connected is False)
+    if found == "excluded" and entry.git_connected is not False:
+        return None
+    return _GIT_NOTES.get(found)
 
 
 def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
@@ -2595,6 +2611,8 @@ def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
     latest: dict[tuple[str, str], QuarantineManifestEntry] = {}
     for entry in entries:
         latest[(entry.batch_id, entry.original_path.as_posix())] = entry
+    for entry in cut_off_worktrees(state.manifest_path, state.vault_dir, time.time()):
+        latest[(entry.batch_id, entry.original_path.as_posix())] = entry
 
     by_batch: dict[str, list[QuarantineManifestEntry]] = defaultdict(list)
     for entry in latest.values():
@@ -2607,6 +2625,7 @@ def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
         recycle_bin_entries = [e for e in batch_entries if e.method == "recycle_bin"]
         direct_delete_entries = [e for e in batch_entries if e.method == "direct_delete"]
         bytes_total = sum(_bytes_left(e) for e in batch_entries)
+        items = [_quarantine_item_out(e, _git_note(state, e)) for e in batch_entries]
         if vault_entries:
             # `restore_batch` (ADR-0004) restores every vault entry in a batch even if it also
             # contains direct_delete/recycle_bin entries — those are reported per-item as
@@ -2631,10 +2650,11 @@ def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
                 bytes_total=bytes_total,
                 bytes_total_human=format_bytes(bytes_total),
                 restored_count=sum(1 for e in batch_entries if e.restored),
-                without_git_count=sum(1 for e in batch_entries if _without_git(state, e)),
+                without_git_count=sum(1 for item in items if item.git_note is not None),
+                left_count=sum(1 for e in vault_entries if not e.restored and not e.purged),
                 can_restore=restore_blocked_reason is None,
                 restore_blocked_reason=restore_blocked_reason,
-                items=[_quarantine_item_out(e) for e in batch_entries],
+                items=items,
             )
         )
     batches.sort(key=lambda b: b.quarantined_at, reverse=True)

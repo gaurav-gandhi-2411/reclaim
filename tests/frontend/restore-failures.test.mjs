@@ -64,8 +64,26 @@ test("a restored batch can be tried again only while a folder is without git", (
   };
   assert.deepEqual(button({}), ["Restore batch", true]);
   assert.deepEqual(button({ without_git_count: 1 }), ["Connect git again", false]);
-  assert.deepEqual(button({ restored_count: 1, without_git_count: 1 }), ["Restore batch", false]);
+  const both = "Restore the rest and connect git again";
+  assert.deepEqual(button({ restored_count: 1, without_git_count: 1 }), [both, false]);
+  assert.deepEqual(button({ restored_count: 1, left_count: 1, without_git_count: 1 }), [both, false]);
+  // The other item is in the Recycle Bin, deleted or purged: it never counts as restored.
+  const noneLeft = { restored_count: 1, left_count: 0 };
+  assert.deepEqual(button({ ...noneLeft, without_git_count: 1 }), ["Connect git again", false]);
+  assert.deepEqual(button(noneLeft), ["Restore batch", true]);
   assert.deepEqual(button({ without_git_count: 1, can_restore: false }), ["Connect git again", true]);
+});
+
+test("the list says which folder is without git, and why, also after a reload", () => {
+  renderBatchList([{
+    batch_id: "b", method: "vault", quarantined_at: 1, item_count: 2, bytes_total_human: "1 B",
+    restored_count: 1, left_count: 1, without_git_count: 1, can_restore: true,
+    restore_blocked_reason: null,
+    items: [{ original_path: "C:/<i>wt</i>", note: null, git_note: "git does not work here" }],
+  }]);
+  const list = document.getElementById("batch-list");
+  assert.ok(list.textContent.includes("C:/<i>wt</i>: git does not work here"));
+  assert.equal(list.querySelector("i"), null);
 });
 
 test("an incomplete copy is told, beside a folder without git and a failure", () => {

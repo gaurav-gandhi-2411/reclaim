@@ -548,6 +548,7 @@ class QuarantineItemOut(BaseModel):
     restored: bool
     restored_at: float | None
     note: str | None = None  # ADR-0059: the vault copy is incomplete
+    git_note: str | None = None  # ADR-0043: back, but not proven that git works in it, and why
 
 
 class QuarantineBatchOut(BaseModel):
@@ -562,6 +563,9 @@ class QuarantineBatchOut(BaseModel):
     restored_count: int
     # Restored worktrees git is not connected to: restoring the batch again tries it again.
     without_git_count: int = 0
+    # What restoring can still bring back: an item in the Recycle Bin, a deleted one and a purged
+    # one never count as restored, so "all restored" does not say it.
+    left_count: int = 0
     can_restore: bool
     restore_blocked_reason: str | None
     items: list[QuarantineItemOut]

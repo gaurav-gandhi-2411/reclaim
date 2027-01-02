@@ -74,6 +74,9 @@ CATEGORIES = (CAT_WORKTREE, CAT_CLONE, CAT_SCRATCH)
 REASON_CODE = "AGENT_ARTIFACT_PROVEN_FINISHED"
 
 ADMIN_BACKUP_DIR = ".reclaim-gitadmin"  # inside a vaulted worktree: its git admin dir + metadata
+# Its name once git is proven to work, while it is being removed: half a copy under the first
+# name would be taken for one that does not fit the entry, and the folder would lose its git.
+ADMIN_DONE_DIR = f"{ADMIN_BACKUP_DIR}-done"
 
 # core.longpaths: without it git on Windows cannot open an untracked tree deeper than MAX_PATH,
 # warns, and still reports the repository clean (A3 review, F3).
@@ -1497,6 +1500,7 @@ def after_vault_move(
                     "repo_root": str(repo),
                     "admin": str(admin),
                     "root_commits": _root_commits(run, repo),
+                    "had_index": (admin / "index").is_file(),
                 }
             ),
             encoding="utf-8",
@@ -1559,9 +1563,20 @@ def _same_head(admin: Path, saved: Path) -> bool:
         return False
 
 
+def _head_of(admin: Path) -> str | None:
+    """What HEAD names, `refs/...` or a commit id; None when it is missing, empty or damaged."""
+    try:
+        text = _extended(admin / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    name = text.removeprefix("ref:").strip()
+    return name if re.fullmatch(r"refs/\S+|[0-9a-f]{40,64}", name) else None
+
+
 def _is_whole(saved: Path) -> bool:
     """Git can use an entry built from our copy: a purge that was stopped can have taken a part,
-    and a power cut can have left a file empty. A worktree without an index is usable."""
+    and a power cut can have left a file empty. Without an index every file would show as deleted;
+    only a worktree that had none when it was vaulted may come back so."""
 
     def size(name: str) -> int | None:
         try:
@@ -1569,7 +1584,15 @@ def _is_whole(saved: Path) -> bool:
         except FileNotFoundError:
             return None
 
-    return all(size(n) for n in ("HEAD", "commondir", "gitdir")) and size("index") != 0
+    index = size("index")
+    if index is None:
+        try:
+            meta = json.loads(_extended(saved.parent / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(meta, dict) or meta.get("had_index") is not False:
+            return False
+    return index != 0 and all(size(n) for n in ("HEAD", "commondir", "gitdir"))
 
 
 def _copy_if_missing(source: str, target: str) -> str:
@@ -1714,6 +1737,8 @@ def git_state(folder: Path, safety: SafetyValidator, recorded: bool | None = Non
             return "excluded"
         if recorded is False and _gone(folder):
             return "fine"
+        if recorded is False and _extended(folder / ".git").is_dir():
+            return "fine"  # a worktree has a file there: this is a repository of the user's own
         if not lacks_git(folder):
             if recorded is None and not _there(folder / ADMIN_BACKUP_DIR):
                 return "fine"
@@ -1733,13 +1758,27 @@ def git_state(folder: Path, safety: SafetyValidator, recorded: bool | None = Non
     return state
 
 
+def _is_entry(said: str, admin: Path) -> bool:
+    """Git answers with the real path; the pointer can name it through a junction."""
+    if not said:
+        return False
+    try:
+        return _posix_eq(said, admin) or Path(said).samefile(_extended(admin))
+    except OSError:
+        return False
+
+
 def _git_uses(restored: Path, admin: Path, run: GitRunner) -> bool:
-    """Git itself says that it works here with this entry, and can read its HEAD and index."""
+    """Git itself says that it works here with this entry, that HEAD is a commit it has, and that
+    it can read the index and what is staged. (`--quiet` is no proof: on a branch that is gone it
+    says "differs" without having read anything.)"""
     asked = run(("rev-parse", "--absolute-git-dir"), restored)
     return (
         asked.rc == 0
-        and _posix_eq(asked.out.strip(), admin)
-        and run(("diff", "--cached", "--quiet", "--no-ext-diff"), restored).rc in (0, 1)
+        and _is_entry(asked.out.strip(), admin)
+        and run(("rev-parse", "--verify", "--quiet", "HEAD^{commit}"), restored).rc == 0
+        and run(("diff", "--cached", "--numstat", "--no-ext-diff", "--no-textconv"), restored).rc
+        == 0
     )
 
 
@@ -1758,8 +1797,13 @@ def git_works(
 
 
 UNPROVEN_NOTE = (
-    "restored, but it could not be proven that git works in this folder. The undo command for the "
-    "same batch tries again"
+    "restored, but it could not be proven that git works in this folder (`git status` there shows "
+    "what git says). The undo command for the same batch tries again"
+)
+
+NOTHING_LEFT_NOTE = (
+    "its .git file is missing, and nothing is left that could be put back. The folder is no longer "
+    "listed as waiting for git"
 )
 
 
@@ -1767,7 +1811,7 @@ def untouchable(restored: Path, *, repo_excluded: Callable[[Path], bool]) -> str
     """For a folder whose restore was cut off after its pointer was back: why another try must not
     take that pointer away, since git may work there. None: another try can only help."""
     if not _there(restored / ".git"):
-        return "its .git file is missing, and nothing is left that could be put back"
+        return NOTHING_LEFT_NOTE
     leads, admin = _pointer_leads(restored, lambda entry: repo_excluded(entry.parents[2]))
     if leads == "unknown":
         return (
@@ -1775,6 +1819,14 @@ def untouchable(restored: Path, *, repo_excluded: Callable[[Path], bool]) -> str
             "excluded, on the network, or cannot be read just now. Nothing was changed"
         )
     saved = restored / ADMIN_BACKUP_DIR / "admin"
+    if leads == "ours" and admin is not None and _head_of(admin) is None:
+        # Not "another commit": git's own HEAD of the folder is empty, as a power cut leaves it.
+        return f"git cannot work in this folder: {admin / 'HEAD'} is empty or damaged. " + (
+            f"Nothing was changed. Our copy of it is {saved / 'HEAD'}: copy that file over it and "
+            "run the undo command for the same batch again"
+            if _head_of(saved) is not None
+            else "Nothing was changed, and no copy of it is left"
+        )
     if (
         leads == "ours"
         and admin is not None
@@ -1921,6 +1973,47 @@ class _Entry:
     admin: Path
     saved: Path | None
 
+    def must_have_its_commit(self, run: GitRunner) -> None:
+        """A branch can be deleted while its worktree is in the vault. Git would then call the
+        folder a new branch without commits, and the next commit would have no history."""
+        source = self.saved if self.saved is not None else self.admin
+        name = _head_of(source)
+        if name is None:
+            raise _NotConnectedError(
+                f"restored, but {source / 'HEAD'} is empty or damaged, so it names no branch and "
+                "no commit; nothing was written into the repository"
+            )
+        asked = run(("rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"), self.repo)
+        if asked.rc == 0:
+            return
+        if asked.rc != 1:
+            raise _NotConnectedError(
+                f"restored, but git could not say whether {self.repo} still has the commit of this "
+                f"folder (rc {asked.rc}); nothing was written into it"
+            )
+        branch = name.removeprefix("refs/heads/")
+        what = f"its branch {branch}" if branch != name else f"its commit {name[:12]}"
+        text = f"restored, but {what} is no longer in {self.repo}; nothing was written into it"
+        last = self._last_commit()
+        if branch != name and last is not None:
+            known = run(("rev-parse", "--verify", "--quiet", f"{last}^{{commit}}"), self.repo)
+            text += (
+                f'. This brings the branch back: git -C "{self.repo}" branch "{branch}" {last}'
+                if known.rc == 0
+                else ". Its last commit is not there any more either"
+            )
+        raise _NotConnectedError(text)
+
+    def _last_commit(self) -> str | None:
+        source = self.saved if self.saved is not None else self.admin
+        try:
+            log = _extended(source / "logs" / "HEAD").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        words = log.strip().splitlines()[-1].split() if log.strip() else []
+        found = words[1] if len(words) > 1 else ""
+        return found if re.fullmatch(r"[0-9a-f]{40,64}", found) else None
+
     def is_of(self, restored: Path) -> bool:
         return _admin_owned_by(self.admin, restored) and (
             self.saved is None or _same_head(self.admin, self.saved)
@@ -1943,7 +2036,11 @@ def after_restore(
         and not is_disconnected(restored)
     ):
         return None
-    detach_pointer(restored)
+    # A pointer that is in its place and leads to our own entry stays there, whatever happens: git
+    # may work with it, and then a failure below must not be what ends that.
+    home = _leads_home(restored, repo_excluded)
+    if not home:
+        detach_pointer(restored)
     try:
         return _connect(restored, _entry_of(restored, run, repo_excluded), run)
     except _NotConnectedError as exc:
@@ -1952,6 +2049,8 @@ def after_restore(
         note = f"restored, but the git admin dir could not be put back ({exc})"
     if (restored / ADMIN_BACKUP_DIR).is_dir():
         note += f"; the saved admin data stays in {ADMIN_BACKUP_DIR}\\"
+    if home:
+        return f"{note}. The undo command for the same batch tries again"
     if not detach_pointer(restored) and not _put_aside(restored, repo_excluded):
         note += ". Its .git pointer could NOT be renamed: do not run git in it"
         # The guard calls a repository that is not there blocked; `_entry_of` has said that.
@@ -1973,6 +2072,37 @@ def after_restore(
 
 class _NotConnectedError(Exception):
     pass
+
+
+def _leads_home(restored: Path, repo_excluded: Callable[[Path], bool]) -> bool:
+    leads, admin = _pointer_leads(restored, lambda entry: repo_excluded(entry.parents[2]))
+    if leads != "ours" or admin is None:
+        return False
+    backup = restored / ADMIN_BACKUP_DIR
+    return not _there(backup) or _same_head(admin, backup / "admin")
+
+
+def drop_copy(restored: Path) -> str | None:
+    """Git is proven to work: our copy goes, first under another name in one step."""
+    assert_not_real_profile_under_pytest(restored, operation="remove a git admin copy from")
+    copy, done = restored / ADMIN_BACKUP_DIR, restored / ADMIN_DONE_DIR
+    try:
+        for folder in (done, copy):
+            if not _there(folder):
+                continue
+            if {p.name for p in _extended(folder).iterdir()} - {"admin", "meta.json"}:
+                raise FileExistsError(f"{folder.name} holds something that is not ours")
+            if folder is copy:
+                _rename_patiently(_extended(copy), _extended(done))
+            _remove_tree(done)
+    except (OSError, ValueError) as exc:
+        left = ADMIN_BACKUP_DIR if _there(copy) else ADMIN_DONE_DIR
+        return (
+            f"restored and connected, but our copy in {left}\\ could not be removed "
+            f"completely ({exc})"
+        )
+    _remove_refusing(restored)
+    return None
 
 
 def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bool]) -> _Entry:
@@ -2071,37 +2201,32 @@ def _connect(restored: Path, entry: _Entry, run: GitRunner) -> str | None:
                 "restored, but our saved copy of its git data is no longer complete, so nothing "
                 "was written into the repository"
             )
+        entry.must_have_its_commit(run)
         _build_entry(entry, entry.saved)
     elif not entry.is_of(restored):
         # Not the entry we removed: `git worktree add` reused the freed admin name for ANOTHER
         # worktree (A3 review, F2), or another worktree was added at this very path and later
         # deleted, leaving its own HEAD and index here (A3b review, N6).
         raise taken
-    elif entry.saved is not None:
-        # Up to 1.4.0 build 22 the removal could stop halfway when the worktree was vaulted.
-        _copy_entry(entry.saved, admin)
+    else:
+        entry.must_have_its_commit(run)
+        if entry.saved is not None:
+            # Up to 1.4.0 build 22 the removal could stop halfway when the worktree was vaulted.
+            _copy_entry(entry.saved, admin)
     if not entry.is_of(restored):
         raise taken
     reattach_pointer(restored)
     listed = _list_worktrees(run, entry.repo)
     if not entry.is_of(restored):  # only somebody's own hand gets here
         raise taken
-    if listed is None or not any(_posix_eq(w.path, restored) for w in listed):
+    here = (restored, Path(os.path.realpath(restored)))
+    if listed is None or not any(_posix_eq(w.path, p) for w in listed for p in here):
         return "restored, but git does not list the worktree" + (
             f"; our copy stays in {ADMIN_BACKUP_DIR}\\" if entry.saved is not None else ""
         )
     if not _git_uses(restored, admin, run):  # before our copy goes
         return UNPROVEN_NOTE
-    if entry.saved is None:
-        return None
-    try:
-        _remove_tree(restored / ADMIN_BACKUP_DIR)
-    except (OSError, ValueError) as exc:
-        return (
-            f"restored and connected, but our copy in {ADMIN_BACKUP_DIR}\\ could not be removed "
-            f"completely ({exc})"
-        )
-    return None
+    return None if entry.saved is None else drop_copy(restored)
 
 
 def _copy_entry(saved: Path, target: Path) -> None:

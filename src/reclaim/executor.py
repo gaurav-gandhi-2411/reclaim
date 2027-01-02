@@ -395,6 +395,9 @@ class QuarantineManifestEntry(BaseModel):
     # to work in it, so a restore that is cut off, or fails in any way, stays visible. None: not a
     # worktree, or restored by a version that did not record it.
     git_connected: bool | None = None
+    # The user took git out of such a folder and nothing of ours is left to put back: said once,
+    # when another try was asked for, and then no longer listed. Never a claim that git works.
+    git_closed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -3110,21 +3113,33 @@ def _connect_again(
     entry: QuarantineManifestEntry, safety: SafetyValidator, manifest_fh: TextIO
 ) -> str | None:
     """The files of this worktree came back earlier; git may not have been connected."""
-    state = agent_artifacts.git_state(entry.original_path, safety, entry.git_connected)
+    if entry.git_closed:
+        return None
+    restored = entry.original_path
+    state = agent_artifacts.git_state(restored, safety, entry.git_connected)
     if state == "fine":
         return None
     if state == "excluded":
         return agent_artifacts.EXCLUDED_SINCE_NOTE
     if state == "repository away":
         return agent_artifacts.AWAY_NOTE
-    if state == "unproven":
-        guard = agent_artifacts.repo_guard(safety)
-        try:
-            if why := agent_artifacts.untouchable(entry.original_path, repo_excluded=guard):
-                return why
-        except Exception as exc:  # the rest of the batch must follow
-            return f"git could not be checked in the folder ({type(exc).__name__})"
-    return _connect_worktree(entry, safety, manifest_fh)
+    guard = agent_artifacts.repo_guard(safety)
+    try:
+        # First of all: where git works there is nothing to take apart and put together again.
+        if agent_artifacts.git_works(restored, repo_excluded=guard):
+            note = agent_artifacts.drop_copy(restored)
+            return _record_git(entry, True, manifest_fh) or note
+        why = None
+        if state == "unproven":
+            why = agent_artifacts.untouchable(restored, repo_excluded=guard)
+    except Exception as exc:  # the rest of the batch must follow
+        return f"git could not be checked in the folder ({type(exc).__name__})"
+    if why == agent_artifacts.NOTHING_LEFT_NOTE:
+        with contextlib.suppress(OSError):  # then it stays listed, and is said once more
+            _append_and_sync(
+                manifest_fh, entry.model_copy(update={"phase": "done", "git_closed": True})
+            )
+    return why if why is not None else _connect_worktree(entry, safety, manifest_fh)
 
 
 def restore_batch(
@@ -3179,6 +3194,15 @@ def restore_batch(
     vault_entries, direct_delete_entries, recycle_bin_entries = resolve_restorable_entries(
         batch_id, manifest_path=resolved_manifest_path, vault_dir=resolved_vault_dir, safety=safety
     )
+
+    from reclaim.recovery import cut_off_worktrees  # here, not above: it imports this module
+
+    cut_off = {
+        e.original_path: e
+        for e in cut_off_worktrees(resolved_manifest_path, resolved_vault_dir, now_ts)
+        if e.batch_id == batch_id
+    }
+    vault_entries = [cut_off.get(e.original_path, e) for e in vault_entries]
 
     items: list[RestoreItemResult] = []
 
@@ -3237,6 +3261,9 @@ def restore_batch(
 
             if entry.restored:
                 note = None
+                if entry.original_path in cut_off:
+                    with contextlib.suppress(OSError):  # seen again on the next try
+                        _append_and_sync(manifest_fh, entry)
                 if entry.category == agent_artifacts.CAT_WORKTREE:
                     note = _connect_again(entry, safety, manifest_fh)
                 items.append(
@@ -3313,7 +3340,20 @@ def restore_batch(
                     "git_connected": False if is_worktree else None,
                 }
             )
-            _append_and_sync(manifest_fh, intent_entry)
+            try:
+                _append_and_sync(manifest_fh, intent_entry)
+            except OSError as exc:
+                # Nothing was moved. The others may be folders that are back and wait for git.
+                items.append(
+                    RestoreItemResult(
+                        original_path=entry.original_path,
+                        size_bytes=entry.size_bytes,
+                        succeeded=False,
+                        already_restored=False,
+                        error=f"not restored: it could not be recorded ({exc}). Nothing was moved",
+                    )
+                )
+                continue
 
             try:
                 if is_worktree:
@@ -3351,7 +3391,10 @@ def restore_batch(
                     path=str(entry.original_path),
                     error=str(exc),
                 )
-                _append_and_sync(manifest_fh, intent_entry.model_copy(update={"phase": "aborted"}))
+                with contextlib.suppress(OSError):  # the disk shows it: still in the vault
+                    _append_and_sync(
+                        manifest_fh, intent_entry.model_copy(update={"phase": "aborted"})
+                    )
                 items.append(
                     RestoreItemResult(
                         original_path=entry.original_path,
@@ -3374,8 +3417,16 @@ def restore_batch(
             back = intent_entry.model_copy(
                 update={"phase": "done", "restored": True, "restored_at": now_ts}
             )
-            _append_and_sync(manifest_fh, back)
+            unrecorded = None
+            try:
+                _append_and_sync(manifest_fh, back)
+            except OSError as exc:
+                # The folder is back all the same, and its pointer may lead to another worktree's
+                # entry: that is looked at below, whatever could be written here.
+                unrecorded = f"back at its place, but that could not be recorded ({exc})"
             note = _connect_worktree(back, safety, manifest_fh) if is_worktree else None
+            if unrecorded is not None:
+                note = unrecorded if note is None else f"{unrecorded}; {note}"
             items.append(
                 RestoreItemResult(
                     original_path=entry.original_path,
@@ -3388,7 +3439,10 @@ def restore_batch(
             )
     finally:
         if manifest_fh is not None:
-            _close_manifest_for_sync(manifest_fh)
+            try:
+                _close_manifest_for_sync(manifest_fh)
+            except OSError as exc:  # a full disk, told above for the item it happened at
+                logger.warning("executor.manifest_close_failed", error=str(exc))
 
     lost = {e.original_path: e for e in vault_entries if e.vault_lost_entries}
     items = [

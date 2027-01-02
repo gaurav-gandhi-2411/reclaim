@@ -9,11 +9,13 @@ from typing import Literal
 
 import structlog
 
+from reclaim import agent_artifacts
 from reclaim.executor import (
     DEFAULT_MANIFEST_PATH,
     DEFAULT_VAULT_DIR,
     QuarantineManifestEntry,
     append_manifest_entries,
+    fold_latest_manifest_entries,
     long_path,
     read_manifest_entries,
 )
@@ -280,6 +282,33 @@ def _scan(
     orphaned = [e for e in intents if e.intent_id is not None and e.intent_id not in resolved_ids]
     already_resolved = len(intents) - len(orphaned)
     return len(intents), already_resolved, orphaned
+
+
+def cut_off_worktrees(
+    manifest_path: Path, vault_dir: Path, now_ts: float
+) -> list[QuarantineManifestEntry]:
+    """Git worktrees whose folder a restore brought back without getting to the line that says so,
+    as that line would read. Without this the page offered to restore them, which then refused
+    because the folder is there, and nobody said that git does not work in it. Writes nothing."""
+    _scanned, _resolved, orphaned = _scan(manifest_path)
+    mine = [
+        e
+        for e in orphaned
+        if e.operation == "restore" and e.category == agent_artifacts.CAT_WORKTREE
+    ]
+    if not mine:
+        return []
+    known = {
+        (e.batch_id, e.original_path): e.restored
+        for e in fold_latest_manifest_entries(manifest_path)
+    }
+    return [
+        _resolving_entry(e, "completed", now_ts)
+        for e in mine
+        # An earlier try that was cut off says nothing once a later one has finished.
+        if not known.get((e.batch_id, e.original_path))
+        and _classify(e, vault_dir)[0] == "completed"
+    ]
 
 
 def compute_reconciliation(
