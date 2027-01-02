@@ -511,7 +511,7 @@
       <ul>
         <li><strong>{{ product_name }} starts in Simple mode</strong> — one button cleans safe, easy-to-identify clutter. Switch to Advanced any time for more control.</li>
         <li><strong>Safe mode is on by default.</strong> Everything is recommend/review-only: you pick what to remove, nothing is applied automatically.</li>
-        <li><strong>Deletes go to the Recycle Bin</strong> in safe mode — never a permanent delete. Restore anything from Windows' own Recycle Bin at any time, the same as if you'd deleted it yourself.</li>
+        <li><strong>What you pick goes to the Recycle Bin</strong> in safe mode. Restore it from Windows' own Recycle Bin at any time, the same as if you'd deleted it yourself. The one-click cache clean and the weekly clean are the exception: they delete caches that programs rebuild by themselves, temporary files unchanged for 7 days and crash reports at once, because a move to the Recycle Bin would free no space.</li>
         <li><strong>Some categories stay off by default</strong> (exact-duplicate detection, ML model caches, dev-environment folders) — they reach into places a false positive would hurt most.</li>
         <li>Power mode unlocks the full toolset (permanent delete for rebuildable caches, auto-apply) — it's opt-in, requires typing a confirmation phrase, and you can switch back to safe mode at any time.</li>
         <li><strong>Residual risk, stated honestly:</strong> environments and project layouts aren't universally modeled. Review what's proposed before confirming, especially anything outside the categories above.</li>
@@ -526,7 +526,7 @@
   <div id="quick-clean-dialog" class="rc-overlay" role="dialog" aria-modal="true" aria-labelledby="quick-clean-dialog-title" hidden>
     <div class="rc-overlay-panel">
       <h2 id="quick-clean-dialog-title">Clean these now?</h2>
-      <p>This sends the exact items below to {{ product_name }} — nothing else. In safe mode everything goes to the Windows Recycle Bin, never a permanent delete.</p>
+      <p>This sends the exact items below to {{ product_name }} — nothing else. In safe mode these items go to the Windows Recycle Bin.</p>
       <ul id="quick-clean-dialog-groups"></ul>
       <p><strong>Total: <span id="quick-clean-dialog-total"></span></strong></p>
       <p id="quick-clean-dialog-warning" class="rc-batch-warning" role="alert" hidden></p>
@@ -611,7 +611,7 @@
       <ul>
         <li><strong>Deterministic rules do the safe cleaning.</strong> Every category shown here (developer build artifacts, package caches, temp/browser caches, crash reports, and similar) is detected by fixed, inspectable rules — never a probability score — and every rule states the mechanism that makes it safe (e.g. "rebuilds on next <code>npm install</code>").</li>
         <li><strong>AI only ever suggests, never deletes.</strong> Anything an AI feature surfaces (similar photos, possible document drafts, screenshot bursts) is a recommendation you review — it can never reach the apply step on its own.</li>
-        <li><strong>In safe mode, everything goes to the Recycle Bin.</strong> Nothing is permanently deleted by default. Restore anything from Windows' own Recycle Bin at any time, the same as if you'd deleted it yourself — see the Quarantine &amp; Restore tab for a list of what's been moved.</li>
+        <li><strong>In safe mode, what you pick goes to the Recycle Bin.</strong> The one-click cache clean and the weekly clean are the exception: they delete caches that programs rebuild by themselves, temporary files unchanged for 7 days and crash reports at once, because a move to the Recycle Bin would free no space. Restore anything else from Windows' own Recycle Bin at any time, the same as if you'd deleted it yourself — see the Quarantine &amp; Restore tab for a list of what's been moved.</li>
         <li>Power mode (opt-in, typed confirmation required) unlocks permanent delete for rebuildable caches and the full toolset — you can switch back to safe mode at any time with no confirmation.</li>
       </ul>
       <div class="rc-dialog-actions">

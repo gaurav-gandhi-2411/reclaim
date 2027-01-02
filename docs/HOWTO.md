@@ -38,7 +38,7 @@ progress bar shows it). Afterwards Reclaim quietly prepares duplicate detection 
 ## 4. Advanced mode (button: **Switch to Advanced**, top right)
 Tabs: **Overview** (totals + Quick Clean), **Storage Treemap**, **Review Queue** (every candidate with the reason it was
 proposed), **AI Suggestions** (recommend-only, never deletes by itself), **Quarantine & Restore**, **Move to Another Drive** (section 9), **Settings**.
-"Safe mode" (top bar) is on by default: everything goes to the Recycle Bin and nothing is applied automatically.
+"Safe mode" (top bar) is on by default: what you pick goes to the Recycle Bin and nothing is applied automatically. The one-click cache clean and the weekly clean delete rebuildable caches, temporary files unchanged for 7 days and crash reports at once (ADR-0034).
 "Power mode" needs you to type a confirmation phrase and unlocks permanent delete for rebuildable caches; you can go back
 to safe mode any time without a phrase.
 
