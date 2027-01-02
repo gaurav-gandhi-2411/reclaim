@@ -905,6 +905,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **C: since 31 Dec 20:30:** about 25 GiB of new files, mostly where the app can read: test runs of other sessions in Temp (15.7), Gradle (4.2), the uv cache (3.6), projects (2.3).
   - Next: reviews of exclusions/uninstaller, then restore, then growth; full suite on the final commit; one release PR.
 
+- **2 Jan 14:05.** Release branch at `51ad998`, no PR yet.
+  - **First review of exclusions and uninstaller:** the exclusions were judged safe with gaps, the sign-in script of the test account was not. Fixed in `5365fd5` and `51ad998`: a link on the list that is pointed elsewhere during a clean now stops it (files at the new place were removed before); index rows stored through a link are tidied when its target is excluded; paths over 260 characters; a link to a network folder is refused without asking the server; the sign-in script asks who owns the port before every request.
+  - What remains there: where links lead is looked up about once a second, so a clean can still remove files for that long.
+  - 22 faults planted in these fixes. 20 caught at first count, but one of the 20 was a false hit (the test was failing anyway) and that fault changed nothing; planted again in a form that matters: caught. The other two got a deeper test, which also showed a folder being handled twice. Affected test files: 2,471 run with one failure, an old test that expected the old answer; it was changed and passes.
+  - Running: third review of the restore. Ready to start, one at a time: second review of exclusions and uninstaller (`rev-ex9`), second review of the growth view (`rev-gr4`). Then the full suite on the final commit and one release PR.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
