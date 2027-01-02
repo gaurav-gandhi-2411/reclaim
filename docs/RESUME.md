@@ -897,6 +897,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - C: lost 23 GiB between 11:52 and 12:40; 16 of them are the page file (14.2 to 30.4 GiB) after another program took 18.8 GB of memory. Own heavy work is paused while memory is short.
   - Next: the other 26 faults, commit, third review; growth review is running.
 
+- **2 Jan 13:35.** Release branch at `9fd55d1`, no PR yet.
+  - **Worktree restore (`dabe25f`):** the manifest records whether git was proven to work. 63 faults planted, 56 caught at once; five misses got tests, one doubles a safeguard, one was a needless condition. Whole restore test files: 240 passed. Third review still to come.
+  - **Ports and uninstaller (`7bab132`):** 22 faults planted, 20 caught, the other two after one new test. First review is running (together with the exclusions).
+  - **Growth view (`9fd55d1`):** the first independent review found no hole in the exclusions but rejected the figures (two slow folders could hold up all others; the rest of a divided folder could wait for ever; a renamed folder read as growth). Reworked: the parts of a folder are decided once and kept in the store. 31 faults planted, all caught. Second review still to come.
+  - **Correction:** the page file of C: shrinks without a restart (30.4 to 21.8 GiB within half an hour).
+  - **C: since 31 Dec 20:30:** about 25 GiB of new files, mostly where the app can read: test runs of other sessions in Temp (15.7), Gradle (4.2), the uv cache (3.6), projects (2.3).
+  - Next: reviews of exclusions/uninstaller, then restore, then growth; full suite on the final commit; one release PR.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
