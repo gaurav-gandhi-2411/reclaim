@@ -67,3 +67,33 @@ test("a restored batch can be tried again only while a folder is without git", (
   assert.deepEqual(button({ restored_count: 1, without_git_count: 1 }), ["Restore batch", false]);
   assert.deepEqual(button({ without_git_count: 1, can_restore: false }), ["Connect git again", true]);
 });
+
+test("an incomplete copy is told, beside a folder without git and a failure", () => {
+  const part = { ...ok, original_path: "C:/<i>p</i>", incomplete: "2 files had been deleted", note: "no git" };
+  renderRestoreFailures({ items: [part, failed("C:/held")] });
+  assert.ok(box().textContent.includes("C:/<i>p</i>: 2 files had been deleted"));
+  assert.ok(box().textContent.includes("C:/<i>p</i>: no git"));
+  assert.ok(box().textContent.includes("1 item could not be restored"));
+  assert.equal(box().querySelector("i"), null);
+});
+
+test("Connect git again asks for a restore of that batch", async () => {
+  const asked = [];
+  const before = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    asked.push([String(url), options?.method]);
+    throw new Error("stop here");
+  };
+  try {
+    renderBatchList([{
+      batch_id: "b 1", method: "vault", quarantined_at: 1, item_count: 1, bytes_total_human: "1 B",
+      restored_count: 1, without_git_count: 1, can_restore: true, restore_blocked_reason: null,
+    }]);
+    document.body.insertAdjacentHTML("beforeend", '<div id="quarantine-state"></div><div id="quarantine-content"></div>');
+    document.querySelector("#batch-list button").click();
+    await new Promise((done) => setTimeout(done, 20));
+  } finally {
+    globalThis.fetch = before;
+  }
+  assert.deepEqual(asked[0], ["/api/restore/b%201", "POST"]);
+});

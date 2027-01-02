@@ -2573,12 +2573,10 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
 
 
 def _without_git(state: AppState, entry: QuarantineManifestEntry) -> bool:
-    """Decided from the path before the folder is looked at: it can be excluded by now."""
     return (
         entry.restored
         and entry.category == agent_artifacts.CAT_WORKTREE
-        and state.safety.exclusion_match(entry.original_path, is_dir=True) is None
-        and agent_artifacts.lacks_git(entry.original_path)
+        and agent_artifacts.git_state(entry.original_path, state.safety) == "lacks git"
     )
 
 

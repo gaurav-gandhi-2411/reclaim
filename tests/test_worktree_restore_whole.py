@@ -306,6 +306,51 @@ def test_the_name_for_the_pointer_is_taken(setup: Setup) -> None:  # noqa: F811
     assert text == "from an earlier restore"
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_full_disk_never_leaves_the_folder_on_another_worktrees_entry(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    nested: bool,
+) -> None:
+    """No placeholder can be written. Inside another repository the pointer has to stay, because
+    `git clean` there would take a folder without one; the user is told, and can try again."""
+    batch, _vault, _admin = _vaulted(setup)
+    other = _other(setup)
+    if nested:
+        (setup.wt.parent / ".git").mkdir()
+
+    def full(path: Path, _data: bytes) -> None:
+        raise OSError(28, "No space left on device", str(path))
+
+    with monkeypatch.context() as m:
+        m.setattr(aa, "_write_ours", full)
+        (item,) = _restore(setup, batch).items
+    assert item.succeeded and (setup.wt / "README.md").is_file()
+    assert item.note is not None and "belongs to another worktree" in item.note
+    assert (setup.wt / ".git").exists() is nested
+    assert item.note.endswith("do not run git in it") is nested
+    (shown,) = list_quarantine_batches(_state(setup)).batches
+    assert shown.without_git_count == 1
+    (again,) = _restore(setup, batch).items  # there is space now
+    assert again.note is not None and "belongs to another worktree" in again.note
+    _back_without_git(setup)
+    _other_is_untouched(setup, other)
+    git(setup.repo, "worktree", "remove", "--force", str(other))
+    assert [i.note for i in _restore(setup, batch).items] == [None]
+    _works(setup)
+
+
+def test_an_entry_that_is_still_ours_never_loses_its_pointer(
+    setup: Setup,  # noqa: F811
+) -> None:
+    """Without a `.git` in the folder, `git worktree prune` would drop the entry, and with it a
+    commit that is nowhere else."""
+    for above in setup.wt.parents:
+        assert not (above / ".git").exists()  # else this test would say nothing
+    assert not aa._put_aside(setup.wt, lambda _p: False)
+    assert (setup.wt / ".git").is_file()
+
+
 def test_a_pointer_that_cannot_be_renamed_never_costs_the_files(
     setup: Setup,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -315,7 +360,7 @@ def test_a_pointer_that_cannot_be_renamed_never_costs_the_files(
     real = aa._rename_patiently
 
     def rename(source: Path, target: Path, *, replace: bool = False) -> None:
-        if source.name == "pointer":
+        if source.name in ("pointer", ".git"):
             raise PermissionError(13, "denied")
         real(source, target, replace=replace)
 
@@ -717,7 +762,33 @@ def test_a_folder_that_lost_its_pointer_is_not_called_connected(
     assert aa.detach_pointer(vaulted)
     (vaulted / aa.DETACHED_POINTER).unlink()
     shutil.rmtree(vaulted / aa.ADMIN_BACKUP_DIR)
-    assert "does not name" in str(aa.after_restore(vaulted, repo_excluded=lambda _p: False))
+    assert "is missing" in str(aa.after_restore(vaulted, repo_excluded=lambda _p: False))
+
+
+@pytest.mark.parametrize("gone", ["HEAD", "commondir", "gitdir"])
+def test_a_saved_copy_that_lost_a_part_builds_no_entry(
+    setup: Setup,  # noqa: F811
+    gone: str,
+) -> None:
+    """A purge that was stopped can have taken it. The repository kept an entry of no use."""
+    batch, vaulted, admin = _vaulted(setup)
+    (vaulted / aa.ADMIN_BACKUP_DIR / "admin" / gone).unlink()
+    (item,) = _restore(setup, batch).items
+    assert item.note is not None and "no longer complete" in item.note
+    assert not admin.exists()
+    _no_debris(setup)
+    assert aa.is_disconnected(setup.wt)
+
+
+def test_a_lost_pointer_is_not_blamed_on_an_exclusion(setup: Setup) -> None:  # noqa: F811
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    setup.repo.rename(setup.repo.with_name("away"))
+    _restore(setup, batch)
+    setup.repo.with_name("away").rename(setup.repo)
+    (setup.wt / ".git").unlink()
+    (setup.wt / aa.DETACHED_POINTER).unlink()
+    (item,) = _restore(setup, batch).items
+    assert item.note is not None and "is missing" in item.note and "exclu" not in item.note
 
 
 # ------------------------------------------------- the user is told, and can try again
@@ -793,20 +864,169 @@ def test_a_worktree_that_moved_on_is_not_connected_a_second_time(
     assert git(setup.wt, "branch", "--show-current").stdout.strip() == "later"
 
 
-def test_the_list_does_not_look_into_a_folder_excluded_since(
+def _excluding(s: Setup, folder: Path) -> SafetyValidator:
+    config = s.config.model_copy(deep=True)
+    config.safety.deny = [folder.as_posix()]
+    return SafetyValidator(config)
+
+
+def _content(folder: Path) -> dict[str, tuple[int, bytes | None]]:
+    return {
+        str(p.relative_to(folder)): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+        for p in folder.rglob("*")
+    }
+
+
+@pytest.mark.parametrize("placeholder", [True, False])
+@pytest.mark.parametrize("what", ["the folder", "one above it", "one in it"])
+def test_nothing_is_done_in_a_folder_excluded_since_it_was_restored(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+    placeholder: bool,
+) -> None:
+    """Another restore of the batch wrote our placeholder into it again."""
+    (setup.wt / "inner").mkdir()
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    setup.repo.rename(setup.repo.with_name("away"))
+    _restore(setup, batch)
+    setup.repo.with_name("away").rename(setup.repo)
+    if not placeholder:
+        (setup.wt / ".git").unlink()
+        shutil.rmtree(setup.wt / ".git.reclaim-none")
+    before = _content(setup.wt)
+    excluded = {"the folder": setup.wt, "one above it": setup.wt.parent}.get(
+        what, setup.wt / "inner"
+    )
+    state = _state(setup)
+    state.safety = _excluding(setup, excluded)
+    with monkeypatch.context() as m:
+        m.setattr(aa, "after_restore", lambda *_a, **_k: pytest.fail("started"))
+        if what != "one in it":  # decided from the path: not even looked at
+            m.setattr(aa, "_there", lambda _p: pytest.fail("looked"))
+            m.setattr(aa, "is_disconnected", lambda _p: pytest.fail("looked"))
+        (shown,) = list_quarantine_batches(state).batches
+        (item,) = _restore(setup, batch, state.safety).items
+    assert shown.without_git_count == 0
+    assert item.note == aa.EXCLUDED_SINCE_NOTE
+    assert _content(setup.wt) == before
+    assert [i.note for i in _restore(setup, batch).items] == [None]  # the exclusion has ended
+    _works(setup)
+
+
+def test_a_folder_that_works_is_not_walked_for_the_list(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With an exclusion set, opening the page walked every restored worktree completely."""
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    _restore(setup, batch)
+    state = _state(setup)
+    state.safety = _excluding(setup, setup.root / "unrelated")
+    monkeypatch.setattr(SafetyValidator, "exclusion_match", lambda *_a, **_k: pytest.fail("walked"))
+    (shown,) = list_quarantine_batches(state).batches
+    assert shown.without_git_count == 0
+
+
+def test_a_check_that_fails_changes_nothing_and_the_batch_goes_on(
     setup: Setup,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     batch, _vaulted_at, _admin = _vaulted(setup)
-    setup.repo.rename(setup.repo.with_name("away"))
     _restore(setup, batch)
-    state = _state(setup)
-    config = setup.config.model_copy(deep=True)
-    config.safety.deny = [setup.wt.as_posix()]
-    state.safety = SafetyValidator(config)
-    monkeypatch.setattr(aa, "lacks_git", lambda _p: pytest.fail("looked"))
-    (shown,) = list_quarantine_batches(state).batches
-    assert shown.without_git_count == 0
+
+    def broken(*_a: object, **_k: object) -> str | None:
+        raise RuntimeError("the excluded folders could not be read")
+
+    monkeypatch.setattr(SafetyValidator, "path_exclusion", broken)
+    assert aa.git_state(setup.wt, setup.safety) == "excluded"
+    assert [i.note for i in _restore(setup, batch).items] == [aa.EXCLUDED_SINCE_NOTE]
+
+
+@pytest.mark.parametrize("repository", ["open", "excluded"])
+def test_a_repository_excluded_since_is_not_looked_into(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    repository: str,
+) -> None:
+    """Our copy is still in the folder, so the entry its pointer names is looked at."""
+    (setup.wt / aa.ADMIN_BACKUP_DIR).mkdir()
+    asked: list[Path] = []
+
+    def owned(admin: Path, _folder: Path) -> bool:
+        asked.append(admin)
+        return True
+
+    monkeypatch.setattr(aa, "_admin_owned_by", owned)
+    safety = _excluding(setup, setup.repo) if repository == "excluded" else setup.safety
+    assert aa.git_state(setup.wt, safety) == "fine"
+    assert len(asked) == (0 if repository == "excluded" else 1)
+
+
+def test_a_folder_that_holds_nothing_of_ours_is_left_to_git(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Connected, and our copy is gone: whatever its entry says since is not our business."""
+    monkeypatch.setattr(aa, "_entry_of_another", lambda *_a: pytest.fail("asked"))
+    assert aa.git_state(setup.wt, setup.safety) == "fine"
+
+
+def test_an_entry_that_cannot_be_read_just_now_is_not_called_anothers(
+    setup: Setup,  # noqa: F811
+) -> None:
+    """Else another try would take the git of a worktree that works."""
+    (setup.wt / aa.ADMIN_BACKUP_DIR).mkdir()
+    (setup.repo / ".git" / "worktrees" / setup.wt.name / "gitdir").unlink()
+    assert aa.git_state(setup.wt, setup.safety) == "fine"
+
+
+@pytest.mark.parametrize(
+    ("there", "lacks"),
+    [
+        ([], False),  # nothing of ours: the user removed `.git`
+        ([aa.ADMIN_BACKUP_DIR], True),
+        ([aa.DETACHED_POINTER], True),
+        ([aa.ADMIN_BACKUP_DIR, ".git"], False),
+        ([aa.DETACHED_POINTER, ".git"], False),
+    ],
+)
+def test_what_counts_as_a_folder_without_git(tmp_path: Path, there: list[str], lacks: bool) -> None:
+    for name in there:
+        if name == aa.ADMIN_BACKUP_DIR:
+            (tmp_path / name).mkdir()
+        else:
+            (tmp_path / name).write_text("gitdir: D:/r/.git/worktrees/x", encoding="utf-8")
+    assert aa.lacks_git(tmp_path) is lacks
+
+
+def test_an_unexpected_error_while_connecting_is_told(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vaulted_at, _admin = _vaulted(setup)
+
+    def broken(*_a: object, **_k: object) -> str | None:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(aa, "after_restore", broken)
+    (item,) = _restore(setup, batch).items
+    assert item.succeeded and item.note is not None and "RuntimeError" in item.note
+
+
+def test_the_list_counts_each_folder_without_git(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch, _vaulted_at, _admin = _vaulted(setup)
+    _restore(setup, batch)
+    (line,) = [e for e in executor.read_manifest_entries(setup.manifest) if e.restored]
+    with setup.manifest.open("a", encoding="utf-8") as handle:
+        second = line.model_copy(update={"original_path": setup.root / "second"})
+        handle.write(second.model_dump_json() + "\n")
+    monkeypatch.setattr(aa, "git_state", lambda _p, _s: "lacks git")
+    (shown,) = list_quarantine_batches(_state(setup)).batches
+    assert (shown.item_count, shown.without_git_count) == (2, 2)
 
 
 def test_undo_on_the_command_line_prints_the_note(

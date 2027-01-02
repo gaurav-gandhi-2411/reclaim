@@ -42,7 +42,7 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import structlog
 
@@ -1440,8 +1440,8 @@ def _admin_tips_not_on_a_remote(admin: Path, repo: Path, run: GitRunner) -> str 
 
 
 _REPO_EXCLUDED_NOTE = (
-    "the main repository is, is inside or holds an excluded project, so git was not run there "
-    "and nothing was changed in it"
+    "the main repository is, is inside or holds an excluded project, or could not be checked for "
+    "one, so git was not run there and nothing was changed in it"
 )
 
 
@@ -1626,6 +1626,54 @@ def lacks_git(folder: Path) -> bool:
     )
 
 
+def _entry_of_another(folder: Path, skip: Callable[[Path], bool]) -> bool:
+    """The folder's own `.git` leads to an entry that says it is another worktree's: git in here
+    would change that one's index. False when it cannot be read, or `skip` says so of the
+    repository: a worktree that works must not be touched for a file that was busy just now."""
+    try:
+        text = _extended(folder / ".git").read_text(encoding="utf-8", errors="replace").strip()
+        admin = _resolve_gitdir(text, folder)
+        if admin is None or [p.name.lower() for p in list(admin.parents)[:2]] != [
+            "worktrees",
+            ".git",
+        ]:
+            return False
+        if skip(admin.parents[2]) or not (admin / "gitdir").read_bytes().strip():
+            return False
+    except OSError:
+        return False
+    return not _admin_owned_by(admin, folder)
+
+
+def git_state(folder: Path, safety: SafetyValidator) -> Literal["fine", "lacks git", "excluded"]:
+    """Whether another try should connect this restored worktree. The path is asked first: it can
+    be excluded by now, and then nothing in it is looked at. What is in it is walked only when
+    something would be done. A check that fails counts as excluded."""
+    try:
+        if safety.path_exclusion(folder, is_dir=True) is not None:
+            return "excluded"
+        if not lacks_git(folder) and not (
+            _there(folder / ADMIN_BACKUP_DIR)
+            and _entry_of_another(
+                folder, lambda r: safety.path_exclusion(r, is_dir=True) is not None
+            )
+        ):
+            return "fine"
+        if safety.exclusion_match(folder, is_dir=True) is not None:
+            return "excluded"
+    except Exception:  # the other folders of the batch or the list must follow
+        logger.warning("agent_artifacts.git_state_unknown", path=str(folder), exc_info=True)
+        return "excluded"
+    return "lacks git"
+
+
+EXCLUDED_SINCE_NOTE = (
+    "this folder is excluded, holds an excluded folder, or could not be checked for one, so "
+    "nothing was changed in it. If git does not work there, end the exclusion and run the undo "
+    "command for the same batch again"
+)
+
+
 def _pointer_of(folder: Path) -> Path | None:
     """The worktree's pointer file: `.git`, or the name `detach_pointer` gave it last."""
     pointer = folder / ".git"
@@ -1673,6 +1721,24 @@ def detach_pointer(folder: Path) -> bool:
             if kept is not None:
                 kept.unlink(missing_ok=True)
         _remove_refusing(root)
+        return False
+    return True
+
+
+def _put_aside(folder: Path, repo_excluded: Callable[[Path], bool]) -> bool:
+    """For when the placeholder cannot be written (a full disk): a pointer that leads to another
+    worktree's entry gets its other name, which needs no space. Only then: without a `.git`, git
+    would drop an entry that is still ours. And not inside another repository: git would go on to
+    that one, and `git clean` there would take the folder for loose files."""
+    assert_not_real_profile_under_pytest(folder, operation="rename the git pointer of")
+    if any(_there(above / ".git") for above in folder.parents):
+        return False
+    if not _entry_of_another(folder, repo_excluded):
+        return False
+    try:
+        aside = next(n for n in _detached_names(folder) if not _there(n))
+        _rename_patiently(_extended(folder / ".git"), _extended(aside))
+    except (OSError, StopIteration):
         return False
     return True
 
@@ -1751,7 +1817,7 @@ def after_restore(
         note = f"restored, but the git admin dir could not be put back ({exc})"
     if (restored / ADMIN_BACKUP_DIR).is_dir():
         note += f"; the saved admin data stays in {ADMIN_BACKUP_DIR}\\"
-    if not detach_pointer(restored):
+    if not detach_pointer(restored) and not _put_aside(restored, repo_excluded):
         return f"{note}. Its .git pointer could NOT be renamed: do not run git in it"
     pointer = _pointer_of(restored)
     if pointer is None:
@@ -1769,10 +1835,12 @@ class _NotConnectedError(Exception):
 def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bool]) -> _Entry:
     """Which entry the folder needs, from its pointer and our saved copy. Writes nothing."""
     pointer = _pointer_of(restored)
-    named = None
-    if pointer is not None:
-        text = _extended(pointer).read_text(encoding="utf-8", errors="replace").strip()
-        named = _resolve_gitdir(text, restored)
+    if pointer is None:
+        raise _NotConnectedError(
+            "restored, but the .git pointer that names its worktree entry is missing"
+        )
+    text = _extended(pointer).read_text(encoding="utf-8", errors="replace").strip()
+    named = _resolve_gitdir(text, restored)
     backup = restored / ADMIN_BACKUP_DIR
     saved: Path | None = None
     roots: list[str] = []
@@ -1811,8 +1879,9 @@ def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bo
         raise _NotConnectedError(f"restored, but {_REPO_EXCLUDED_NOTE}")
     if repo_excluded(restored):  # `repair <restored>` makes git touch the worktree itself too
         raise _NotConnectedError(
-            "restored, but the restored worktree is, is inside or holds an excluded project, so "
-            "git was not run and nothing was changed in the repository"
+            "restored, but the restored worktree is, is inside or holds an excluded project, or "
+            "could not be checked for one, so git was not run and nothing was changed in the "
+            "repository"
         )
     if not (repo / ".git").is_dir():
         raise _NotConnectedError(f"restored, but the repository is no longer at {repo}")
@@ -1832,6 +1901,12 @@ def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bo
         raise _NotConnectedError("restored, but the saved admin path is not inside that repository")
     if named is None or not _posix_eq(named, admin):
         raise _NotConnectedError("restored, but its .git pointer does not name its saved entry")
+    if saved is not None and not all(_there(saved / n) for n in ("HEAD", "commondir", "gitdir")):
+        # A purge that was stopped can have taken a part. Git cannot use an entry without these.
+        raise _NotConnectedError(
+            "restored, but our saved copy of its git data is no longer complete, so nothing was "
+            "written into the repository"
+        )
     return _Entry(repo, admin, saved)
 
 
@@ -1845,7 +1920,9 @@ def _connect(restored: Path, entry: _Entry, run: GitRunner) -> str | None:
     )
     if not os.path.lexists(admin):
         if entry.saved is None:
-            raise _NotConnectedError(f"restored, but git has removed its entry {admin} meanwhile")
+            raise _NotConnectedError(
+                f"restored, but its entry {admin} is no longer there, and neither is a saved copy"
+            )
         _build_entry(entry, entry.saved)
     elif not entry.is_of(restored):
         # Not the entry we removed: `git worktree add` reused the freed admin name for ANOTHER

@@ -3184,10 +3184,13 @@ def restore_batch(
 
             if entry.restored:
                 note = None
-                if entry.category == agent_artifacts.CAT_WORKTREE and agent_artifacts.lacks_git(
-                    entry.original_path
-                ):  # the files came back then, git could not be connected
-                    note = _connect_worktree(entry.original_path, safety)
+                if entry.category == agent_artifacts.CAT_WORKTREE:
+                    # The files came back then; git may not have been connected.
+                    state = agent_artifacts.git_state(entry.original_path, safety)
+                    if state == "lacks git":
+                        note = _connect_worktree(entry.original_path, safety)
+                    elif state == "excluded":
+                        note = agent_artifacts.EXCLUDED_SINCE_NOTE
                 items.append(
                     RestoreItemResult(
                         original_path=entry.original_path,
