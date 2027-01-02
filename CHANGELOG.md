@@ -18,6 +18,9 @@ regenerable-cache list, in safe mode, without a review step and not through the 
 - **Excluded folders in Settings** (ADR-0059): add a folder by its path, or remove one. A change
   counts at once, also for a clean, a move or a scan that is already running. Network folders are
   refused, and the page says so.
+- **Growth no folder accounts for** (ADR-0061): "What changed" shows the part of a drive's growth
+  that no folder measured in the window explains as a row of its own, with the folders that have
+  no figure yet and the areas the app cannot see. `reclaim growth report` prints it too.
 
 ### Security
 

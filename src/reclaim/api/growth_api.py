@@ -158,13 +158,24 @@ def build_growth_response(
     in_scope = series
     if volume is not None:
         in_scope = {p: k for p, k in series.items() if growth.is_within(growth.norm(p), root)}
+    older_found = growth.older_growth(in_scope, _WINDOW_S[window], now, slack_s, view_end_age_s)
     older = [
         GrowthOlderRowOut(
             **shown(o.row).model_dump(),
             measured_from=datetime.fromtimestamp(o.start, UTC).isoformat(),
             measured_to=datetime.fromtimestamp(o.end, UTC).isoformat(),
         )
-        for o in growth.older_growth(in_scope, _WINDOW_S[window], now, slack_s, view_end_age_s)
+        for o in older_found
+    ]
+    # ADR-0061: the part of a volume's growth that no folder measured in the window accounts for
+    # is a row of its own instead of a gap; the page ranks it with the folders by size.
+    shown_volumes = {growth.norm(v.volume) for v in volumes}
+    unseen = [
+        _unseen_row(u, window)
+        for u in growth.unseen_growth(
+            report, series, older_found, _WINDOW_S[window], now, slack_s, view_end_age_s
+        )
+        if growth.norm(u.volume) in shown_volumes
     ]
 
     excluded = 0
@@ -180,6 +191,7 @@ def build_growth_response(
         volumes=volumes,
         rows=rows,
         older_rows=older,
+        unseen_rows=unseen,
         excluded_aggregate=GrowthExcludedOut(label="Excluded projects", bytes=excluded),
         anomalies=_anomalies(series, volume, now, state.config),
         cause_line=growth_alerts.recent_growth_line(
@@ -190,6 +202,31 @@ def build_growth_response(
             window_h=round(_WINDOW_S[window] / 3600),
             max_end_age_h=cfg.view_max_end_age_h,
         ),
+    )
+
+
+_WINDOW_WORDS: dict[str, str] = {"1d": "the last day", "7d": "the last 7 days"}
+
+UNSEEN_LOOKS = (
+    "The app does not look into excluded folders, folders it cannot read, System Volume "
+    "Information or other Windows accounts."
+)
+
+
+def _unseen_row(u: growth.Unseen, window: Window) -> GrowthRowOut:
+    note = UNSEEN_LOOKS
+    if u.not_measured:
+        note += f" No figure for {_WINDOW_WORDS[window]} yet: {', '.join(u.not_measured)}."
+    return GrowthRowOut(
+        path=u.volume,
+        label=f"{u.volume} not in any folder measured over {_WINDOW_WORDS[window]}",
+        kind="unseen",
+        project="",
+        session="",
+        growth_bytes=u.growth,
+        partial=False,
+        review_link=None,
+        note=note,
     )
 
 

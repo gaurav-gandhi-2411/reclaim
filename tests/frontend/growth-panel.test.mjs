@@ -239,3 +239,25 @@ test("the longer list is hidden when it is empty, and shown when it is all there
   await loadGrowthPanel();
   assert.equal(document.getElementById("growth-content").hidden, true);
 });
+
+test("the growth no measured folder accounts for is a row of its own, with its note as text", async () => {
+  const unseen = {
+    path: "C:\\",
+    label: "C:\\ not in any folder measured over the last day",
+    kind: "unseen",
+    project: "",
+    session: "",
+    growth_bytes: 2 * GIB,
+    partial: false,
+    review_link: null,
+    note: "The app does not look into excluded folders. No figure yet: <b>Docker</b>.",
+  };
+  globalThis.fetch = async () => reply({ ...BODY, unseen_rows: [unseen] }); // ranked by size
+  await loadGrowthPanel();
+  assert.equal(rows().length, 3);
+  const row = rows()[1];
+  assert.ok(row.classList.contains("rc-growth-unseen"));
+  assert.match(row.querySelector(".rc-growth-note").textContent, /<b>Docker<\/b>/); // text only
+  assert.equal(row.querySelector("a"), null); // nothing to review
+  assert.equal(rows()[0].querySelector(".rc-growth-note"), null);
+});

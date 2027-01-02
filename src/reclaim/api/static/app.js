@@ -685,6 +685,14 @@ function renderGrowthRows(rows, list = document.getElementById("growth-rows")) {
         "The latest size of this folder was cut off by the snapshot's time budget, so its growth may be understated.";
       li.appendChild(partial);
     }
+    if (row.note) {
+      // ADR-0061: the "unseen" row says where the rest of the growth can be.
+      li.classList.add("rc-growth-unseen");
+      const note = document.createElement("span");
+      note.className = "rc-growth-note";
+      note.textContent = row.note;
+      li.appendChild(note);
+    }
     const link = reviewLinkElement(row);
     if (link) li.appendChild(link);
     list.appendChild(li);
@@ -947,7 +955,9 @@ async function loadGrowthPanel() {
     contentEl.hidden = false;
     const windowLabel = GROWTH_WINDOW_LABEL[windowAtStart];
     renderGrowthVolumes(data.volumes, windowLabel);
-    renderGrowthRows(data.rows);
+    // ADR-0061: growth no measured folder accounts for is ranked with the folders by size.
+    const unseen = data.unseen_rows ?? [];
+    renderGrowthRows([...data.rows, ...unseen].sort((a, b) => b.growth_bytes - a.growth_bytes));
     renderOlderGrowth(older);
     const excluded = document.getElementById("growth-excluded");
     excluded.textContent =

@@ -1573,6 +1573,7 @@ html[data-mode="simple"] #simple-view {
 
 .rc-growth-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: var(--rc-space-3);
   padding: var(--rc-space-2) 0;
@@ -1596,6 +1597,13 @@ html[data-mode="simple"] #simple-view {
 }
 
 .rc-growth-period {
+  font-size: var(--rc-text-xs);
+  color: var(--rc-text-muted);
+}
+
+/* ADR-0061: the note of the "unseen" row takes a line of its own under the figure. */
+.rc-growth-note {
+  flex-basis: 100%;
   font-size: var(--rc-text-xs);
   color: var(--rc-text-muted);
 }

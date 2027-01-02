@@ -98,6 +98,7 @@ def test_window_report_contract(tmp_path: Path) -> None:
         "volumes",
         "rows",
         "older_rows",
+        "unseen_rows",  # ADR-0061
         "excluded_aggregate",
         "anomalies",
         "cause_line",

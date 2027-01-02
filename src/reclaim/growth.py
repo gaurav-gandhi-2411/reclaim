@@ -1418,6 +1418,55 @@ def older_growth(
     return [found[r.path] for r in contributors([o.row for o in found.values()], OLDER_MAX_ROWS)]
 
 
+UNSEEN_MAX_NAMES = 5
+
+
+@dataclass(frozen=True)
+class Unseen:
+    """ADR-0061: what no folder measured in the window accounts for, on one volume, with the
+    biggest folders of that volume that have no figure for the window (never measured in full
+    first). A row of its own, so the volume's figure and the list add up."""
+
+    volume: str
+    growth: int
+    not_measured: tuple[str, ...]
+
+
+def unseen_growth(
+    report: GrowthReport,
+    series: Mapping[str, KeySeries],
+    older: Sequence[OlderRow],
+    window_s: float,
+    now: float,
+    max_start_slack_s: float | None,
+    max_end_age_s: float | None,
+) -> list[Unseen]:
+    """Reads only what `growth_report` read. `series` must already be without excluded keys
+    (`hide_excluded`): no name of an excluded folder is ever given here."""
+    told = {norm(o.row.path) for o in older}  # listed with a period of their own already
+    out: list[Unseen] = []
+    for v in report.volumes:
+        if v.status != "ok" or v.not_attributed <= 0:
+            continue
+        root = norm(v.volume.rstrip("\\/") + "\\")
+        missing: list[tuple[int, int, str]] = []  # (never measured first, last size, label)
+        for ks in series.values():
+            r = ks.root
+            if r.kind not in ("toplevel", "cache", "part") or norm(r.path) in told:
+                continue
+            if not is_within(norm(r.path), root):
+                continue
+            found = window_growth(ks.points, now, window_s, max_start_slack_s, max_end_age_s)
+            if found is not None:
+                continue
+            last = ks.points[-1][1] if ks.points else -1
+            missing.append((0 if ks.points else 1, last, r.label))
+        missing.sort(reverse=True)
+        names = tuple(label for _never, _size, label in missing[:UNSEEN_MAX_NAMES])
+        out.append(Unseen(v.volume, v.not_attributed, names))
+    return out
+
+
 @dataclass(frozen=True)
 class AnomalyConfig:
     abs_floor: int = 5 * GIB

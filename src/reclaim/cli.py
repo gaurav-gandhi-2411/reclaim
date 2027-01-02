@@ -1608,9 +1608,11 @@ def _run_growth(args: argparse.Namespace) -> int:
         end_age_s = config.growth.view_max_end_age_h * 3600.0
         report = growth.growth_report(series, window_s, now, slack_s, end_age_s)
         older = growth.older_growth(series, window_s, now, slack_s, end_age_s)
+        unseen = growth.unseen_growth(report, series, older, window_s, now, slack_s, end_age_s)
     if args.json:
         out = dataclasses.asdict(report)
         out["older_rows"] = [dataclasses.asdict(o) for o in older]
+        out["unseen"] = [dataclasses.asdict(u) for u in unseen]
         print(json.dumps(out, indent=2))  # noqa: T201
         return 0
     print(f"{COMMAND_NAME} growth report: window={args.window}")  # noqa: T201
@@ -1630,6 +1632,12 @@ def _run_growth(args: argparse.Namespace) -> int:
         )
     for row in report.rows[:15]:
         print(f"  {growth.fmt_gib(row.growth):>12}  {row.label}  ({row.path})")  # noqa: T201
+    for u in unseen:  # ADR-0061: what no folder measured in the window accounts for
+        where = f"{u.volume} not in any folder measured in the window"
+        print(f"  {growth.fmt_gib(u.growth):>12}  {where}")  # noqa: T201
+        if u.not_measured:
+            names = ", ".join(u.not_measured)
+            print(f"                no figure for the window yet: {names}")  # noqa: T201
     if older:
         print("  measured over another period, each folder on its own (not added to the sums):")  # noqa: T201
     for o in older:

@@ -1048,6 +1048,8 @@ class GrowthRowOut(BaseModel):
     # Relative URL of the existing review-queue query for this row's category, or None when no
     # category owns the folder. There is no per-path filter and no deep-linkable review route.
     review_link: str | None
+    # ADR-0061, kind "unseen" only: where the rest of the volume's growth can be.
+    note: str | None = None
 
 
 class GrowthOlderRowOut(GrowthRowOut):
@@ -1089,6 +1091,9 @@ class GrowthResponse(BaseModel):
     rows: list[GrowthRowOut]
     # Never added to `attributed_bytes`: every row has a period of its own.
     older_rows: list[GrowthOlderRowOut] = []
+    # ADR-0061: per volume, the growth that no folder measured in the window accounts for, with
+    # the folders that have no figure for the window in its note. Kind "unseen".
+    unseen_rows: list[GrowthRowOut] = []
     excluded_aggregate: GrowthExcludedOut
     anomalies: list[GrowthAnomalyOut]
     # The system drive's growth in one sentence, worded by the same rule as the alerts (ADR-0050);
