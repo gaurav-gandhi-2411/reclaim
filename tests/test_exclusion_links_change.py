@@ -207,6 +207,26 @@ def test_a_link_to_the_network_is_refused_without_asking_the_server(
     assert asked == []
 
 
+@pytest.mark.parametrize(
+    "volume",
+    [
+        "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\",
+        "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume7\\",
+    ],
+)
+def test_a_folder_where_a_disk_of_this_pc_is_mounted_is_not_a_network_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, volume: str
+) -> None:
+    """rev-ex10 L2: a mount point's target has no drive letter, and it is still on this PC."""
+    config_path, link = tmp_path / "config.toml", tmp_path / "mounted"
+    _junction(link, _folder(tmp_path, "stands for the second disk"))
+    _write_config(config_path, _deny(tmp_path / "another"))
+    real = os.readlink
+    monkeypatch.setattr(os, "readlink", lambda p: volume if str(p).endswith("mounted") else real(p))
+    assert not exclusion_locations.leads_to_network(link.as_posix() + "/photos")
+    assert add_excluded_folder(config_path, str(link)).changed
+
+
 def test_a_folder_on_a_network_drive_is_not_looked_up_when_it_is_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -238,3 +258,49 @@ def test_removing_a_link_that_nothing_else_covers_says_where_it_leads(tmp_path: 
     answer = client.post(f"{URL}/remove", json={"entry": link.as_posix()}).json()
 
     assert (answer["covered_by"], answer["real_place"]) == (None, str(real))
+
+
+def _own_row(db: Path, folder: Path) -> None:
+    """A row for the folder itself, as a scan of the folder above it writes one."""
+    from reclaim.index import ScanIndex
+
+    text = folder.as_posix()
+    row = (text, 0, 1.0, 1.0, "", 16, 0, 0, 1, 0, 0, None, 0, 1.0, folder.name, text.lower())
+    with ScanIndex(db) as index:
+        index.upsert_rows([(*row, 0, 0, 0, None, 0, None, None)])
+
+
+def test_a_scan_root_with_a_row_of_its_own_is_asked_where_it_leads(tmp_path: Path) -> None:
+    """rev-ex10 A7: the root of the scan has a row, so it is not only the parent of rows."""
+    from reclaim.excluded_rows import collapse_excluded_rows
+    from reclaim.index import ScanIndex
+
+    client, _ = _app(tmp_path)
+    target = tmp_path / "disk" / "photos"
+    _old_files(target / "secretname", 2)
+    way = tmp_path / "way"
+    _junction(way, target)
+    _scan(client, way)
+    db = tmp_path / "db" / "index.sqlite3"
+    _own_row(db, way)
+    with ScanIndex(db) as index:
+        collapse_excluded_rows(index, [target.as_posix()])
+        left = [path for path, _ in index.iter_paths()]
+    assert left == [way.as_posix()]  # the one row of the excluded folder, nothing named in it
+
+
+def test_an_empty_root_that_leads_to_an_excluded_folder_becomes_its_one_row(tmp_path: Path) -> None:
+    """rev-ex10 A8: nothing below it, and still not the excluded folder's row yet."""
+    from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
+    from reclaim.index import ScanIndex
+
+    target = _folder(tmp_path, "photos")
+    way = tmp_path / "way"
+    _junction(way, target)
+    db = tmp_path / "i.sqlite3"
+    _own_row(db, way)
+    with ScanIndex(db) as index:
+        assert rows_inside_excluded(index, [target.as_posix()]) == {way.as_posix(): 0}
+        collapse_excluded_rows(index, [target.as_posix()])
+        assert set(index.excluded_aggregates()) == {way.as_posix().lower()}
+        assert rows_inside_excluded(index, [target.as_posix()]) == {}  # done once

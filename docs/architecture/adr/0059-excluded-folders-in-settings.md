@@ -163,3 +163,32 @@ its stored key and its approval files:
 - **A new `[exclusions] folders` key:** clearer in the file, but lost after a rollback.
 - **A file of its own:** two places to read, and every reader has to know both.
 - **Ask the user to restart:** leaves a window in which the folder is still scanned or cleaned.
+
+## Addendum (2027-01-02): second review of the links, the test build and the sign-in script
+
+An independent review (rev-ex10, export of `51ad998`) with 29 planted faults and probes.
+
+- **Fixed.** The sign-in script took any `reclaim.exe` below `$env:LOCALAPPDATA` for its own
+  account's app; elevated, Windows gives the path of another account's process, and the variable
+  can be set to it. Now the owner's SID must be this account's, the folder is the known folder, and
+  the script refuses to run elevated. The task it starts is named after `[Environment]::UserName`,
+  not `$env:USERNAME`. A link whose target is a disk of this PC mounted in a folder
+  (`\\?\Volume{...}`, `GLOBALROOT`) was refused as a network folder; it is local.
+- **Tests added for faults the review's file list missed.** A scan root with a row of its own, and
+  an empty one, leading to an excluded folder (A7, A8); 5,000 names never give a test build a port
+  below 8430 (B3). A12 (no time check between two files) is caught by 11 tests of
+  `test_clean_time_limit.py`, which the review did not run.
+- **Corrected, not changed.** Link lookups are repeated after at most 1 s while one costs under 1 s,
+  so their share of a run can reach cost / (cost + 1 s): 44% at 0.8 s. The comment said about 5%.
+  Kept on purpose: a junction on the list pointed elsewhere during a clean is protected within a
+  second; a slow lookup only makes the clean slower, and the time limit stops it for the next run.
+- **Known limit.** Rows stored through a junction that is pointed elsewhere before its old target is
+  excluded keep their names until that folder is scanned again: the index does not record where a
+  scan root led when it was scanned. Nothing is deleted there (a delete asks where the path leads
+  at that moment); only names show in the index and the treemap. Recording it needs a column in
+  `completed_scan_roots`, a migration: left for later.
+- **Known, older, unchanged.** The sign-in script hard-codes the real app's uninstall key and
+  process names; for a test build every request is refused, so it fails closed. `serve` opens the
+  browser before it knows the port is free. The uninstaller ends the app by image name, after it has
+  allowed the uninstall.
+

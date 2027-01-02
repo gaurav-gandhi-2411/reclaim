@@ -64,10 +64,24 @@ if ([Environment]::UserName -ne 'ReclaimSmokeTest') { throw "This runs only in t
 if (Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue) {
     throw "Port 8420 is in use, perhaps by another account's Reclaim. Close its dashboard first. Nothing was changed."
 }
+# Elevated, Windows gives the path of another account's process too, and that account's app could
+# be taken for this one's (rev-ex10 M2). The script needs no administrator rights.
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "Run this without administrator rights. Nothing was changed."
+}
+function Get-ProcessOwnerSid([int]$Id) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId = $Id" -ErrorAction SilentlyContinue
+    if ($p) { (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid }
+}
 function Get-OwnApp {
-    # Only this account's copy: Windows gives no path for another account's process.
+    # Only this account's copy: run by this account (asked of Windows, not of a variable anyone can
+    # set), from this account's own program folder (the known folder, not $env:LOCALAPPDATA).
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
     Get-Process -Name 'reclaim' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith("$env:LOCALAPPDATA\", [StringComparison]::OrdinalIgnoreCase) }
+        Where-Object { $_.Path -and $_.Path.StartsWith("$local\", [StringComparison]::OrdinalIgnoreCase) } |
+        Where-Object { (Get-ProcessOwnerSid $_.Id) -eq $sid }
 }
 # Another account can open its dashboard at any time after the check above. So every request asks
 # first who answers on the port. A function of this name comes before the cmdlet: none can miss it.
@@ -615,7 +629,8 @@ Write-Log "    exercises 'does Task Scheduler fire it at all', NOT the CWD-indep
 # collision scenario, not a synthetic one. Asserting on it here converts BE1's previously
 # structural-only claim ("a different username produces a different task name, so no two
 # accounts can ever collide, by construction") into an actual second live data point.
-$taskName = "Reclaim Disk Space Check ($env:USERNAME)"
+# The account name from Windows, not $env:USERNAME, a variable anyone can set (rev-ex10 L3).
+$taskName = "Reclaim Disk Space Check ($([Environment]::UserName))"
 Write-Log "[BF1] Expecting task name '$taskName' (per-account, BE1) -- NOT the old shared"
 Write-Log "  'Reclaim Disk Space Check' name, which BE1's install-time migration should have"
 Write-Log "  removed if this account ever held it."

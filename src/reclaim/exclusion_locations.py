@@ -17,8 +17,13 @@ from collections.abc import Iterable, Sequence
 
 _WILDCARDS = "*?["
 _DRIVE_REMOTE = 4
-# The locations are looked up again whenever this much time per unit of lookup cost has passed, so
-# that they never take more than about 5% of a run, and normally after `_MAX_AGE_S` at the latest.
+# The locations are looked up again after 20 times what the last lookup cost, but after
+# `_MAX_AGE_S` at the latest while one lookup costs less than that. So their share of a run is
+# under 5% when a lookup costs under 0.05 s (6 ms for 16 entries on D:, 2 Jan 2027), and up to
+# cost / (cost + 1 s) between 0.05 s and 1 s: 17% at 0.2 s, 44% at 0.8 s (rev-ex10 M3). That is
+# chosen: a junction on the list pointed elsewhere during a clean is protected within a second.
+# A slow lookup makes a clean slower, and the time limit then stops it and the next run goes on.
+# Above 1 s a lookup waits for something gone (a dead server): then 20 times the cost, about 5%.
 _AGE_PER_COST = 20.0
 _MAX_AGE_S = 1.0
 _MAX_STEPS = 32  # of a link that leads to a link; Windows itself stops at 63
@@ -81,6 +86,8 @@ def _steps(folder: str) -> list[str]:
             except (OSError, ValueError):
                 return out
             target = os.path.normpath(target).removeprefix("\\\\?\\").replace("\\", "/")
+            if target.lower().startswith(("volume{", "globalroot/")):
+                return out  # a disk of this PC mounted in a folder (rev-ex10 L2): not a share
             if target[1:2] != ":":  # a share
                 return [*out, "//" + target.removeprefix("UNC/").lstrip("/")]
             current = "/".join([target.rstrip("/"), *parts[n:]])

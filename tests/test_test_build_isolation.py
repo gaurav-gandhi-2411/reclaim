@@ -316,6 +316,13 @@ def test_a_test_build_has_a_port_of_its_own() -> None:
     assert Identity("Codename").may_listen_on(ports["Codename"])
 
 
+def test_no_name_gives_a_test_build_the_installed_apps_port_or_its_neighbours() -> None:
+    """rev-ex10 B3: a few sample names could miss a range that starts at 8420; 5,000 cannot."""
+    ports = {Identity(f"Testbuild{i}").dashboard_port for i in range(5000)}
+    assert min(ports) >= 8430 and max(ports) < 8530
+    assert len(ports) == 100  # the whole range is used, so its ends are really tested
+
+
 _LISTENING = """
 import socket, sys, threading, time
 import uvicorn
@@ -400,6 +407,15 @@ def test_the_login_check_runs_only_in_the_test_account_and_on_a_free_port(tmp_pa
     assert done.returncode != 0 and "went on" not in done.stdout
 
 
+# This account's program folder as Windows knows it; the script does not read $env:LOCALAPPDATA.
+_KNOWN = "$([Environment]::GetFolderPath('LocalApplicationData'))"
+# Who runs which process, as Windows would say: 3 and 4 are this account's, 5 is another's.
+_OWNERS = """function Get-ProcessOwnerSid([int]$Id) {
+        if ($Id -in 3, 4) { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+        elseif ($Id -eq 5) { 'S-1-5-21-1-2-3-1001' }
+    }"""
+
+
 def _login_check(tmp_path: Path, fakes: str, start: str, end: str, then: str) -> str:
     """Runs one piece of the script, `start` up to `end`, behind made-up Windows answers."""
     text = (_ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1").read_text("utf-8-sig")
@@ -452,8 +468,9 @@ def test_the_login_check_sends_nothing_to_another_accounts_app(
     fakes = f"""function Get-NetTCPConnection {{ {listening} }}
     function Get-Process {{
         [pscustomobject]@{{ Id = 1; Path = $null }}
-        [pscustomobject]@{{ Id = 3; Path = "$env:LOCALAPPDATA\\Programs\\x\\reclaim.exe" }}
+        [pscustomobject]@{{ Id = 3; Path = "{_KNOWN}\\Programs\\x\\reclaim.exe" }}
     }}
+    {_OWNERS}
     """
     with http.server.HTTPServer(("127.0.0.1", 0), Answer) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -498,12 +515,14 @@ def test_the_sign_in_script_ends_only_its_own_accounts_app(tmp_path: Path) -> No
     code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
     assert not [line for line in code if "taskkill" in line.lower()]
     # Another account's process: no path. Another program of this account: another folder.
-    fakes = """function Get-Process {
-        [pscustomobject]@{ Id = 1; Path = $null }
-        [pscustomobject]@{ Id = 2; Path = 'C:\\Users\\other\\AppData\\Local\\x\\reclaim.exe' }
-        [pscustomobject]@{ Id = 3; Path = "$env:LOCALAPPDATA\\Programs\\x\\reclaim.exe" }
-        [pscustomobject]@{ Id = 4; Path = "$env:LOCALAPPDATA-2\\x\\reclaim.exe" }
-    }
+    fakes = f"""function Get-Process {{
+        [pscustomobject]@{{ Id = 1; Path = $null }}
+        [pscustomobject]@{{ Id = 2; Path = 'C:\\Users\\other\\AppData\\Local\\x\\reclaim.exe' }}
+        [pscustomobject]@{{ Id = 3; Path = "{_KNOWN}\\Programs\\x\\reclaim.exe" }}
+        [pscustomobject]@{{ Id = 4; Path = "{_KNOWN}-2\\x\\reclaim.exe" }}
+        [pscustomobject]@{{ Id = 5; Path = "{_KNOWN}\\Programs\\y\\reclaim.exe" }}
+    }}
+    {_OWNERS}
     """
     script = tmp_path / "own.ps1"
     script.write_text(fakes + own + "(Get-OwnApp).Id\n", encoding="utf-8")
@@ -514,7 +533,7 @@ def test_the_sign_in_script_ends_only_its_own_accounts_app(tmp_path: Path) -> No
         timeout=60,
         check=False,
     )
-    assert done.stdout.split() == ["3"], done.stderr
+    assert done.stdout.split() == ["3"], done.stderr  # 4: another folder, 5: another account
 
 
 @pytest.mark.parametrize("name", ["reclaim", "RECLAIM", "Reclaim ", "Re claim", "", "A-b"])
@@ -678,3 +697,73 @@ def test_the_compiler_refuses_what_could_reach_the_installed_app(
     output = done.stdout + done.stderr
     assert (done.returncode == 0) is (refused is None), output
     assert refused is None or refused in output, output
+
+
+def test_the_login_check_sends_nothing_when_the_program_folder_variable_is_set_to_another_account(
+    tmp_path: Path,
+) -> None:
+    """rev-ex10 M2: elevated, Windows gives the path of another account's process, and
+    LOCALAPPDATA is a variable anyone can set. Neither makes that app this account's own."""
+    got: list[str] = []
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            got.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"answer": "yes"}')
+
+        def log_message(self, *_args: object) -> None: ...
+
+    other = "C:\\Users\\SomeoneElse\\AppData\\Local"
+    fakes = f"""$env:LOCALAPPDATA = '{other}'
+    function Get-NetTCPConnection {{ [pscustomobject]@{{ OwningProcess = 7 }} }}
+    function Get-Process {{
+        [pscustomobject]@{{ Id = 7; Path = '{other}\\Programs\\x\\reclaim.exe' }}
+    }}
+    {_OWNERS}
+    """
+    with http.server.HTTPServer(("127.0.0.1", 0), Answer) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        ask = (
+            f'(Invoke-RestMethod -Uri "http://127.0.0.1:{server.server_port}/api/apply" '
+            "-Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 10 "
+            "-ErrorAction Stop).answer\n"
+        )
+        said = _login_check(tmp_path, fakes, "function Get-OwnApp", "# Exclusions fail closed", ask)
+        server.shutdown()
+    assert got == [] and "Nothing was sent." in said, said
+
+
+def test_the_login_check_refuses_administrator_rights_before_it_asks_about_any_app() -> None:
+    text = (_ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1").read_text("utf-8-sig")
+    refusal = text.index('throw "Run this without administrator rights. Nothing was changed."')
+    port = text.index("if (Get-NetTCPConnection -LocalPort 8420 -State Listen")
+    assert port < refusal < text.index("function Get-OwnApp") < text.index("Assert-NotExcluded $")
+    assert "IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)" in text[port:refusal]
+
+
+def test_the_task_the_login_check_starts_is_named_after_the_account_windows_says(
+    tmp_path: Path,
+) -> None:
+    """rev-ex10 L3: not after $env:USERNAME."""
+    text = (_ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1").read_text("utf-8-sig")
+    code = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    assert not [ln for ln in code if "$env:USERNAME" in ln]
+    start = text.index("$taskName = ")
+    line = text[start : text.index("\n", start)]
+    script = tmp_path / "task.ps1"
+    script.write_text(line + "\nWrite-Output $taskName\n", encoding="utf-8")
+    done = subprocess.run(  # noqa: S603 -- a fixed command on a script written above
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],  # noqa: S607
+        env={**os.environ, "USERNAME": "SomeoneElse"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert "SomeoneElse" not in done.stdout and done.stdout.startswith(
+        "Reclaim Disk Space Check ("
+    ), done.stderr

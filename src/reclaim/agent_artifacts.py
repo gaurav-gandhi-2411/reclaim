@@ -2084,6 +2084,7 @@ def _leads_home(restored: Path, repo_excluded: Callable[[Path], bool]) -> bool:
 
 def drop_copy(restored: Path) -> str | None:
     """Git is proven to work: our copy goes, first under another name in one step."""
+    require_loaded("remove our copy of git's folder")  # it lists the copy before removing it
     assert_not_real_profile_under_pytest(restored, operation="remove a git admin copy from")
     copy, done = restored / ADMIN_BACKUP_DIR, restored / ADMIN_DONE_DIR
     try:
