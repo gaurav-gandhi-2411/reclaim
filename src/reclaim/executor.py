@@ -391,6 +391,10 @@ class QuarantineManifestEntry(BaseModel):
     # The entry stays vaulted and restorable, but is no longer whole.
     vault_lost_entries: int = 0
     vault_lost_bytes: int = 0
+    # Only for a restored git worktree. False from before the folder is moved until git is proven
+    # to work in it, so a restore that is cut off, or fails in any way, stays visible. None: not a
+    # worktree, or restored by a version that did not record it.
+    git_connected: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3065,16 +3069,62 @@ def resolve_restorable_entries(
     return vault_entries, direct_delete_entries, recycle_bin_entries
 
 
-def _connect_worktree(restored: Path, safety: SafetyValidator) -> str | None:
+def _connect_worktree(
+    entry: QuarantineManifestEntry, safety: SafetyValidator, manifest_fh: TextIO
+) -> str | None:
+    """Connect git in a restored worktree, and record it once it is proven. `entry` is the line
+    that says the folder is back. Every other end leaves a note and the record as it was."""
+    restored = entry.original_path
+    guard = agent_artifacts.repo_guard(safety)
+    connected = False
     try:
-        note = agent_artifacts.after_restore(
-            restored, repo_excluded=agent_artifacts.repo_guard(safety)
-        )
+        note = agent_artifacts.after_restore(restored, repo_excluded=guard)
+        connected = agent_artifacts.git_works(restored, repo_excluded=guard)
     except Exception as exc:  # the files are back, and the rest of the batch must follow
         note = f"restored, but git could not be connected ({type(exc).__name__})"
+    if not connected and note is None:
+        note = agent_artifacts.UNPROVEN_NOTE
     if note is not None:
         logger.warning("executor.agent_worktree_repair_note", path=str(restored), note=note)
-    return note
+    return _record_git(entry, connected, manifest_fh) or note
+
+
+def _record_git(entry: QuarantineManifestEntry, connected: bool, manifest_fh: TextIO) -> str | None:
+    if entry.git_connected is connected:
+        return None
+    try:
+        _append_and_sync(
+            manifest_fh, entry.model_copy(update={"phase": "done", "git_connected": connected})
+        )
+    except OSError as exc:  # the folder stays listed as not connected
+        return (
+            f"git works in the folder, but that could not be recorded ({exc}); the undo command "
+            "for the same batch tries again"
+            if connected
+            else None
+        )
+    return None
+
+
+def _connect_again(
+    entry: QuarantineManifestEntry, safety: SafetyValidator, manifest_fh: TextIO
+) -> str | None:
+    """The files of this worktree came back earlier; git may not have been connected."""
+    state = agent_artifacts.git_state(entry.original_path, safety, entry.git_connected)
+    if state == "fine":
+        return None
+    if state == "excluded":
+        return agent_artifacts.EXCLUDED_SINCE_NOTE
+    if state == "repository away":
+        return agent_artifacts.AWAY_NOTE
+    if state == "unproven":
+        guard = agent_artifacts.repo_guard(safety)
+        try:
+            if why := agent_artifacts.untouchable(entry.original_path, repo_excluded=guard):
+                return why
+        except Exception as exc:  # the rest of the batch must follow
+            return f"git could not be checked in the folder ({type(exc).__name__})"
+    return _connect_worktree(entry, safety, manifest_fh)
 
 
 def restore_batch(
@@ -3182,15 +3232,13 @@ def restore_batch(
                     on_progress(index - 1, total_vault_entries, entry.category)
                 last_heartbeat = heartbeat_now
 
+            if manifest_fh is None:  # unreachable: opened above whenever vault_entries non-empty
+                raise RuntimeError("restore_batch: manifest file handle unexpectedly not open")
+
             if entry.restored:
                 note = None
                 if entry.category == agent_artifacts.CAT_WORKTREE:
-                    # The files came back then; git may not have been connected.
-                    state = agent_artifacts.git_state(entry.original_path, safety)
-                    if state == "lacks git":
-                        note = _connect_worktree(entry.original_path, safety)
-                    elif state == "excluded":
-                        note = agent_artifacts.EXCLUDED_SINCE_NOTE
+                    note = _connect_again(entry, safety, manifest_fh)
                 items.append(
                     RestoreItemResult(
                         original_path=entry.original_path,
@@ -3252,18 +3300,21 @@ def restore_batch(
                 )
                 continue
 
-            if manifest_fh is None:  # unreachable: opened above whenever vault_entries non-empty
-                raise RuntimeError("restore_batch: manifest file handle unexpectedly not open")
-
             # ADR-0026, phase 1: log the restore intent, fsynced, before moving anything. A kill
             # here leaves an intent whose source (vault_path) is untouched — reconciled as
             # "aborted" (the restore never executed, entry stays `restored=False`).
+            is_worktree = entry.category == agent_artifacts.CAT_WORKTREE
             intent_entry = entry.model_copy(
-                update={"phase": "intent", "intent_id": uuid.uuid4().hex, "operation": "restore"}
+                update={
+                    "phase": "intent",
+                    "intent_id": uuid.uuid4().hex,
+                    "operation": "restore",
+                    # `reclaim.recovery` takes it over when this run is cut off after the move.
+                    "git_connected": False if is_worktree else None,
+                }
             )
             _append_and_sync(manifest_fh, intent_entry)
 
-            is_worktree = entry.category == agent_artifacts.CAT_WORKTREE
             try:
                 if is_worktree:
                     # Its admin entry's name may be another worktree's by now: git must not find
@@ -3320,13 +3371,11 @@ def restore_batch(
             # A kill between the two `_append_and_sync` calls above leaves an intent whose
             # target (original_path) now exists and whose source (vault_path) is gone —
             # reconciled as "completed" (restored=True is synthesized by `reclaim.recovery`).
-            _append_and_sync(
-                manifest_fh,
-                intent_entry.model_copy(
-                    update={"phase": "done", "restored": True, "restored_at": now_ts}
-                ),
+            back = intent_entry.model_copy(
+                update={"phase": "done", "restored": True, "restored_at": now_ts}
             )
-            note = _connect_worktree(entry.original_path, safety) if is_worktree else None
+            _append_and_sync(manifest_fh, back)
+            note = _connect_worktree(back, safety, manifest_fh) if is_worktree else None
             items.append(
                 RestoreItemResult(
                     original_path=entry.original_path,

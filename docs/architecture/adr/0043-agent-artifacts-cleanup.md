@@ -267,7 +267,7 @@ Until now a restored worktree came back with its `.git` pointer in place, and it
 4. The entry's path and HEAD are compared with ours. Then the pointer replaces the placeholder in one step.
 5. `git worktree list` and a second comparison check the result. Then our copy goes.
 
-Whatever fails, the placeholder stays or comes back, our copy stays in the folder and the log says why. Restoring the batch again tries again: `undo <batch>` on the command line, as the dashboard offers no second restore of a batch that is back. Only when the pointer itself cannot be renamed it stays as it is; the log then says not to run git in the folder.
+Whatever fails, the placeholder stays or comes back, our copy stays in the folder and the log says why. Restoring the batch again tries again: `undo <batch>` on the command line, or **Connect git again** on the vault page. Only when the pointer itself cannot be renamed it stays as it is; the log then says not to run git in the folder.
 
 **Why a placeholder and not simply no `.git`.** A worktree often lies inside its repository (`.claude/worktrees/x`). Without any `.git`, git goes on to the repository around it: `git reset --hard` in the folder threw away uncommitted work of the main checkout. And git counts an entry as dead when its folder has no `.git`, so `git worktree prune` dropped it. With the placeholder git refuses to work in the folder and keeps the entry. The first placeholder named a path that cannot exist; to `git clean -fd` and `git stash -u` in the main checkout the folder was then a pile of loose files, and they removed it. An empty repository is left alone by both. `git add -A` in the main checkout stops with an error while such a folder is in it; `git clean -ff` removes it, as it does any repository.
 
@@ -277,7 +277,7 @@ Whatever fails, the placeholder stays or comes back, our copy stays in the folde
 - A worktree with relative links (`worktree.useRelativePaths`) is recognised as the owner of its entry. Before, its entry was never saved.
 - A folder whose repository is away (a drive that is not connected) comes back disconnected. Restoring the batch again, once the repository is there, connects it.
 - If Reclaim is ended between steps 2 and 4, the files are back and disconnected. Restoring the batch again finishes the job; a folder `.git/reclaim-<8 characters>` can stay behind and may be deleted.
-- The note is in the log only, as before; the restore reports success, because the files are back.
+- The restore reports success, because the files are back. Whether git works there is a second answer: see the addendum of 2 January 2027.
 - Without a saved copy (the entry was kept because it held a commit that is on no remote), only the entry's path can be compared, not its HEAD. The same goes for a copy whose note was cut off. An entry that another worktree made at the very same path would then be taken for ours; nothing is written into it, and our copy stays.
 - A disk that is full from the first moment leaves the pointer in place. The files are back and our copy stays, but a second restore does not try git again; before this change none ever did.
 - Ended right after step 4, a folder `.git.reclaim-none` can stay in the worktree. It may be deleted.
@@ -290,3 +290,21 @@ Whatever fails, the placeholder stays or comes back, our copy stays in the folde
 
 - *Entry first, then the folder, else it stays in the vault.* An entry whose folder is missing counts as dead for git, so `git worktree prune` or `git gc` during a slow move deleted it, and with it the last copy of the index. A lasting failure (no write access to `.git`) kept the folder in the vault until the retention period deleted it. Undoing the entry could remove one that another program had made at the same path.
 - *Git's own `locked` file in the entry, and no `.git` in the folder.* It protected the entry, but not the main checkout around the folder, and not an entry without a saved copy.
+
+## Addendum (2027-01-02): a restore ends connected, or says that it did not
+
+Git could stay disconnected without anybody being told: the page looked at the folder and drew its conclusion from what lay there, and some endings left nothing to see.
+
+**Decision.** The manifest says it. The line that announces the restore of a worktree carries `git_connected: false`, written before the folder moves. Only a further line with `true` ends that state, and it is written only after git itself was asked in the folder: it uses the entry of this worktree, the HEAD in that entry is the saved one (where there is a saved copy), and the index can be read. Ended at any moment before that, the record still says "not connected".
+
+The vault page shows every restored worktree that is not proven connected, with the reason where one is known (the repository is away, its entry is gone, another worktree has the name) and the button **Connect git again**. The button does what `undo <batch>` does.
+
+- *Proven once is enough.* After `true` the page does not look at the folder again. What the user does to git afterwards is theirs.
+- *Not proven is not the same as broken.* Git that cannot be started, or a repository that is away, reads "not proven". Nothing is changed then.
+- *Hands off when the user went on.* A folder whose git works with another HEAD than the saved one, or that has no `.git` any more, is only reported.
+- *Restores from before this change* carry no such line. For them the page judges by what it finds, as it did.
+- *An entry without a usable saved copy.* The saved copy is asked for completeness (`HEAD`, `commondir`, `gitdir`, none of them empty; an index that is there and empty) only when the entry has to be built from it. Asked every time, it kept worktrees disconnected whose entry was there all along.
+- *A pointer to an entry that does not exist* is put aside like one to another worktree's entry, and told.
+- *Exclusions.* The repository, its entry and the folder's own `.git` are each asked before they are read. A pointer to a network path is never followed.
+
+**Consequences.** One more line per restored worktree, and two more `git` calls per restore and per press of the button. An older version of the app ignores the new field. A batch with one worktree that can never be connected, because its repository was deleted, keeps saying so as long as the folder is there.

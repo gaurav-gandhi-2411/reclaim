@@ -2573,11 +2573,11 @@ def recovery_status(state: AppState) -> RecoveryStatusResponse:
 
 
 def _without_git(state: AppState, entry: QuarantineManifestEntry) -> bool:
-    return (
-        entry.restored
-        and entry.category == agent_artifacts.CAT_WORKTREE
-        and agent_artifacts.git_state(entry.original_path, state.safety) == "lacks git"
-    )
+    if not entry.restored or entry.category != agent_artifacts.CAT_WORKTREE:
+        return False
+    found = agent_artifacts.git_state(entry.original_path, state.safety, entry.git_connected)
+    # An excluded folder is not looked at: only the record says that git is missing there.
+    return found != "fine" and (found != "excluded" or entry.git_connected is False)
 
 
 def list_quarantine_batches(state: AppState) -> QuarantineListResponse:

@@ -52,7 +52,12 @@ from reclaim.exclusion_guard import require_exclusions, require_loaded
 from reclaim.models import Candidate, FileRecord, Tier, is_below_opaque_dir
 from reclaim.models import Verdict as SafetyVerdict
 from reclaim.procscan import ProcessScan, current_pid, normalize_path, scan_processes
-from reclaim.safety import first_matching_pattern, project_slug, slug_excluded
+from reclaim.safety import (
+    _is_unc_network_path,
+    first_matching_pattern,
+    project_slug,
+    slug_excluded,
+)
 from reclaim.safety_env import assert_not_real_profile_under_pytest
 
 if TYPE_CHECKING:
@@ -1548,9 +1553,23 @@ DETACHED_POINTER = ".git.reclaim-detached"
 def _same_head(admin: Path, saved: Path) -> bool:
     """The live admin dir's HEAD is the one we saved (both readable and byte-identical)."""
     try:
-        return (admin / "HEAD").read_bytes() == (saved / "HEAD").read_bytes()
+        head = (admin / "HEAD").read_bytes()
+        return bool(head.strip()) and head == (saved / "HEAD").read_bytes()
     except OSError:
         return False
+
+
+def _is_whole(saved: Path) -> bool:
+    """Git can use an entry built from our copy: a purge that was stopped can have taken a part,
+    and a power cut can have left a file empty. A worktree without an index is usable."""
+
+    def size(name: str) -> int | None:
+        try:
+            return _extended(saved / name).stat().st_size
+        except FileNotFoundError:
+            return None
+
+    return all(size(n) for n in ("HEAD", "commondir", "gitdir")) and size("index") != 0
 
 
 def _copy_if_missing(source: str, target: str) -> str:
@@ -1626,10 +1645,24 @@ def lacks_git(folder: Path) -> bool:
     )
 
 
-def _entry_of_another(folder: Path, skip: Callable[[Path], bool]) -> bool:
-    """The folder's own `.git` leads to an entry that says it is another worktree's: git in here
-    would change that one's index. False when it cannot be read, or `skip` says so of the
-    repository: a worktree that works must not be touched for a file that was busy just now."""
+_Leads = Literal["ours", "another's", "gone", "repository away", "unknown"]
+
+
+def _gone(path: Path) -> bool:
+    """Only when Windows says so; any other error is the caller's `OSError`."""
+    try:
+        os.lstat(_extended(path))
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _pointer_leads(folder: Path, skip: Callable[[Path], bool]) -> tuple[_Leads, Path | None]:
+    """Whose entry the folder's own `.git` leads to, and that entry. Git in here would change the
+    index of another's; where the entry is gone git does not work, and the next worktree of that
+    name gets its place. "unknown" when it cannot be read, when `skip` says so of the entry, and
+    for a network path, which can take minutes to answer: a worktree that works must not be
+    touched for a file that was busy just now."""
     try:
         text = _extended(folder / ".git").read_text(encoding="utf-8", errors="replace").strip()
         admin = _resolve_gitdir(text, folder)
@@ -1637,35 +1670,129 @@ def _entry_of_another(folder: Path, skip: Callable[[Path], bool]) -> bool:
             "worktrees",
             ".git",
         ]:
-            return False
-        if skip(admin.parents[2]) or not (admin / "gitdir").read_bytes().strip():
-            return False
+            return "unknown", None
+        if _is_unc_network_path(admin) or skip(admin):
+            return "unknown", None
+        if _gone(admin.parents[1]):
+            return "repository away", admin
+        if _gone(admin):
+            return "gone", admin
+        if not (admin / "gitdir").read_bytes().strip():
+            return "unknown", None
+        # It names the place where the folder really is when a junction leads there from here.
+        real = Path(os.path.realpath(folder))
     except OSError:
-        return False
-    return not _admin_owned_by(admin, folder)
+        return "unknown", None
+    ours = _admin_owned_by(admin, folder) or _admin_owned_by(admin, real)
+    return ("ours" if ours else "another's"), admin
 
 
-def git_state(folder: Path, safety: SafetyValidator) -> Literal["fine", "lacks git", "excluded"]:
-    """Whether another try should connect this restored worktree. The path is asked first: it can
-    be excluded by now, and then nothing in it is looked at. What is in it is walked only when
-    something would be done. A check that fails counts as excluded."""
+GitState = Literal["fine", "lacks git", "repository away", "unproven", "excluded"]
+
+
+def git_state(folder: Path, safety: SafetyValidator, recorded: bool | None = None) -> GitState:
+    """Whether another try should connect this restored worktree. `recorded` is the manifest's
+    `git_connected`: True ends the question, what the user does in the folder since is not our
+    business. False can only be "fine" when the folder is not there any more. None is a restore by
+    a version that kept no record: what the folder shows is all there is.
+
+    The path is asked first: it can be excluded by now, and then nothing in it is looked at. What
+    is in it is walked only when something would be done. A check that fails counts as excluded."""
+    if recorded:
+        return "fine"
+
+    state: GitState = "lacks git"
+
+    def skip(admin: Path) -> bool:  # and with it every folder above, the repository too
+        return safety.path_exclusion(admin / "gitdir") is not None
+
     try:
-        if safety.path_exclusion(folder, is_dir=True) is not None:
-            return "excluded"
-        if not lacks_git(folder) and not (
-            _there(folder / ADMIN_BACKUP_DIR)
-            and _entry_of_another(
-                folder, lambda r: safety.path_exclusion(r, is_dir=True) is not None
-            )
+        if (
+            safety.path_exclusion(folder, is_dir=True) is not None
+            or safety.path_exclusion(folder / ".git") is not None
         ):
+            return "excluded"
+        if recorded is False and _gone(folder):
             return "fine"
+        if not lacks_git(folder):
+            if recorded is None and not _there(folder / ADMIN_BACKUP_DIR):
+                return "fine"
+            leads, _admin = _pointer_leads(folder, skip)
+            if leads == "repository away":
+                # Perhaps only its drive is not plugged in, and it works again with it.
+                return "repository away"
+            if leads not in ("another's", "gone"):
+                if recorded is None:
+                    return "fine"
+                state = "unproven"
         if safety.exclusion_match(folder, is_dir=True) is not None:
             return "excluded"
     except Exception:  # the other folders of the batch or the list must follow
         logger.warning("agent_artifacts.git_state_unknown", path=str(folder), exc_info=True)
         return "excluded"
-    return "lacks git"
+    return state
 
+
+def _git_uses(restored: Path, admin: Path, run: GitRunner) -> bool:
+    """Git itself says that it works here with this entry, and can read its HEAD and index."""
+    asked = run(("rev-parse", "--absolute-git-dir"), restored)
+    return (
+        asked.rc == 0
+        and _posix_eq(asked.out.strip(), admin)
+        and run(("diff", "--cached", "--quiet", "--no-ext-diff"), restored).rc in (0, 1)
+    )
+
+
+def git_works(
+    restored: Path, run: GitRunner = run_git, *, repo_excluded: Callable[[Path], bool]
+) -> bool:
+    """Proof that this restored worktree is connected: with its own entry, not with one that was
+    left at its path by another. Nothing less may be recorded as connected."""
+    leads, admin = _pointer_leads(restored, lambda entry: repo_excluded(entry.parents[2]))
+    if leads != "ours" or admin is None or repo_excluded(restored):
+        return False
+    saved = restored / ADMIN_BACKUP_DIR / "admin"
+    if _there(saved / "HEAD") and not _same_head(admin, saved):
+        return False
+    return _git_uses(restored, admin, run)
+
+
+UNPROVEN_NOTE = (
+    "restored, but it could not be proven that git works in this folder. The undo command for the "
+    "same batch tries again"
+)
+
+
+def untouchable(restored: Path, *, repo_excluded: Callable[[Path], bool]) -> str | None:
+    """For a folder whose restore was cut off after its pointer was back: why another try must not
+    take that pointer away, since git may work there. None: another try can only help."""
+    if not _there(restored / ".git"):
+        return "its .git file is missing, and nothing is left that could be put back"
+    leads, admin = _pointer_leads(restored, lambda entry: repo_excluded(entry.parents[2]))
+    if leads == "unknown":
+        return (
+            "it could not be checked whether git works in this folder: its repository is "
+            "excluded, on the network, or cannot be read just now. Nothing was changed"
+        )
+    saved = restored / ADMIN_BACKUP_DIR / "admin"
+    if (
+        leads == "ours"
+        and admin is not None
+        and _there(saved / "HEAD")
+        and not _same_head(admin, saved)
+    ):
+        return (
+            "the folder is on another commit or branch than when it was moved to the vault. "
+            "Nothing was changed. If that is your own work since, delete "
+            f"{ADMIN_BACKUP_DIR} in it and run the undo command for the same batch again"
+        )
+    return None
+
+
+AWAY_NOTE = (
+    "git does not work in this folder, because its repository is not where it was. Nothing was "
+    "changed. Once the repository is back, run the undo command for the same batch again"
+)
 
 EXCLUDED_SINCE_NOTE = (
     "this folder is excluded, holds an excluded folder, or could not be checked for one, so "
@@ -1727,13 +1854,21 @@ def detach_pointer(folder: Path) -> bool:
 
 def _put_aside(folder: Path, repo_excluded: Callable[[Path], bool]) -> bool:
     """For when the placeholder cannot be written (a full disk): a pointer that leads to another
-    worktree's entry gets its other name, which needs no space. Only then: without a `.git`, git
-    would drop an entry that is still ours. And not inside another repository: git would go on to
-    that one, and `git clean` there would take the folder for loose files."""
+    worktree's entry, or to none (another worktree can get that name), gets its other name, which
+    needs no space. Only then: without a `.git`, git would drop an entry that is still ours. And
+    not inside another repository: git would go on to that one, and `git clean` there would take
+    the folder for loose files."""
     assert_not_real_profile_under_pytest(folder, operation="rename the git pointer of")
     if any(_there(above / ".git") for above in folder.parents):
         return False
-    if not _entry_of_another(folder, repo_excluded):
+    leads, admin = _pointer_leads(folder, lambda entry: repo_excluded(entry.parents[2]))
+    saved = folder / ADMIN_BACKUP_DIR / "admin"
+    if leads == "ours" and admin is not None and _there(saved / "HEAD"):
+        # Left there by a worktree that was at this very path meanwhile. Nothing of ours is lost
+        # when git drops it: our copy is here.
+        if _same_head(admin, saved) or not _is_whole(saved):
+            return False
+    elif leads not in ("another's", "gone"):
         return False
     try:
         aside = next(n for n in _detached_names(folder) if not _there(n))
@@ -1818,7 +1953,15 @@ def after_restore(
     if (restored / ADMIN_BACKUP_DIR).is_dir():
         note += f"; the saved admin data stays in {ADMIN_BACKUP_DIR}\\"
     if not detach_pointer(restored) and not _put_aside(restored, repo_excluded):
-        return f"{note}. Its .git pointer could NOT be renamed: do not run git in it"
+        note += ". Its .git pointer could NOT be renamed: do not run git in it"
+        # The guard calls a repository that is not there blocked; `_entry_of` has said that.
+        leads, _admin = _pointer_leads(
+            restored,
+            lambda entry: not _gone(entry.parents[1]) and repo_excluded(entry.parents[2]),
+        )
+        if leads in ("another's", "gone", "repository away"):  # what `git_state` recognises
+            note += ". The undo command for the same batch tries again"
+        return note
     pointer = _pointer_of(restored)
     if pointer is None:
         return note
@@ -1901,12 +2044,6 @@ def _entry_of(restored: Path, run: GitRunner, repo_excluded: Callable[[Path], bo
         raise _NotConnectedError("restored, but the saved admin path is not inside that repository")
     if named is None or not _posix_eq(named, admin):
         raise _NotConnectedError("restored, but its .git pointer does not name its saved entry")
-    if saved is not None and not all(_there(saved / n) for n in ("HEAD", "commondir", "gitdir")):
-        # A purge that was stopped can have taken a part. Git cannot use an entry without these.
-        raise _NotConnectedError(
-            "restored, but our saved copy of its git data is no longer complete, so nothing was "
-            "written into the repository"
-        )
     return _Entry(repo, admin, saved)
 
 
@@ -1920,8 +2057,19 @@ def _connect(restored: Path, entry: _Entry, run: GitRunner) -> str | None:
     )
     if not os.path.lexists(admin):
         if entry.saved is None:
+            left = (restored / ADMIN_BACKUP_DIR / "admin").is_dir()
             raise _NotConnectedError(
-                f"restored, but its entry {admin} is no longer there, and neither is a saved copy"
+                f"restored, but its entry {admin} is no longer there, and "
+                + (
+                    "our saved copy cannot be used without its meta.json"
+                    if left
+                    else "neither is a saved copy"
+                )
+            )
+        if not _is_whole(entry.saved):  # asked only here: an entry that is there needs no copy
+            raise _NotConnectedError(
+                "restored, but our saved copy of its git data is no longer complete, so nothing "
+                "was written into the repository"
             )
         _build_entry(entry, entry.saved)
     elif not entry.is_of(restored):
@@ -1942,6 +2090,8 @@ def _connect(restored: Path, entry: _Entry, run: GitRunner) -> str | None:
         return "restored, but git does not list the worktree" + (
             f"; our copy stays in {ADMIN_BACKUP_DIR}\\" if entry.saved is not None else ""
         )
+    if not _git_uses(restored, admin, run):  # before our copy goes
+        return UNPROVEN_NOTE
     if entry.saved is None:
         return None
     try:

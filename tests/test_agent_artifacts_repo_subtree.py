@@ -183,8 +183,15 @@ def test_the_bookkeeping_guard_is_required_and_the_executor_passes_it() -> None:
         aa.after_vault_move(Path("a"), Path("b"))  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         aa.after_restore(Path("a"))  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        aa.git_works(Path("a"))  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        aa.untouchable(Path("a"))  # type: ignore[call-arg]
     source = inspect.getsource(executor)
-    assert source.count("repo_excluded=agent_artifacts.repo_guard(safety)") == 2
+    assert source.count("repo_excluded=agent_artifacts.repo_guard(safety)") == 1  # the vault move
+    assert source.count("guard = agent_artifacts.repo_guard(safety)\n") == 2
+    assert source.count("repo_excluded=guard)") == 3
+    assert source.count("repo_excluded=") == 4  # no other one
 
 
 def test_the_bookkeeping_guard_lets_a_clean_repository_through(tmp_path: Path) -> None:
@@ -552,4 +559,9 @@ def test_after_restore_connects_a_clean_worktree(tmp_path: Path) -> None:
     world = make_world(tmp_path, exclusions=(_NAME,), run=run)
 
     assert aa.after_restore(wt, run, repo_excluded=aa.repo_guard(world.safety)) is None
-    assert [c[0][:2] for c in run.calls] == [("rev-list", "--max-parents=0"), ("worktree", "list")]
+    assert [c[0][:2] for c in run.calls] == [
+        ("rev-list", "--max-parents=0"),
+        ("worktree", "list"),
+        ("rev-parse", "--absolute-git-dir"),
+        ("diff", "--cached"),
+    ]
