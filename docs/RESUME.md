@@ -874,6 +874,12 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - After the recheck (`bc5cba7`): tests for that fault and two more; two answers after a removal corrected (wrong in the safe direction); clearer note about an unfinished copy; a test that could fail by timing fixed. 8 of 8 further planted faults caught. This commit has had no full suite of its own: the release branch has.
   - **Release branch `release/2027-01-02`** pushed, no PR: installer fix, exclusions, worktree restore, growth, docs #338, in this order, on main `0f2313f`. Six conflicts, all "both sides added something"; both sides kept. Full suite verify01l running there. The reviews of the worktree restore and of growth are done on this merged code.
 
+- **2 Jan 09:45.** Full suite verify01l on the merged release branch (`01b953f`): 6,401 run, 6,348 passed, 53 skipped, 0 failed.
+  - **First review of the worktree restore: NOT SAFE**, one reason: restoring a batch again wrote our git placeholder into a folder excluded since, when its `.git` had been deleted by hand (no user file lost). Fixed on the release branch, with five smaller findings (a full disk left the folder on another worktree's entry; the batch list walked every restored worktree; a useless entry after a stopped purge; wrong notes). 23 planted faults in Python and the page caught, one missed and a test added for it.
+  - The reviewer confirmed the corrected test (`test_the_list_does_not_look_into_a_folder_excluded_since`): the test was wrong (it failed in its own set-up), the code right; the present form fails when the guard is taken out.
+  - Left for the hardening list: a retry does not see that the branch is checked out elsewhere by now; a kill while an entry is built leaves `.git/reclaim-xxxxxxxx`.
+  - Next: second review with the data-safety pass, then the growth review, one at a time; full suite on the final commit; then the release PR.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
