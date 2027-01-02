@@ -60,7 +60,7 @@ $ErrorActionPreference = 'Continue'
 
 # All accounts of a PC share 127.0.0.1, and this script cleans and changes settings through port 8420:
 # a dashboard of another account there would do all of it on that account's files.
-if ($env:USERNAME -ne 'ReclaimSmokeTest') { throw "This runs only in the Windows account ReclaimSmokeTest. Nothing was changed." }
+if ([Environment]::UserName -ne 'ReclaimSmokeTest') { throw "This runs only in the Windows account ReclaimSmokeTest. Nothing was changed." }
 if (Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue) {
     throw "Port 8420 is in use, perhaps by another account's Reclaim. Close its dashboard first. Nothing was changed."
 }
@@ -68,6 +68,20 @@ function Get-OwnApp {
     # Only this account's copy: Windows gives no path for another account's process.
     Get-Process -Name 'reclaim' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith("$env:LOCALAPPDATA\", [StringComparison]::OrdinalIgnoreCase) }
+}
+# Another account can open its dashboard at any time after the check above. So every request asks
+# first who answers on the port. A function of this name comes before the cmdlet: none can miss it.
+function Invoke-RestMethod {
+    [CmdletBinding()]
+    param([string]$Uri, [int]$TimeoutSec, [string]$Method = 'Get', [string]$ContentType, $Headers, $Body)
+    $owners = @(Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($owners.Count -eq 0) { throw "Nothing listens on port 8420. Nothing was sent." }
+    $own = @(Get-OwnApp | Select-Object -ExpandProperty Id)
+    if (@($owners | Where-Object { $_ -notin $own }).Count -gt 0) {
+        throw "Port 8420 belongs to a program that is not this account's Reclaim. Nothing was sent."
+    }
+    Microsoft.PowerShell.Utility\Invoke-RestMethod @PSBoundParameters
 }
 # Exclusions fail closed (ADR-0054). Staged alone in C:\Users\Public it has no helper beside it, so
 # it only runs with -RepoPath pointing at a checkout that has one.

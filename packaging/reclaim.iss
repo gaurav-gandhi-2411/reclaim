@@ -767,9 +767,9 @@ begin
     exit;
   Log('Stopped: this Windows account (' + GetUserNameString + ') has no record of a copy in ' + Here);
   if not UninstallSilent then
-    MsgBox('{#MyAppName} in this folder was not installed by your Windows account:' + #13#10#13#10 +
-      Here + #13#10#13#10 + 'Sign in with the account that installed it and uninstall it there. ' +
-      'If it was this account and its entry in Windows Settings is gone, install {#MyAppName} once ' +
+    MsgBox('Your Windows account has no record of having installed {#MyAppName} in this folder:' + #13#10#13#10 +
+      Here + #13#10#13#10 + 'If another account installed it, sign in with that one and uninstall it there. ' +
+      'If it was this account and the record is lost, install {#MyAppName} once ' +
       'more into the same folder, then uninstall it.' + #13#10#13#10 + 'Nothing was changed.',
       mbCriticalError, MB_OK);
 end;

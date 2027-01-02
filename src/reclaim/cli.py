@@ -2149,12 +2149,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
     # in-process caller) bypassing argparse entirely — re-validate here so there is no path to
     # `uvicorn.run` with a non-loopback host regardless of caller.
     _loopback_host(args.host)
-    if not CURRENT.may_listen_on(args.port):
-        print(  # noqa: T201
-            f"{COMMAND_NAME} serve: this is a test build, and port {args.port} belongs to the "
-            f"installed app. Its own port is {CURRENT.dashboard_port}.",
-            file=sys.stderr,
-        )
+    if _is_the_installed_apps_port("serve", args.port):
         return 1
 
     config_path: Path = args.config
@@ -2220,9 +2215,22 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
     return 0
 
 
+def _is_the_installed_apps_port(command: str, port: int) -> bool:
+    if CURRENT.may_listen_on(port):
+        return False
+    print(  # noqa: T201
+        f"{COMMAND_NAME} {command}: this is a test build, and port {port} belongs to the "
+        f"installed app. Its own port is {CURRENT.dashboard_port}.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _run_dashboard(args: argparse.Namespace) -> int:
     if not getattr(args, "open_digest", False):
         return _run_serve(args, open_browser=True)
+    if _is_the_installed_apps_port("dashboard", args.port):
+        return 1  # before the page of the installed app is opened
     from reclaim import tray
 
     if tray.DefaultActions.dashboard_is_up(args.host, args.port):

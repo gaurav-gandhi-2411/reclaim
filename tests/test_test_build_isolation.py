@@ -6,12 +6,14 @@ from __future__ import annotations
 # Now everything follows from the name (identity.py), a test build asks for its account, and the
 # compiler refuses a mix, a test build that does not ask, and the real app outside a release build.
 import hashlib
+import http.server
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -333,15 +335,22 @@ def run(app, host, port):
     threading.Thread(target=ask, daemon=True).start()
     server.run()
 uvicorn.run = run
+tray.DefaultActions.dashboard_is_up = staticmethod(lambda *_a: print("ASKED", flush=True))
+tray._open_browser = lambda url: print("ASKED", url, flush=True)
 sys.exit(cli.main(sys.argv[1:]))
 """
 
 
 def _served(tmp_path: Path, name: str, *more: str) -> subprocess.CompletedProcess[str]:
+    return _ran(tmp_path, name, "serve", *more)
+
+
+def _ran(tmp_path: Path, name: str, *more: str) -> subprocess.CompletedProcess[str]:
     _names_in_the_app(tmp_path, name)  # makes the copy of the program
     here = tmp_path / name
     (here / "src" / "reclaim" / "api" / "static").mkdir(parents=True, exist_ok=True)
-    arguments = ["serve", "--db", str(here / "i.sqlite3"), "--config", str(here / "config.toml")]
+    command, *more = more
+    arguments = [command, "--db", str(here / "i.sqlite3"), "--config", str(here / "config.toml")]
     arguments += ["--vault-dir", str(here / "vault"), "--manifest", str(here / "m.jsonl")]
     return subprocess.run(  # noqa: S603 -- this Python, our own text
         [sys.executable, "-B", "-c", _LISTENING, *arguments, *more],
@@ -372,7 +381,7 @@ def test_the_login_check_runs_only_in_the_test_account_and_on_a_free_port(tmp_pa
     """It cleans through port 8420. Here it stops at its first line; the rest is not started."""
     source = _ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1"
     text = source.read_text("utf-8-sig")
-    first = text.index("if ($env:USERNAME -ne 'ReclaimSmokeTest') { throw")
+    first = text.index("if ([Environment]::UserName -ne 'ReclaimSmokeTest') { throw")
     port = text.index("if (Get-NetTCPConnection -LocalPort 8420 -State Listen")
     assert first < port < text.index("function Get-OwnApp") < text.index("Assert-NotExcluded $")
     acts = re.compile(r"Stop-Process|Invoke-RestMethod|Start-Process|New-Item")
@@ -382,13 +391,99 @@ def test_the_login_check_runs_only_in_the_test_account_and_on_a_free_port(tmp_pa
     script.write_text(text[: text.index("# Exclusions fail closed")] + "Write-Output 'went on'\n")
     done = subprocess.run(  # noqa: S603 -- a fixed command on a script written above
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],  # noqa: S607
-        env={**os.environ, "USERNAME": "somebody"},
+        env={**os.environ, "USERNAME": "ReclaimSmokeTest"},  # a variable anyone can set
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
     assert done.returncode != 0 and "went on" not in done.stdout
+
+
+def _login_check(tmp_path: Path, fakes: str, start: str, end: str, then: str) -> str:
+    """Runs one piece of the script, `start` up to `end`, behind made-up Windows answers."""
+    text = (_ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1").read_text("utf-8-sig")
+    script = tmp_path / "piece.ps1"
+    script.write_text(fakes + text[text.index(start) : text.index(end)] + then, encoding="utf-8")
+    done = subprocess.run(  # noqa: S603 -- a fixed command on a script written above
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return " ".join((done.stdout + done.stderr).split())
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_the_login_check_does_not_start_on_a_port_in_use(tmp_path: Path, busy: bool) -> None:
+    fake = f"function Get-NetTCPConnection {{ {'[pscustomobject]@{OwningProcess=9}' * busy} }}\n"
+    said = _login_check(
+        tmp_path,
+        fake,
+        "if (Get-NetTCPConnection -LocalPort 8420",
+        "function Get-OwnApp",
+        "Write-Output 'went on'\n",
+    )
+    assert ("went on" in said) is not busy and ("Port 8420 is in use" in said) is busy
+
+
+@pytest.mark.parametrize(
+    ("owners", "sent"), [((3,), True), ((1,), False), ((3, 1), False), ((), False)]
+)
+def test_the_login_check_sends_nothing_to_another_accounts_app(
+    tmp_path: Path, owners: tuple[int, ...], sent: bool
+) -> None:
+    """Another account can open its dashboard while the script runs."""
+    got: list[tuple[str, str, bytes]] = []
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            got.append((self.path, self.headers["X-Mark"], body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"answer": "yes"}')
+
+        def log_message(self, *_args: object) -> None: ...
+
+    listening = " ".join(f"[pscustomobject]@{{ OwningProcess = {n} }};" for n in owners)
+    fakes = f"""function Get-NetTCPConnection {{ {listening} }}
+    function Get-Process {{
+        [pscustomobject]@{{ Id = 1; Path = $null }}
+        [pscustomobject]@{{ Id = 3; Path = "$env:LOCALAPPDATA\\Programs\\x\\reclaim.exe" }}
+    }}
+    """
+    with http.server.HTTPServer(("127.0.0.1", 0), Answer) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        ask = (
+            f'(Invoke-RestMethod -Uri "http://127.0.0.1:{server.server_port}/api/apply" '
+            "-Method Post -ContentType 'application/json' -Headers @{'X-Mark' = 'm'} "
+            "-Body '{}' -TimeoutSec 10 -ErrorAction Stop).answer\n"
+        )
+        end = "# Exclusions fail closed"
+        said = _login_check(tmp_path, fakes, "function Get-OwnApp", end, ask)
+        server.shutdown()
+    assert got == ([("/api/apply", "m", b"{}")] if sent else []), said
+    assert said == "yes" if sent else "Nothing was sent." in said
+
+
+def test_every_request_of_the_login_check_goes_through_that_question() -> None:
+    text = (_ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1").read_text("utf-8-sig")
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert code.count("function Invoke-RestMethod {") == 1
+    assert code.count("\\Invoke-RestMethod") == 1  # the cmdlet itself, inside that function
+    assert code.index("function Invoke-RestMethod {") < code.index("Invoke-RestMethod -Uri")
+    other = r"Invoke-WebRequest|\birm\b|\biwr\b|\bcurl\b|WebClient|HttpClient|TcpClient|WebRequest"
+    assert re.findall(other, code) == []
+
+
+def test_a_test_build_does_not_open_the_installed_apps_page(tmp_path: Path) -> None:
+    """`dashboard --open-digest` asks the port whether a dashboard is up, then opens the page."""
+    done = _ran(tmp_path, "Codename", "dashboard", "--open-digest", "--port", "8420")
+    assert done.returncode == 1 and "LISTENS" not in done.stdout and "ASKED" not in done.stdout
+    assert "port 8420 belongs to the installed app" in done.stderr
 
 
 def test_the_sign_in_script_ends_only_its_own_accounts_app(tmp_path: Path) -> None:

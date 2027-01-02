@@ -25,7 +25,7 @@ _PROVED = {
 }
 # Compiled, and read by tests, but not yet run in a real uninstall: that needs a second Windows
 # account. Move it up once the uninstaller has said no there and yes to the account it belongs to.
-_NOT_YET_RUN = {"InitializeUninstall": "c59fbb7feb78a137"}
+_NOT_YET_RUN = {"InitializeUninstall": "704d021f0fb5795c"}
 
 
 def _part(name: str) -> str:
@@ -64,6 +64,19 @@ def test_every_part_of_the_script_is_pinned() -> None:
     assert consts == ["LegacyDiskSpaceTaskName = 'Reclaim Disk Space Check';"]
 
 
+def test_the_record_is_looked_up_where_setup_writes_it() -> None:
+    """Under another key nobody could uninstall: no account would seem to have a copy."""
+    script = installer_script()
+    (app_id,) = re.findall(r"^AppId=(.*)$", script, re.MULTILINE)
+    assert app_id.startswith("{{") and app_id.endswith("}")
+    lookup = " ".join(_part("InstalledFolder").split())
+    assert (
+        "RegQueryStringValue(HKEY_CURRENT_USER, "
+        "'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + "
+        f"ExpandConstant('{app_id}') + '_is1', 'Inno Setup: App Path', Result)"
+    ) in lookup
+
+
 def test_the_script_as_a_whole_is_the_one_that_was_proved() -> None:
     """The pins above see parts by name. Code behind a comment, a second `[Code]`, a `[Run]` after
     it or an `#include` got past them, two of them erasing the data folder (planted, 31 Dec 2026).
@@ -77,7 +90,7 @@ def test_the_script_as_a_whole_is_the_one_that_was_proved() -> None:
         ln for ln in lines if ln and ln[0] != ";" and ln[:2] != "//" if not version.fullmatch(ln)
     ]
     now = hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()[:16]
-    assert now == "f32cb0e57b2fa054", f"the installer script changed: {now!r}"
+    assert now == "bf38343e42550f0b", f"the installer script changed: {now!r}"
 
 
 def test_the_app_is_ended_only_after_the_user_has_confirmed() -> None:
