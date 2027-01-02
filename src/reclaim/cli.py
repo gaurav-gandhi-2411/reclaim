@@ -25,8 +25,14 @@ from reclaim import (
 )
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
-from reclaim.config import Config, exclusion_patterns, load_config, load_effective_config
-from reclaim.dedup import generate_duplicate_candidates, materiality_exclusion_stats
+from reclaim.config import (
+    Config,
+    config_signature,
+    exclusion_patterns,
+    load_config,
+    load_effective_config,
+)
+from reclaim.dedup import DedupStopped, generate_duplicate_candidates, materiality_exclusion_stats
 from reclaim.detectors import generate_candidates
 from reclaim.elevation import ElevatedProcessError, assert_not_elevated
 from reclaim.excluded_rows import collapse_excluded_rows, rows_inside_excluded
@@ -34,6 +40,14 @@ from reclaim.exclusion_guard import (
     ExclusionsNotLoadedError,
     refusal_text,
     require_exclusions,
+)
+from reclaim.exclusion_watch import (
+    ExclusionWatch,
+    ScanStop,
+    collapse_newly_excluded,
+    scan_stopped_message,
+    stop_duplicate_check,
+    watch_loaded,
 )
 from reclaim.executor import (
     DEFAULT_MANIFEST_PATH,
@@ -903,9 +917,12 @@ def _run_scan(args: argparse.Namespace) -> int:
 
     # Fail closed: without the config the exclusions are unknown, and the scan must not run git
     # inside an excluded project.
+    signature = config_signature(args.config)
     config = _load_config_or_none("scan", args.config)
     if config is None:
         return 1
+    # ADR-0059: the scan stops when folders are excluded while it runs, or the file breaks
+    watch = ExclusionWatch(args.config, config, signature)
 
     assert_not_real_profile_under_pytest(args.db, operation="create the index directory")
     args.db.parent.mkdir(parents=True, exist_ok=True)
@@ -917,10 +934,21 @@ def _run_scan(args: argparse.Namespace) -> int:
                 incremental=not args.full,
                 max_workers=args.workers,
                 on_progress=_on_scan_progress_printer,
+                cancel_event=ScanStop(watch),
                 excluded_patterns=exclusion_patterns(config),
             )
     except (ScanDiskFullError, ExcludedScanRootError) as exc:
         print(f"{COMMAND_NAME} scan: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    finally:
+        tidied = collapse_newly_excluded(args.db, watch)
+
+    stopped = watch.stop_reason()
+    if stopped is not None:
+        message = scan_stopped_message(stopped)
+        if not tidied:
+            message += " The index could not be tidied yet; the next scan does that."
+        print(f"{COMMAND_NAME} scan: {message}", file=sys.stderr)  # noqa: T201
         return 1
 
     print(  # noqa: T201 -- CLI output, not application logging
@@ -1293,9 +1321,11 @@ def _run_apply(args: argparse.Namespace) -> int:
 
     config_path: Path = args.config
     mode_log: Path = args.mode_log if args.mode_log is not None else DEFAULT_MODE_LOG_PATH
+    signature = config_signature(config_path)
     config = _load_config_or_none("apply", config_path, mode=current_mode(mode_log), effective=True)
     if config is None:
         return 1
+    watch = ExclusionWatch(config_path, config, signature)  # before any pattern is read
 
     hash_skips: list[HashSkip] = []
     materiality: MaterialityExclusionStats | None = None
@@ -1304,7 +1334,17 @@ def _run_apply(args: argparse.Namespace) -> int:
         safety = SafetyValidator(config)
         candidates: list[Candidate] = generate_candidates(index, config, safety)
         if args.include_duplicates:
-            candidates += generate_duplicate_candidates(index, config, safety, skips=hash_skips)
+            try:
+                candidates += generate_duplicate_candidates(
+                    index,
+                    config,
+                    safety,
+                    skips=hash_skips,
+                    checkpoint=stop_duplicate_check(watch),
+                )
+            except DedupStopped as exc:
+                print(f"{COMMAND_NAME} apply: {exc}", file=sys.stderr)  # noqa: T201
+                return 1
             materiality = materiality_exclusion_stats(index, min_reclaim_bytes=min_reclaim_bytes)
         else:
             print(  # noqa: T201
@@ -1353,6 +1393,7 @@ def _run_apply(args: argparse.Namespace) -> int:
                 direct_delete_entry_count_guard=config.safety.direct_delete_entry_count_guard,
                 on_progress=_cli_progress_printer("apply"),
                 scan_index=apply_scan_index,
+                exclusion_watch=watch,
                 # AE1: defense-in-depth — `selected` above is already filtered to `_under_root(
                 # c.path, root)`, so this never restricts anything further here; it exists so the
                 # apply choke point itself never trusts an already-filtered caller's list without
@@ -1415,6 +1456,8 @@ def _run_apply(args: argparse.Namespace) -> int:
             )
         elif not item.succeeded:
             print(f"  FAILED: {item.path} — {item.error}", file=sys.stderr)  # noqa: T201
+        elif item.vault_copy_note is not None:
+            print(f"  PARTLY REMOVED: {item.path} — {item.vault_copy_note}", file=sys.stderr)  # noqa: T201
     return 0 if report.files_failed == 0 else 1
 
 
@@ -1520,7 +1563,13 @@ def _scheduled_growth_snapshot(config: Config, config_path: Path, store_path: Pa
         logger.warning("growth.index_location_failed", exc_info=True)
         index_path = None  # still take the snapshot, without the opaque keys
     try:
-        return growth_alerts.scheduled_snapshot(config, store_path, index_path=index_path)
+        watch = watch_loaded(config_path, config)
+        return growth_alerts.scheduled_snapshot(
+            config,
+            store_path,
+            index_path=index_path,
+            must_stop=lambda: watch.stop_reason() is not None,
+        )
     except Exception:  # scheduled_snapshot contains its own; this is the last line
         logger.warning("growth.scheduled_snapshot_failed", exc_info=True)
         return "failed"
@@ -1671,6 +1720,7 @@ def _open_growth_index(index_path: Path | None) -> ScanIndex | None:
 def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStore) -> int:
     from reclaim import growth
 
+    watch = watch_loaded(args.config, config)
     env = growth.environment_from_config(config, args.volume)
     index_path: Path | None = args.index
     if index_path is None:
@@ -1686,6 +1736,7 @@ def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStor
             index=index,
             budget_s=args.budget_seconds or config.growth.budget_seconds,
             budget_entries=config.growth.budget_entries,
+            must_stop=lambda: watch.stop_reason() is not None,
         )
     finally:
         if index is not None:
@@ -1903,10 +1954,12 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
         print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201
         _auto_clean_status_json(args, "error", "elevated", type(exc).__name__)
         return 1
+    signature = config_signature(args.config)
     config = _load_config_or_none("auto-clean", args.config)
     if config is None:
         _auto_clean_status_json(args, "error", "config_invalid")
         return 1
+    watch = ExclusionWatch(args.config, config, signature)  # before any pattern is read
     if args.scheduled and not config.autoclean.enabled:
         # Belt and braces: the toggle removes the task; a stale copy must still be inert.
         print(
@@ -1965,6 +2018,7 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             time_budget_seconds=(
                 regenerable.SCHEDULED_RUN_BUDGET_SECONDS if args.scheduled and apply else None
             ),
+            exclusion_watch=watch if apply else None,
         )
     except service.RegenerableCleanBusyError as exc:
         print(f"{COMMAND_NAME} auto-clean: {exc}", file=sys.stderr)  # noqa: T201
@@ -2052,6 +2106,12 @@ def _run_auto_clean_inner(args: argparse.Namespace) -> int:
             response.entries_failed,
             _digest_growth_line(config) if args.scheduled else None,
             stopped=bool(response.unfinished),
+            # only said when true: the line is about this one cause (ADR-0059)
+            **(
+                {"exclusions_changed": True}
+                if any(i.status == "stopped_exclusions_changed" for i in response.items)
+                else {}
+            ),
         )
     return 0
 
@@ -2084,6 +2144,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
     # safe, the category override) fresh on every request, not once at server startup, so a
     # mode switch via the API takes effect immediately without a restart. See AppState's
     # docstring for why create_app must never receive an already-mode-resolved config here.
+    signature = config_signature(config_path)
     config = _load_config_or_none("serve", config_path)
     if config is None:
         return 1
@@ -2096,6 +2157,7 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
         db_path=args.db,
         config=config,
         config_path=config_path,
+        loaded_signature=signature,
         vault_dir=args.vault_dir,
         manifest_path=args.manifest,
         mode_log_path=mode_log,
@@ -2180,6 +2242,7 @@ def _run_mcp_serve(args: argparse.Namespace) -> int:
     # Raw config, deliberately -- same reasoning `_run_serve` documents: `AppState.
     # effective_config` resolves the live mode fresh on every tool call, not once at process
     # startup.
+    signature = config_signature(config_path)
     config = _load_config_or_none("mcp-serve", config_path)
     if config is None:
         return 1
@@ -2191,6 +2254,8 @@ def _run_mcp_serve(args: argparse.Namespace) -> int:
     state = build_state(
         db_path=args.db,
         config=config,
+        config_path=config_path,
+        loaded_signature=signature,
         vault_dir=args.vault_dir,
         manifest_path=args.manifest,
         mode_log_path=mode_log,
@@ -2285,6 +2350,8 @@ def _run_undo(args: argparse.Namespace) -> int:
         f"unsupported={report.files_unsupported} bytes_restored={report.bytes_restored}"
     )
     for item in report.items:
+        if item.incomplete is not None:
+            print(f"  INCOMPLETE: {item.original_path} — {item.incomplete}", file=sys.stderr)  # noqa: T201
         if item.restore_unsupported:
             print(f"  SKIPPED (not restorable): {item.original_path} — {item.error}")  # noqa: T201
         elif not item.succeeded:
@@ -2302,9 +2369,11 @@ def _run_purge(args: argparse.Namespace) -> int:
     config_path: Path = args.config
     mode_log: Path = args.mode_log if args.mode_log is not None else DEFAULT_MODE_LOG_PATH
     live_mode = current_mode(mode_log)
+    signature = config_signature(config_path)
     config = _load_config_or_none("purge", config_path, mode=live_mode, effective=True)
     if config is None:
         return 1
+    watch = ExclusionWatch(config_path, config, signature)  # before any pattern is read
     safety = SafetyValidator(config)
 
     if args.apply:
@@ -2323,6 +2392,7 @@ def _run_purge(args: argparse.Namespace) -> int:
             only_rebuildable=args.rebuildable_only,
             mode=live_mode,
             on_progress=_cli_progress_printer("purge"),
+            watch=watch,
         )
     except (SafetyInvariantError, SafeModeViolationError) as exc:
         print(f"{COMMAND_NAME} purge: {exc}", file=sys.stderr)  # noqa: T201
@@ -2333,7 +2403,12 @@ def _run_purge(args: argparse.Namespace) -> int:
         f"{COMMAND_NAME} purge [{mode}] processed={report.files_processed} "
         f"succeeded={report.files_succeeded} failed={report.files_failed} "
         f"bytes_freed={report.bytes_freed}"
+        + (f" kept={report.files_kept}" if report.files_kept else "")
     )
+    if report.stopped is not None:
+        print(  # noqa: T201
+            f"{COMMAND_NAME} purge: {report.stopped}. Run the purge again.", file=sys.stderr
+        )
     if report.stale_count > 0:
         print(  # noqa: T201
             f"  stale (original path re-occupied, never restorable): "
@@ -2349,9 +2424,11 @@ def _run_purge(args: argparse.Namespace) -> int:
     for item in report.items:
         if item.succeeded and item.stale:
             print(f"  STALE: {item.original_path} (original path re-occupied)")  # noqa: T201
+        elif item.kept:
+            print(f"  KEPT: {item.original_path} — {item.error}")  # noqa: T201
         elif not item.succeeded:
             print(f"  FAILED: {item.original_path} — {item.error}", file=sys.stderr)  # noqa: T201
-    return 0 if report.files_failed == 0 else 1
+    return 0 if report.files_failed == 0 and report.stopped is None else 1
 
 
 def _run_recover(args: argparse.Namespace) -> int:

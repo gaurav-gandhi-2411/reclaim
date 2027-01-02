@@ -69,6 +69,7 @@ _SAVE_EVERY_S = 20.0  # looked at after each folder; one huge folder is saved wh
 STOPPED_WALK = "folder sizes"
 STOPPED_INDEX = "dependency folders"
 INDEX_UNREADABLE = "scan index unreadable"
+STOPPED_EXCLUSIONS = "the excluded folders or the settings changed"
 _DRILL_SHARE = 0.6  # a descendant explaining >= 60% of an ancestor's growth is the better name
 
 Entry = tuple[str, int, int]  # (name, attributes, size) of one listed directory entry
@@ -226,8 +227,15 @@ def make_default_lister() -> ListFn:
 class Budget:
     """One shared wall-clock and listed-entry budget for a whole snapshot."""
 
-    def __init__(self, wall_s: float, max_entries: int, clock: Callable[[], float]) -> None:
+    def __init__(
+        self,
+        wall_s: float,
+        max_entries: int,
+        clock: Callable[[], float],
+        must_stop: Callable[[], bool] | None = None,
+    ) -> None:
         self._clock = clock
+        self._must_stop = must_stop
         self._deadline = clock() + wall_s
         self._max_entries = max_entries
         self.entries = 0
@@ -237,6 +245,8 @@ class Budget:
 
     @property
     def exhausted(self) -> bool:
+        if self._must_stop is not None and self._must_stop():
+            return True
         return self.entries >= self._max_entries or self._clock() >= self._deadline
 
 
@@ -477,6 +487,7 @@ def collect_snapshot(
     disk_usage: Callable[[str], tuple[int, int, int]] = shutil.disk_usage,
     index_budget_s: float = INDEX_BUDGET_S,
     save: Callable[[Snapshot], None] | None = None,
+    must_stop: Callable[[], bool] | None = None,
 ) -> Snapshot:
     """One bounded snapshot. Roots are sized stalest-first (never-seen first) under a single
     shared budget; a root cut off by the budget is stored `partial`, roots not reached are
@@ -484,9 +495,13 @@ def collect_snapshot(
 
     `save` is called with what has been measured so far, the drives' own figures first: a run
     that is killed on a busy machine then leaves an incomplete snapshot instead of none. The
-    drive figures are exact in every one of them, and they are all the forecast reads."""
+    drive figures are exact in every one of them, and they are all the forecast reads.
+
+    Once `must_stop` says so (ADR-0059: the excluded folders changed) no further folder is
+    listed, and only the drives' figures are kept: what was measured may name a folder that
+    is excluded now."""
     last_seen = last_seen or {}
-    budget = Budget(budget_s, budget_entries, clock)
+    budget = Budget(budget_s, budget_entries, clock, must_stop)
     snap = Snapshot(taken_at=now(), budget_s=budget_s, complete=True)
     for volume in env.volumes:
         total, used, _free = disk_usage(str(volume))
@@ -495,8 +510,19 @@ def collect_snapshot(
             Measurement(Root(str(volume) + _TOTAL_SUFFIX, "volume_total", str(volume)), total)
         )
 
+    def drives_only() -> Snapshot:
+        return dataclasses.replace(
+            snap,
+            sizes=[m for m in snap.sizes if m.root.kind in ("volume", "volume_total")],
+            complete=False,
+            stopped=STOPPED_EXCLUSIONS,
+        )
+
     def save_so_far(step: str) -> None:
-        if save is not None:
+        if must_stop is not None and must_stop():
+            if save is not None:
+                save(drives_only())
+        elif save is not None:
             cut_off = [] if snap.complete or step == STOPPED_WALK else [STOPPED_WALK]
             save(dataclasses.replace(snap, complete=False, stopped=", ".join([*cut_off, step])))
 
@@ -553,7 +579,7 @@ def collect_snapshot(
             row = _excluded_measurement(walker, None, key)
         snap.sizes.append(row)
     snap.stopped = ", ".join(stopped)
-    return snap
+    return drives_only() if must_stop is not None and must_stop() else snap
 
 
 def _what_the_index_cost(exc: sqlite3.Error) -> str:

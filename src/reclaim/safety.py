@@ -909,6 +909,11 @@ class SafetyValidator:
         require_exclusions(written, "check files for safety")
         self._agent_artifacts = config.categories.agent_artifacts
 
+    def take_over(self, newer: SafetyValidator) -> None:
+        """Applies a newer config to this object, so that work already holding it (an apply, an
+        analysis) checks against the new exclusion list from its next file on (ADR-0059)."""
+        self.__dict__.update(newer.__dict__)
+
     @property
     def agent_artifacts_settings(self) -> AgentArtifactsConfig:
         """`[categories.agent_artifacts]` as this validator was built from (idle window, clone

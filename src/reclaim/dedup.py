@@ -119,6 +119,11 @@ class DedupAborted(Exception):
     next pass resumes from them (ADR-0038)."""
 
 
+class DedupStopped(DedupCancelled, DedupAborted):
+    """Stopped by the exclusions: drained and flushed like a cancel, and a request that waits
+    for the result is told why."""
+
+
 class _Tally:
     """Per-pass counter with a few samples: replaces one INFO line per member (the 2026-10-08
     real-index pass logged 618,466+ `dedup.member_excluded` lines, 223 MB) with one summary."""

@@ -17,12 +17,12 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 
-from reclaim.api import relocate_mcp, service
+from reclaim.api import exclusions, relocate_mcp, service
 from reclaim.api.relocate_routes import relocation_candidates
 from reclaim.api.state import AppState, ScanStatus
 from reclaim.app_paths import data_root
 from reclaim.branding import COMMAND_NAME, PRODUCT_NAME
-from reclaim.config import Config
+from reclaim.config import Config, config_signature
 from reclaim.drives import list_fixed_drives
 from reclaim.first_run import DEFAULT_FIRST_RUN_STATE_PATH
 from reclaim.identity import CURRENT
@@ -118,6 +118,8 @@ def build_state(
     mode_log_path: Path | None = None,
     first_run_state_path: Path | None = None,
     log_path: Path | None = None,
+    config_path: Path | None = None,
+    loaded_signature: tuple[int, int, int] | None = None,
 ) -> AppState:
     """Builds one `AppState` for the MCP server process -- the exact same construction
     `reclaim.api.app.create_app` does for the HTTP dashboard, minus the FastAPI/HTTP-only
@@ -129,7 +131,7 @@ def build_state(
     resolved_log_path = log_path if log_path is not None else DEFAULT_LOG_PATH
     assert_not_real_profile_under_pytest(db_path, operation="create the index directory")
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    return AppState(
+    state = AppState(
         db_path=db_path,
         config=config,
         vault_dir=vault_dir if vault_dir is not None else _DEFAULT_VAULT_DIR,
@@ -146,6 +148,13 @@ def build_state(
         ),
         log_path=resolved_log_path,
     )
+    if config_path is not None:
+        state.config_path = config_path
+    exclusions.restore_collapse_pending(state)
+    state.config_signature = (
+        loaded_signature if loaded_signature is not None else config_signature(state.config_path)
+    )
+    return state
 
 
 def _client_id(ctx: Context[Any, Any, Any]) -> str | None:
@@ -175,6 +184,22 @@ def _risk_note(category_group: str, tier: str) -> str:
 _APPROVAL_WORDS = re.compile(r"approv|declin|confirm|consent|token|allow|grant|accept", re.I)
 
 
+# What is refused while config.toml cannot be used ("work") or while the index still has to be
+# tidied after an exclusion ("work" and "index"): see `api.exclusions`.
+_TOOL_KINDS: dict[str, exclusions.RequestKind] = {
+    "scan": "work",
+    "preview_apply": "work",
+    "plan_free_space": "work",
+    "find_unused_models": "work",
+    "plan_relocation": "work",
+    "delete": "work",
+    "request_relocation": "work",
+    "list_candidates": "index",
+    "explain_disk_usage": "index",
+    "list_relocation_options": "index",
+}
+
+
 class _GuardedFastMCP(FastMCP[Any]):
     """Refuses, and audits, a call that names a tool this server does not have or passes an
     argument the tool does not declare. FastMCP alone silently drops both: a model trying
@@ -182,7 +207,18 @@ class _GuardedFastMCP(FastMCP[Any]):
     plain error (the first) or a quiet success that ignored the extra (the second), with nothing
     in the audit log. There is no tool that approves; this is what makes an attempt visible."""
 
+    app_state: AppState | None = None
+
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        # ADR-0059: a change to config.toml counts from the next call on, here too.
+        if self.app_state is not None:
+            problem = await anyio.to_thread.run_sync(
+                exclusions.refresh_and_check,
+                self.app_state,
+                _TOOL_KINDS.get(name),
+            )
+            if problem is not None:
+                raise ToolError(problem)
         tool = self._tool_manager.get_tool(name)
         declared = set((tool.parameters or {}).get("properties", {})) if tool else set()
         undeclared = sorted(set(arguments) - declared)
@@ -240,6 +276,8 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
             "gives the rollback command; only the user can undo or delete it."
         ),
     )
+
+    mcp.app_state = state
 
     @mcp.tool()
     def scan(path: str, ctx: Context[Any, Any, Any]) -> ScanTriggerResult:
@@ -820,6 +858,7 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
         approval_id = str(record["id"])
         scan_id, tier, rule = record["scan_id"], record["tier"], record["rule_id_or_category"]
         try:
+            watch = exclusions.watch_for_run(state)  # before the selection (ADR-0059)
             selected, recomputed = _selection_for(scan_id, rule, tier)
             _require_unchanged_since_approval(recomputed, record["selection_hash"])
             _require_same_figures(selected, record)
@@ -834,7 +873,7 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
                 rule_id_or_category=rule,
                 item_count=len(selected),
             )
-            response = service.mcp_execute_delete(state, selected)
+            response = service.mcp_execute_delete(state, selected, watch)
         except (StaleScanError, SelectionMismatchError) as exc:
             log_mcp_action(
                 "mcp.delete_refused",
@@ -871,6 +910,7 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
             skipped_by_reason=dict(
                 Counter(item.skip_reason for item in response.items if item.skip_reason)
             ),
+            partly_removed_vault_copies=sum(1 for item in response.items if item.vault_copy_note),
         )
         _finish_quietly(approval_id, status="executed", result=result.model_dump())
         return result
@@ -982,6 +1022,10 @@ def build_mcp_server(state: AppState, approval_gate: ApprovalGate | None = None)
         """Claim (approved -> executing) and run, in ONE uncancellable worker call: if the tool call
         is cancelled by the client, the claim and the execution still happen together or not at all.
         None when another call won the claim."""
+        # the click can come minutes after the request (ADR-0059)
+        problem = exclusions.refresh_and_check(state, "work")
+        if problem is not None:
+            raise ToolError(problem)
         if not gate.claim(str(record["id"])):
             return None
         if record.get("kind", "clean") == "relocate":

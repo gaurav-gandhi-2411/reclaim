@@ -35,6 +35,8 @@ data/_test_scratch/
 
 # User's real config (may contain personal deny/allow paths) — config.example.toml is committed
 config.toml
+# written beside it while a change is saved (ADR-0059)
+config.toml.lock
 
 # Gold-set labels (scripts/ai_label_tool.py) — real, personal file paths from GG's own disk,
 # never committed.

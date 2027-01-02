@@ -357,6 +357,23 @@
           <p>Turn cleanup categories on or off. Changes save immediately and apply to every scan from now on -- no restart needed.</p>
         </div>
       </div>
+      <!-- ADR-0059: excluded folders. Loading, empty, error and locked (config.toml unusable)
+           go to #exclusions-state; what a change did goes to #exclusions-status. -->
+      <section id="exclusions-panel" class="rc-settings-panel" aria-labelledby="exclusions-heading">
+        <h2 id="exclusions-heading" tabindex="-1">Excluded folders</h2>
+        <p>{{ product_name }} does not scan or clean inside these folders, and the weekly clean follows the same list. A change counts at once.</p>
+        <div id="exclusions-state"></div>
+        <ul id="exclusions-list" class="rc-exclusion-list" aria-labelledby="exclusions-heading"></ul>
+        <form id="exclusions-form" class="rc-settings-row">
+          <div class="rc-field">
+            <label for="exclusions-input">Folder to exclude (full path)</label>
+            <input id="exclusions-input" type="text" autocomplete="off" spellcheck="false" placeholder="D:\Photos" disabled />
+          </div>
+          <button id="exclusions-add-btn" type="submit" class="rc-btn rc-btn-primary" disabled>Exclude folder</button>
+        </form>
+        <p id="exclusions-status" class="rc-settings-card-status" role="status" aria-live="polite"></p>
+      </section>
+
       <div id="settings-state"></div>
       <div id="settings-content" hidden>
         <div id="settings-category-grid" class="rc-card-grid"></div>

@@ -11,7 +11,6 @@ from reclaim.executor import (
     ManifestLockTimeoutError,
     QuarantineManifestEntry,
     SafeModeViolationError,
-    SafetyInvariantError,
     append_manifest_entries,
     fold_latest_manifest_entries,
 )
@@ -463,7 +462,7 @@ def test_purge_apply_real_delete_oserror_on_directory_isolates_failed_item(
 # --- ADR-0001: mandatory pre-purge safety re-check ---------------------------------------------
 
 
-def test_purge_refuses_when_fresh_verdict_blocked_and_vault_copy_survives(tmp_path: Path) -> None:
+def test_purge_keeps_an_excluded_entry_and_its_vault_copy(tmp_path: Path) -> None:
     """A manifest entry whose `original_path` matches a protected pattern, with
     `retention_until` in the past, must not be purged — even though `original_path` itself no
     longer exists, the fresh re-check is run against the manifest's own recorded fields."""
@@ -477,21 +476,20 @@ def test_purge_refuses_when_fresh_verdict_blocked_and_vault_copy_survives(tmp_pa
         Config(safety=SafetyConfig(deny=[f"{(tmp_path / 'protected').as_posix()}/*"]))
     )
 
-    with pytest.raises(SafetyInvariantError, match="pre-purge safety re-check"):
-        purge_expired(
-            apply=True,
-            manifest_path=manifest_path,
-            vault_dir=tmp_path / "vault",
-            safety=safety,
-            now=_NOW,
-        )
+    report = purge_expired(
+        apply=True,
+        manifest_path=manifest_path,
+        vault_dir=tmp_path / "vault",
+        safety=safety,
+        now=_NOW,
+    )
 
-    assert entry.vault_path.exists()  # nothing deleted — the whole run was refused
+    assert (report.files_kept, report.files_failed, report.bytes_freed) == (1, 0, 0)
+    assert entry.vault_path.exists()
 
 
-def test_purge_refuses_whole_run_even_in_dry_run_mode(tmp_path: Path) -> None:
-    """The safety re-check runs unconditionally (dry-run reports, it never silently omits a
-    blocked entry from the abort)."""
+def test_purge_reports_an_excluded_entry_as_kept_in_a_dry_run_too(tmp_path: Path) -> None:
+    """The safety re-check runs unconditionally: a dry run says what would stay."""
     manifest_path = tmp_path / "manifest.jsonl"
     protected_original_path = tmp_path / "protected" / "secret.bin"
     entry = _vault_entry(tmp_path, original_path=protected_original_path)
@@ -501,14 +499,14 @@ def test_purge_refuses_whole_run_even_in_dry_run_mode(tmp_path: Path) -> None:
         Config(safety=SafetyConfig(deny=[f"{(tmp_path / 'protected').as_posix()}/*"]))
     )
 
-    with pytest.raises(SafetyInvariantError):
-        purge_expired(
-            apply=False,
-            manifest_path=manifest_path,
-            vault_dir=tmp_path / "vault",
-            safety=safety,
-            now=_NOW,
-        )
+    report = purge_expired(
+        apply=False,
+        manifest_path=manifest_path,
+        vault_dir=tmp_path / "vault",
+        safety=safety,
+        now=_NOW,
+    )
+    assert (report.files_kept, report.files_succeeded) == (1, 0)
 
 
 # --- ADR-0005: rebuildable retention_days=0 / stale-original-reoccupied -----------------------

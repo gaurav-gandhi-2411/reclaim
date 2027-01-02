@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reclaim.ai._optional import require
+from reclaim.ai.cancel import stop_if_asked
 
 # Feature 1a Track A (spec §1): classical (v1) keep-best quality scorer for near-identical
 # clusters. Deliberately NOT a neural net — spec explicitly says NIMA is a v2, add-only-if-
@@ -29,6 +30,7 @@ class QualityScore:
 def score_image_quality(path: Path) -> QualityScore | None:
     """Returns `None` (not an error) for a file `cv2.imread` can't decode — same "skip, don't
     abort" posture as `phash.compute_image_hashes`."""
+    stop_if_asked()
     cv2 = require("cv2", feature="sharpness/exposure quality scoring")
 
     grayscale = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)

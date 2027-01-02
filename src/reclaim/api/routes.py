@@ -15,11 +15,14 @@ from reclaim.api import (
     alerts_api,
     beta_api,
     digest_api,
+    exclusions,
     growth_api,
+    relocate_routes,
     service,
     task_health_api,
 )
 from reclaim.api.schemas import (
+    AddExclusionRequest,
     AIAnalysisStatusOut,
     AISuggestionsResponse,
     AlertsResponse,
@@ -34,6 +37,8 @@ from reclaim.api.schemas import (
     DiagnosticsResponse,
     DigestResponse,
     DuplicateClusterReviewResponse,
+    ExclusionChangeOut,
+    ExclusionsOut,
     FirstRunStatusResponse,
     FixedDrivesResponse,
     FullDriveScanConfirmIntentResponse,
@@ -51,6 +56,7 @@ from reclaim.api.schemas import (
     RegenerableCleanResponse,
     RegenerableStartResponse,
     RegenerableStatusResponse,
+    RemoveExclusionRequest,
     RestoreStatusOut,
     ScanRequest,
     ScanStatusOut,
@@ -76,7 +82,7 @@ from reclaim.api.state import (
     ScanStatus,
 )
 from reclaim.autoclean_schedule import AutoCleanScheduleError
-from reclaim.config import ConfigEditError
+from reclaim.config import ConfigEditError, ExclusionChangeError
 from reclaim.dedup import DedupAborted
 from reclaim.drives import NoFixedDrivesFoundError
 from reclaim.executor import (
@@ -601,6 +607,7 @@ def apply(
             status_code=400, detail=f"tier must be one of A, B, both (got {payload.tier!r})"
         )
     state = get_state(request)
+    watch = exclusions.watch_for_run(state)  # before anything is chosen (ADR-0059)
     try:
         selected, method, apply_flag = service.resolve_apply_selection(state, payload)
         request.state.preview = not apply_flag
@@ -624,7 +631,9 @@ def apply(
         )
         status_snapshot = state.apply_status
 
-    background_tasks.add_task(service.run_apply, state, selected, method, apply_flag, started_at)
+    background_tasks.add_task(
+        service.run_apply, state, selected, method, apply_flag, started_at, watch
+    )
     return service.to_apply_status_out(status_snapshot)
 
 
@@ -661,6 +670,7 @@ def start_ai_analysis(
             status="running", scan_generation=scan_generation, started_at=started_at
         )
         status_snapshot = state.ai_status
+        state.ai_cancel_event.clear()  # in here: a Cancel sent from now on stays
 
     background_tasks.add_task(service.run_ai_analysis, state, scan_generation, started_at)
     response.status_code = 202
@@ -785,6 +795,46 @@ def update_category_setting(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ADR-0059: add, list and remove excluded folders. 400: refused, with the reason; 409: config.toml
+# could not be read or written. Nothing is written in either case.
+
+
+@router.get("/settings/exclusions", response_model=ExclusionsOut)
+def exclusion_settings(request: Request) -> ExclusionsOut:
+    return service.exclusion_settings(get_state(request))
+
+
+@router.post("/settings/exclusions", response_model=ExclusionChangeOut)
+def add_exclusion(payload: AddExclusionRequest, request: Request) -> ExclusionChangeOut:
+    audit_logger.info("api.exclusion_added")  # no path: the log can be sent with a report
+    try:
+        added = service.add_exclusion(get_state(request), payload.path)
+    except ExclusionChangeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ConfigEditError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    note = relocate_routes.running_job_note(request, added.folder) if added.changed else None
+    if note is not None:
+        added.notes.append(note)
+    if added.changed and get_state(request).apply_status.status == "running":
+        added.notes.append(
+            "A clean is running now. From here on it leaves this folder alone, and it deletes "
+            "nothing more for good."
+        )
+    return added
+
+
+@router.post("/settings/exclusions/remove", response_model=ExclusionChangeOut)
+def remove_exclusion(payload: RemoveExclusionRequest, request: Request) -> ExclusionChangeOut:
+    audit_logger.info("api.exclusion_removed")
+    try:
+        return service.remove_exclusion(get_state(request), payload.entry)
+    except ExclusionChangeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ConfigEditError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 # BH5 (2026-08-26 audit): the Settings-tab toggle R5 was always missing -- see config.py's

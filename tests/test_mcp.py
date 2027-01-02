@@ -271,6 +271,35 @@ async def test_full_workflow_scan_list_preview_delete_actually_quarantines(
     assert any((tmp_path / "vault").rglob("index.js"))  # landed in the real vault
 
 
+async def test_the_assistant_is_told_of_a_partly_removed_vault_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tree"
+    _build_tree(root)
+    state = _build_power_mode_state(tmp_path, config=_config())
+    server = build_mcp_server(state, approval_gate=auto_approve())
+    real = service.mcp_execute_delete
+
+    def execute(*args: object, **kwargs: object) -> object:
+        response = real(*args, **kwargs)  # type: ignore[arg-type]
+        for item in response.items:
+            item.vault_copy_note = "partly removed"
+        return response
+
+    monkeypatch.setattr(service, "mcp_execute_delete", execute)
+
+    async with create_connected_server_and_client_session(server._mcp_server) as session:
+        await session.call_tool("scan", {"path": str(root)})
+        scan_id = await _poll_scan_status_until_completed(session)
+        args = {"scan_id": scan_id, "rule_id_or_category": "dev_artifact_node_modules", "tier": "A"}
+        preview = (await session.call_tool("preview_apply", args)).structuredContent
+        result = await session.call_tool(
+            "delete", {**args, "selection_hash": preview["selection_hash"]}
+        )
+
+    assert result.structuredContent["partly_removed_vault_copies"] == 1
+
+
 async def test_delete_tool_never_deletes_permanently_even_for_a_permanent_category(
     tmp_path: Path,
 ) -> None:

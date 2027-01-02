@@ -1121,7 +1121,9 @@ def test_scheduled_growth_snapshot_contains_any_failure_resolving_the_index(
 
     seen: list[Path | None] = []
 
-    def fake_snapshot(config: object, store_path: Path, *, index_path: Path | None) -> str:
+    def fake_snapshot(
+        config: object, store_path: Path, *, index_path: Path | None, **_kw: object
+    ) -> str:
         seen.append(index_path)
         return "taken"
 

@@ -440,7 +440,8 @@ function renderScanStatus(status) {
     statusEl.textContent =
       `Scan cancelled — ${status.entries_total ?? 0} entries indexed so far ` +
       `(${status.files_written ?? 0} written, ${status.files_unchanged ?? 0} unchanged) ` +
-      `before it was stopped.`;
+      `before it was stopped.` +
+      (status.error ? ` ${status.error}` : ""); // set when it was not the user who stopped it
   } else if (status.status === "failed") {
     statusEl.dataset.tone = "error";
     statusEl.textContent = `Scan of ${status.root} failed: ${status.error}`;
@@ -737,6 +738,11 @@ function digestSummaryText(d) {
   if (d.entries_failed > 0) parts.push(`${d.entries_failed} could not be removed.`);
   if (d.unfinished > 0) {
     parts.push("The last clean stopped at its time limit; the rest is left for the next one.");
+  }
+  if (d.stopped_for_exclusions > 0) {
+    parts.push(
+      "The last clean stopped because your excluded folders changed; the rest is left for the next one.",
+    );
   }
   return parts.join(" ");
 }
@@ -1387,14 +1393,12 @@ function renderQuickCleanResult(container, report) {
     `${report.files_failed} failed.`;
   panel.appendChild(detail);
 
-  const failures = report.items.filter((item) => !item.succeeded);
+  const failures = report.items.filter((item) => !item.succeeded || item.vault_copy_note);
   if (failures.length > 0) {
     const failList = document.createElement("ul");
     for (const item of failures) {
       const li = document.createElement("li");
-      li.textContent = item.skip_reason
-        ? `SKIPPED: ${item.path} — ${item.skip_reason}`
-        : `FAILED: ${item.path} — ${item.error}`;
+      li.textContent = applyItemLine(item);
       failList.appendChild(li);
     }
     panel.appendChild(failList);
@@ -1501,6 +1505,13 @@ function renderSimpleIdle() {
   advancedBtn.addEventListener("click", openFullDriveConfirmDialog);
   container.appendChild(advancedBtn);
 
+  const excludeBtn = document.createElement("button");
+  excludeBtn.type = "button";
+  excludeBtn.className = "rc-btn rc-btn-secondary rc-simple-exclude-btn";
+  excludeBtn.textContent = "Choose folders it must never touch";
+  excludeBtn.addEventListener("click", openExclusionSettings);
+  container.appendChild(excludeBtn);
+
   if (simpleLastCleanedNote) {
     const note = document.createElement("p");
     note.className = "rc-scan-status";
@@ -1530,6 +1541,7 @@ const REGENERABLE_STATUS_TEXT = {
   skipped_no_access: "Skipped — needs administrator rights",
   partial: "Partly cleaned — some files could not be removed",
   stopped_time_limit: "Not finished — the clean reached its time limit",
+  stopped_exclusions_changed: "Not finished — the excluded folders changed during the clean",
   failed: "Failed",
 };
 
@@ -1810,7 +1822,9 @@ async function pollSimpleScan() {
     // non-error informational message, not "error"'s alert-styled panel.
     renderState(container, "empty", {
       title: "Scan cancelled",
-      message: `${status.entries_total ?? 0} items indexed so far before it was stopped.`,
+      message:
+        `${status.entries_total ?? 0} items indexed so far before it was stopped.` +
+        (status.error ? ` ${status.error}` : ""),
       actionLabel: "Scan again",
       onAction: renderSimpleIdle,
     });
@@ -2498,6 +2512,7 @@ export {
   renderClusterTable,
   renderAISuggestionCard,
   formatEtaSeconds,
+  renderScanStatus,
   renderSimpleScanning,
   renderSimpleGroups,
   renderSimpleEmpty,
@@ -2644,6 +2659,13 @@ function applyReportBytesPhrase(report) {
   return parts.join(" ");
 }
 
+function applyItemLine(item) {
+  if (item.vault_copy_note) return `PARTLY REMOVED: ${item.path} — ${item.vault_copy_note}`;
+  return item.skip_reason
+    ? `SKIPPED: ${item.path} — ${item.skip_reason}`
+    : `FAILED: ${item.path} — ${item.error}`;
+}
+
 function renderApplyReport(container, report) {
   container.innerHTML = "";
   const panel = document.createElement("div");
@@ -2686,14 +2708,12 @@ function renderApplyReport(container, report) {
     panel.appendChild(disk);
   }
 
-  const failures = report.items.filter((item) => !item.succeeded);
+  const failures = report.items.filter((item) => !item.succeeded || item.vault_copy_note);
   if (failures.length > 0) {
     const failList = document.createElement("ul");
     for (const item of failures) {
       const li = document.createElement("li");
-      li.textContent = item.skip_reason
-        ? `SKIPPED: ${item.path} — ${item.skip_reason}`
-        : `FAILED: ${item.path} — ${item.error}`;
+      li.textContent = applyItemLine(item);
       failList.appendChild(li);
     }
     panel.appendChild(failList);
@@ -3079,6 +3099,13 @@ function renderBatchList(batches) {
       card.appendChild(blocked);
     }
 
+    for (const item of (batch.items ?? []).filter((each) => each.note)) {
+      const note = document.createElement("p");
+      note.className = "rc-restore-blocked";
+      note.textContent = `${item.original_path}: ${item.note}`;
+      card.appendChild(note);
+    }
+
     list.appendChild(card);
   }
 }
@@ -3089,6 +3116,12 @@ export function renderRestoreFailures(report) {
   const failed = (report?.items ?? []).filter((item) => !item.succeeded && !item.restore_unsupported);
   const box = document.getElementById("restore-failures");
   box.replaceChildren();
+  for (const item of (report?.items ?? []).filter((each) => each.incomplete)) {
+    const note = document.createElement("p");
+    note.className = "rc-restore-blocked";
+    note.textContent = `${item.original_path}: ${item.incomplete}`;
+    box.appendChild(note);
+  }
   if (failed.length === 0) return;
   const title = document.createElement("p");
   title.className = "rc-restore-blocked";
@@ -3170,11 +3203,179 @@ async function loadSettingsView() {
 
   // Independent of the category-toggle fetch above (separate endpoint, separate status element)
   // -- fire-and-forget, same "non-fatal status refresh" posture as loadModeStatus elsewhere.
+  loadExclusionSettings();
   loadAnthropicKeyStatus();
   loadNotificationsSettings();
   loadGrowthAlertSettings();
   loadAssistantSetup();
   loadAutoCleanSettings();
+}
+
+// --- ADR-0059: excluded folders. Paths are only ever set as text. -------------------------------
+
+// What a change did, in the words shown under the list.
+export function describeExclusionChange(data, removed) {
+  const parts = [];
+  if (removed) {
+    parts.push(
+      data.covered_by
+        ? `Removed from the list. ${data.folder} stays excluded because of ${data.covered_by}.`
+        : `${data.folder} is no longer excluded. Scans and cleans will look inside it again.`,
+    );
+    if (data.covered_by && data.real_place) {
+      parts.push(`It leads to ${data.real_place}; that folder is no longer excluded.`);
+    }
+  } else {
+    parts.push(
+      data.changed
+        ? `${data.folder} is now excluded.`
+        : `${data.folder} was already excluded by ${data.covered_by}. Nothing was changed.`,
+    );
+    if (data.real_place) {
+      parts.push(`The folder is really at ${data.real_place}; that is excluded too.`);
+    }
+  }
+  return [...parts, ...(data.notes ?? [])].join(" ");
+}
+
+function setExclusionStatus(text, isError = false) {
+  const statusEl = document.getElementById("exclusions-status");
+  statusEl.className = isError ? "rc-settings-card-status rc-form-error" : "rc-settings-card-status";
+  statusEl.textContent = text;
+}
+
+function setExclusionFormEnabled(enabled) {
+  document.getElementById("exclusions-input").disabled = !enabled;
+  document.getElementById("exclusions-add-btn").disabled = !enabled;
+}
+
+function renderExclusions(data) {
+  const stateEl = document.getElementById("exclusions-state");
+  const list = document.getElementById("exclusions-list");
+  const locked = Boolean(data.problem);
+  stateEl.innerHTML = "";
+  if (locked) {
+    renderState(stateEl, "error", {
+      title: "The list cannot be changed right now",
+      message: data.problem,
+      actionLabel: "Retry",
+      onAction: loadExclusionSettings,
+    });
+  } else if (data.entries.length === 0) {
+    renderState(stateEl, "empty", {
+      title: "No excluded folders",
+      message: "Add a folder below.",
+    });
+  }
+  list.innerHTML = "";
+  for (const entry of data.entries) {
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "rc-exclusion-path";
+    name.textContent = entry.is_name ? `Any folder named like "${entry.shown}"` : entry.shown;
+    item.appendChild(name);
+    if (entry.removable) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "rc-btn rc-btn-secondary";
+      button.textContent = "Remove";
+      button.setAttribute("aria-label", `Remove ${entry.shown} from the excluded folders`);
+      button.disabled = locked;
+      button.addEventListener("click", () => removeExclusion(entry, button));
+      item.appendChild(button);
+    } else {
+      const note = document.createElement("span");
+      note.className = "rc-meta";
+      note.textContent = "Set in config.toml";
+      item.appendChild(note);
+    }
+    list.appendChild(item);
+  }
+  setExclusionFormEnabled(!locked);
+}
+
+export async function loadExclusionSettings() {
+  const stateEl = document.getElementById("exclusions-state");
+  const form = document.getElementById("exclusions-form");
+  if (!form) return;
+  if (!form.dataset.listenerAttached) {
+    form.dataset.listenerAttached = "true";
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      addExclusion();
+    });
+  }
+  setExclusionFormEnabled(false);
+  document.getElementById("exclusions-list").innerHTML = "";
+  setExclusionStatus("");
+  renderState(stateEl, "loading", { title: "Loading excluded folders…" });
+  try {
+    renderExclusions(await api("/api/settings/exclusions"));
+  } catch (err) {
+    renderState(stateEl, "error", {
+      title: "Could not load the excluded folders",
+      message: err.message,
+      actionLabel: "Retry",
+      onAction: loadExclusionSettings,
+    });
+  }
+}
+
+// From Simple mode, which has no Settings tab: the list must be in reach before the first scan.
+export function openExclusionSettings() {
+  if (document.documentElement.getAttribute("data-mode") !== "advanced") toggleDashboardMode();
+  activateTab("settings");
+  const heading = document.getElementById("exclusions-heading");
+  heading.scrollIntoView({ block: "center" });
+  heading.focus({ preventScroll: true });
+}
+
+async function addExclusion() {
+  const input = document.getElementById("exclusions-input");
+  // Sent as typed: trim() would also take a no-break space, which can be part of a folder's name.
+  const path = input.value;
+  if (!path.trim()) {
+    setExclusionStatus("Type the full path of a folder, for example D:\\Photos.", true);
+    input.focus();
+    return;
+  }
+  setExclusionFormEnabled(false);
+  setExclusionStatus("Saving…");
+  try {
+    const data = await api("/api/settings/exclusions", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+    input.value = "";
+    renderExclusions(data);
+    setExclusionStatus(describeExclusionChange(data, false));
+  } catch (err) {
+    setExclusionFormEnabled(true);
+    setExclusionStatus(err.message, true);
+  }
+  input.focus();
+}
+
+async function removeExclusion(entry, button) {
+  const sure = window.confirm(
+    `Stop excluding ${entry.shown}?\n\nScans and cleans will look inside it again.`,
+  );
+  if (!sure) return;
+  button.disabled = true;
+  setExclusionStatus("Saving…");
+  try {
+    const data = await api("/api/settings/exclusions/remove", {
+      method: "POST",
+      body: JSON.stringify({ entry: entry.entry }),
+    });
+    renderExclusions(data);
+    setExclusionStatus(describeExclusionChange(data, true));
+    // the row and its button are gone: keep the keyboard in the panel
+    document.getElementById("exclusions-input").focus();
+  } catch (err) {
+    button.disabled = false;
+    setExclusionStatus(err.message, true);
+  }
 }
 
 // --- BH5 (2026-08-26 audit): low disk space alert toggle -- R5 shipped with no way for a real

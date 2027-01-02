@@ -52,6 +52,8 @@ def _cleans(audit_log: Path, now: float, rules: Collection[str]) -> list[dict[st
             w["stopped_at_time_limit"] = _count(w["stopped_at_time_limit"]) + (
                 row.get("stopped_at_time_limit") is True
             )
+            if row.get("stopped_exclusions_changed") is True:  # ADR-0059: a count, no names
+                w["stopped_exclusions_changed"] = _count(w.get("stopped_exclusions_changed")) + 1
             continue
         runs.setdefault(week, set()).add(run)
         w["files_in_use"] = _count(w["files_in_use"]) + _count(row.get("files_skipped_in_use"))

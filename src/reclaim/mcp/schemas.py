@@ -132,6 +132,8 @@ class DeleteResult(BaseModel):
     # paths, same no-enumeration posture as the rest of this model. `files_failed` includes them;
     # without this an agent cannot tell "skipped because it changed" from a real failure.
     skipped_by_reason: dict[str, int] = {}
+    # ADR-0059: moved to the vault, and a purge of the copy ended after removing a part of it.
+    partly_removed_vault_copies: int = 0
 
 
 class PlannedSelection(BaseModel):

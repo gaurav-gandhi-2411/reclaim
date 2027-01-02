@@ -48,6 +48,7 @@ def scheduled_snapshot(
     now: float | None = None,
     collect: SnapshotFn = growth.collect_snapshot,
     env_factory: EnvFactory = growth.environment_from_config,
+    must_stop: Callable[[], bool] | None = None,
 ) -> str:
     """Takes one snapshot when `[growth] enabled` and the last one is at least
     `min_interval_hours` old. Returns "disabled" | "not_due" | "taken" | "partial" (the
@@ -87,12 +88,14 @@ def scheduled_snapshot(
                 budget_s=min(config.growth.budget_seconds, _MAX_WALK_S),
                 budget_entries=config.growth.budget_entries,
                 save=save_early,
+                **({} if must_stop is None else {"must_stop": must_stop}),
             )
             if index is None and index_path is not None and index_path.is_file():
                 snap.stopped = ", ".join(filter(None, (snap.stopped, growth.INDEX_UNREADABLE)))
             store.wait_for_others(_LAST_SAVE_WAIT_S)
             save(snap)
-            if growth.STOPPED_INDEX not in snap.stopped:
+            short = (growth.STOPPED_INDEX, growth.STOPPED_EXCLUSIONS)
+            if not any(step in snap.stopped for step in short):
                 return "taken"  # a walk that used up its budget is ordinary: see ADR-0046
             logger.warning("growth.snapshot_partial", missing=snap.stopped)
             return "partial"

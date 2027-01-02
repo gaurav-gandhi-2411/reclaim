@@ -8,7 +8,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from importlib import metadata
@@ -25,9 +25,10 @@ from reclaim import (
     regenerable,
     update_check,
 )
+from reclaim.ai import cancel as analysis_cancel
 from reclaim.ai import category_explainer, presentation
 from reclaim.ai.models import AICluster
-from reclaim.api import ai_orchestration
+from reclaim.api import ai_orchestration, exclusions
 from reclaim.api.schemas import (
     AIAnalysisStatusOut,
     AIClusterMemberOut,
@@ -51,6 +52,9 @@ from reclaim.api.schemas import (
     DuplicateClusterReviewOut,
     DuplicateClusterReviewResponse,
     DuplicateMemberOut,
+    ExclusionChangeOut,
+    ExclusionOut,
+    ExclusionsOut,
     FirstRunStatusResponse,
     FixedDrivesResponse,
     GrowthAlertSettingOut,
@@ -101,6 +105,10 @@ from reclaim.api.state import (
 from reclaim.branding import PRODUCT_NAME
 from reclaim.config import (
     CategoriesConfig,
+    add_excluded_folder,
+    listed_exclusions,
+    plain_folder,
+    remove_excluded_folder,
     set_autoclean_enabled,
     set_category_enabled,
     set_growth_alert_enabled,
@@ -114,6 +122,13 @@ from reclaim.dedup import (
 )
 from reclaim.detectors import generate_candidates
 from reclaim.drives import list_fixed_drives
+from reclaim.exclusion_watch import (
+    ExclusionWatch,
+    ScanStop,
+    collapse_newly_excluded,
+    scan_stopped_message,
+    stop_duplicate_check,
+)
 from reclaim.executor import (
     BatchApplyReport,
     QuarantineManifestEntry,
@@ -121,6 +136,7 @@ from reclaim.executor import (
     RestoreReport,
     SafeModeViolationError,
     apply_batch,
+    incomplete_copy_note,
     read_manifest_entries,
     resolve_restorable_entries,
     restore_batch,
@@ -269,12 +285,12 @@ def _all_candidates(
     per call and handed to `generate_duplicate_candidates(clusters=...)`, so a caller that also
     needs them (the cluster review endpoint, via `_cached_all_candidates`) never needs a second
     whole-index dedup pass."""
+    # ADR-0059: nothing of a folder excluded since is read, shown or cached
+    checkpoint = stop_duplicate_check(exclusions.watch_for_computing(state), checkpoint)
     config = state.effective_config
-    if checkpoint is not None:
-        checkpoint()
+    checkpoint()
     candidates = generate_candidates(index, config, state.safety)
-    if checkpoint is not None:
-        checkpoint()
+    checkpoint()
     clusters = find_duplicate_clusters(
         index,
         min_reclaim_bytes=config.categories.duplicates.min_reclaim_bytes,
@@ -285,6 +301,7 @@ def _all_candidates(
     if clusters_out is not None:
         clusters_out.extend(clusters)
     candidates += generate_duplicate_candidates(index, config, state.safety, clusters=clusters)
+    checkpoint()
     allowed_roots = resolve_allowed_apply_roots(state)
     return [
         c for c in candidates if check_within_allowed_scope(c.path, allowed_roots=allowed_roots)
@@ -647,7 +664,7 @@ def _spawn_daemon_thread(target: Callable[[], None]) -> None:
 def start_auto_warm(state: AppState) -> bool:
     """Start an "auto" warm-up now if `[dedup] warm_after_scan` is on, no scan is running, the
     candidates cache is not already warm, and none is already computing. True iff one started."""
-    if not state.config.dedup.warm_after_scan:
+    if not state.config.dedup.warm_after_scan or state.config_problem or state.collapse_pending:
         return False
     if candidates_cache_stale_reason(state) is None:
         return False
@@ -715,6 +732,8 @@ def schedule_startup_warm(state: AppState) -> None:
 
 def _startup_warm_tick(state: AppState) -> None:
     try:
+        # no request has done it yet: the file, and a tidy-up an earlier run left
+        exclusions.refresh_and_check(state, "index")
         with ScanIndex(state.db_path) as index:
             has_records = index.has_any_records()
         if has_records:
@@ -917,6 +936,24 @@ def _background_error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:300]
 
 
+def _watch_for_scan(state: AppState) -> ExclusionWatch | None:
+    """None when an exclusion being taken into use has cancelled this scan already: it holds the
+    lock while it waits for the scan to end."""
+    while not state.config_lock.acquire(timeout=0.05):
+        if state.cancel_scan_event.is_set():
+            return None
+    try:
+        return exclusions.watch_for_run(state)
+    finally:
+        state.config_lock.release()
+
+
+def _tidy_after_scan(state: AppState, watch: ExclusionWatch | None) -> None:
+    if watch is not None and not collapse_newly_excluded(state.db_path, watch):
+        exclusions.mark_collapse_pending(state)
+        state.collapse_pending = True
+
+
 def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
     """Background-task body for both `POST /api/scan` (`roots=[the one path]`, `drives_total=1`)
     and `POST /api/scan/full-drive` (`roots=list_fixed_drives()`) -- ONE orchestration path
@@ -983,6 +1020,11 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
     skipped_unreadable_count_total = 0
     skipped_unreadable_paths_sample: list[str] = []
     cancelled = False
+    # ADR-0059: a change of config.toml stops this scan, whichever process made it
+    watch = _watch_for_scan(state)
+    stop = state.cancel_scan_event
+    if watch is not None:
+        stop = ScanStop(watch, state.cancel_scan_event)
 
     try:
         assert_not_real_profile_under_pytest(state.db_path, operation="create the index directory")
@@ -1016,10 +1058,10 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
                     root,
                     excluded_patterns=state.safety.exclusion_patterns,
                     on_progress=on_count_progress,
-                    cancel_event=state.cancel_scan_event,
+                    cancel_event=stop,
                 )
 
-                if state.cancel_scan_event.is_set():
+                if stop.is_set():
                     cancelled = True
                     break
 
@@ -1046,7 +1088,7 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
                     incremental=True,
                     on_progress=on_scan_progress,
                     entries_estimated_total=entries_estimated_total,
-                    cancel_event=state.cancel_scan_event,
+                    cancel_event=stop,
                     excluded_patterns=state.safety.exclusion_patterns,
                 )
 
@@ -1080,6 +1122,7 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
         logger.warning(
             "api.scan_failed", roots=[str(r) for r in roots], error=_background_error_text(exc)
         )
+        _tidy_after_scan(state, watch)
         with state.lock:
             state.scan_status = ScanStatus(
                 status="failed",
@@ -1104,14 +1147,16 @@ def run_scan(state: AppState, roots: Sequence[Path], started_at: float) -> None:
             raise
         return
 
-    if cancelled:
+    _tidy_after_scan(state, watch)
+    stopped = None if watch is None else watch.stop_reason()
+    if cancelled or stopped is not None:
         with state.lock:
             state.scan_status = ScanStatus(
                 status="cancelled",
                 root=state.scan_status.root,
                 started_at=started_at,
                 finished_at=time.time(),
-                error=None,
+                error=None if stopped is None else scan_stopped_message(stopped),
                 dirs_visited=dirs_visited_total,
                 entries_total=entries_total_total,
                 files_written=files_written_total,
@@ -1550,6 +1595,7 @@ def list_candidates(
                     index,
                     min_reclaim_bytes=state.config.categories.duplicates.min_reclaim_bytes,
                     exclusion_patterns=state.safety.exclusion_patterns,
+                    checkpoint=stop_duplicate_check(exclusions.watch_for_computing(state)),
                 )
             )
             if needs_cluster_info
@@ -1830,6 +1876,7 @@ def _apply_response(report: BatchApplyReport) -> ApplyResponse:
             skip_reason=item.skip_reason,
             synchronously_purged=item.synchronously_purged,
             postcondition_verification_failed=item.postcondition_verification_failed,
+            vault_copy_note=item.vault_copy_note,
         )
         for item in report.items
     ]
@@ -2008,6 +2055,7 @@ def run_apply(
     method: QuarantineMethod,
     apply: bool,
     started_at: float,
+    watch: ExclusionWatch | None = None,
 ) -> None:
     """Background-task body for `POST /api/apply` (fix/apply-progress-feedback) -- same
     threading/locking posture as `run_scan`: runs on Starlette's worker-thread pool, never blocks
@@ -2030,6 +2078,8 @@ def run_apply(
             state.apply_status.items_total = items_total
             state.apply_status.current_category = current_category
 
+    # ADR-0059: the caller takes the watch before it chooses `selected`
+    watch = watch or exclusions.watch_for_run(state)
     try:
         # P0-K1a/M1: a fresh `ScanIndex` opened right here so `apply_batch`'s full-subtree
         # re-walk has the SAME persisted scan data to re-verify irreversible directory
@@ -2054,6 +2104,7 @@ def run_apply(
                 allowed_roots=resolve_allowed_apply_roots(state),
                 on_progress=_on_progress,
                 scan_index=apply_scan_index,
+                exclusion_watch=watch,
             )
     except BaseException as exc:  # broad on purpose: a background-task exception must surface via
         # the status endpoint, never crash silently into Starlette's background-task machinery.
@@ -2182,7 +2233,9 @@ def stale_selected_candidates(selected: Sequence[Candidate]) -> list[Candidate]:
     return stale
 
 
-def mcp_execute_delete(state: AppState, selected: list[Candidate]) -> ApplyResponse:
+def mcp_execute_delete(
+    state: AppState, selected: list[Candidate], watch: ExclusionWatch | None = None
+) -> ApplyResponse:
     """Real, disk-mutating apply for `reclaim.mcp`'s `delete` tool -- the SAME `apply_batch`
     choke point every other real deletion in this codebase goes through (`run_apply` above,
     `cli._run_apply`), called synchronously (an MCP tool call is a single request/response, not
@@ -2205,6 +2258,7 @@ def mcp_execute_delete(state: AppState, selected: list[Candidate]) -> ApplyRespo
     cannot run at all for this candidate"), which would leave the MCP `delete` tool with weaker
     protection than the HTTP `POST /api/apply` path for that one candidate shape."""
     method: QuarantineMethod = "recycle_bin" if state.live_mode == Mode.SAFE else "vault"
+    watch = watch or exclusions.watch_for_run(state)
     with ScanIndex(state.db_path) as mcp_apply_scan_index:
         report = apply_batch(
             selected,
@@ -2219,6 +2273,7 @@ def mcp_execute_delete(state: AppState, selected: list[Candidate]) -> ApplyRespo
                 state.config.safety.direct_delete_size_guard_retention_days
             ),
             scan_index=mcp_apply_scan_index,
+            exclusion_watch=watch,
             allowed_roots=resolve_allowed_apply_roots(state),
             # Invariant (docs/specs/assistant-mcp.md): assistant-initiated deletes are always
             # reversible -- vault or Recycle Bin, never a permanent delete.
@@ -2344,7 +2399,18 @@ def run_ai_analysis(state: AppState, scan_generation: int, started_at: float) ->
             records = [
                 r for r in index.full_inventory(under=root) if not is_below_opaque_dir(r.path)
             ]
-        analysis = ai_orchestration.run_ai_analysis(records=records, safety=state.safety)
+        with analysis_cancel.cancelled_by(state.ai_cancel_event):
+            analysis = ai_orchestration.run_ai_analysis(records=records, safety=state.safety)
+            analysis_cancel.stop_if_asked()
+    except analysis_cancel.AnalysisCancelled:
+        logger.info("api.ai_analysis_cancelled")
+        _fail_ai_analysis(
+            state,
+            scan_generation=scan_generation,
+            started_at=started_at,
+            error="The excluded folders changed while the analysis ran. Start it again.",
+        )
+        return
     except BaseException as exc:  # broad on purpose: a background-task exception must surface via
         # the status endpoint, never crash silently into Starlette's background-task machinery.
         # BaseException, re-raised below when it is not an Exception: see `run_scan`.
@@ -2447,11 +2513,16 @@ def _direct_delete_restore_message(count: int) -> str:
     )
 
 
+def _bytes_left(entry: QuarantineManifestEntry) -> int:
+    return max(0, entry.size_bytes - entry.vault_lost_bytes)
+
+
 def _quarantine_item_out(entry: QuarantineManifestEntry) -> QuarantineItemOut:
     return QuarantineItemOut(
         original_path=entry.original_path.as_posix(),
-        size_bytes=entry.size_bytes,
-        size_human=format_bytes(entry.size_bytes),
+        size_bytes=_bytes_left(entry),
+        size_human=format_bytes(_bytes_left(entry)),
+        note=incomplete_copy_note(entry),
         category=entry.category,
         category_group=entry.category_group,
         rationale=entry.rationale,
@@ -2526,7 +2597,7 @@ def list_quarantine_batches(state: AppState) -> QuarantineListResponse:
         vault_entries = [e for e in batch_entries if e.method == "vault"]
         recycle_bin_entries = [e for e in batch_entries if e.method == "recycle_bin"]
         direct_delete_entries = [e for e in batch_entries if e.method == "direct_delete"]
-        bytes_total = sum(e.size_bytes for e in batch_entries)
+        bytes_total = sum(_bytes_left(e) for e in batch_entries)
         if vault_entries:
             # `restore_batch` (ADR-0004) restores every vault entry in a batch even if it also
             # contains direct_delete/recycle_bin entries — those are reported per-item as
@@ -2569,6 +2640,7 @@ def restore_response(report: RestoreReport) -> RestoreResponse:
             already_restored=item.already_restored,
             error=item.error,
             restore_unsupported=item.restore_unsupported,
+            incomplete=item.incomplete,
         )
         for item in report.items
     ]
@@ -2740,13 +2812,15 @@ def update_category_setting(state: AppState, category: str, *, enabled: bool) ->
     never blocks on, or is blocked by, an in-flight `_cached_all_candidates` recompute."""
     if category not in CategoriesConfig.model_fields:
         raise ValueError(f"unknown category {category!r}")
-    set_category_enabled(state.config_path, category, enabled=enabled)
-    with state.lock:
-        updated_category = getattr(state.config.categories, category).model_copy(
-            update={"enabled": enabled}
-        )
-        new_categories = state.config.categories.model_copy(update={category: updated_category})
-        state.config = state.config.model_copy(update={"categories": new_categories})
+    with state.config_lock:
+        written = set_category_enabled(state.config_path, category, enabled=enabled)
+        with state.lock:
+            updated_category = getattr(state.config.categories, category).model_copy(
+                update={"enabled": enabled}
+            )
+            new_categories = state.config.categories.model_copy(update={category: updated_category})
+            state.config = state.config.model_copy(update={"categories": new_categories})
+        exclusions.own_write(state, written)
     with state.candidates_cache_lock:
         state.candidates_cache = None
         state.candidates_clusters_cache = None
@@ -2756,6 +2830,77 @@ def update_category_setting(state: AppState, category: str, *, enabled: bool) ->
 
 # BH5 (2026-08-26 audit): the Settings-tab side of the fix -- see config.py's
 # set_notifications_enabled docstring for why this was missing and what it closes.
+
+
+# ADR-0059: the excluded folders.
+
+
+def exclusion_settings(state: AppState) -> ExclusionsOut:
+    with state.lock:
+        config = state.config
+    return ExclusionsOut(
+        entries=[ExclusionOut(**asdict(e)) for e in listed_exclusions(config)],
+        config_path=str(state.config_path),
+        problem=state.config_problem,
+    )
+
+
+def add_exclusion(state: AppState, path: str) -> ExclusionChangeOut:
+    """Writes the folder to config.toml and takes it into use before returning."""
+    with state.config_lock:
+        # before the write: a restart between the two still tidies the index
+        made = exclusions.mark_collapse_pending(state)
+        added = None
+        try:
+            added = add_excluded_folder(state.config_path, path)
+        finally:
+            if made and (added is None or not added.changed):
+                exclusions.drop_collapse_marker(state)
+        return _exclusion_change(
+            state,
+            folder=added.folder,
+            changed=added.changed,
+            covered_by=added.covered_by,
+            real_place=added.real_place,
+        )
+
+
+def remove_exclusion(state: AppState, entry: str) -> ExclusionChangeOut:
+    with state.config_lock:
+        removed = remove_excluded_folder(state.config_path, entry)
+        return _exclusion_change(
+            state,
+            folder=removed.folder,
+            changed=True,
+            covered_by=removed.covered_by,
+            real_place=removed.bare_place,
+        )
+
+
+def _exclusion_change(
+    state: AppState,
+    *,
+    folder: str,
+    changed: bool,
+    covered_by: str | None,
+    real_place: str | None = None,
+) -> ExclusionChangeOut:
+    notes = exclusions.refresh_config(state)
+    if state.config_problem is not None:  # written, but not read back: the banner says why
+        notes.append(state.config_problem)
+    return ExclusionChangeOut(
+        **exclusion_settings(state).model_dump(),
+        folder=folder.replace("/", "\\"),
+        changed=changed,
+        covered_by=_shown_entry(covered_by),
+        real_place=None if real_place is None else real_place.replace("/", "\\"),
+        notes=notes,
+    )
+
+
+def _shown_entry(entry: str | None) -> str | None:
+    folder = None if entry is None else plain_folder(entry)
+    return entry if folder is None else folder.replace("/", "\\")
 
 
 def notifications_settings(state: AppState) -> NotificationsSettingOut:
@@ -2778,7 +2923,9 @@ def update_notifications_setting(state: AppState, *, enabled: bool) -> Notificat
     itself does nothing while alerts are off): it stays off, and `task_problem` tells the user."""
     with state.lock:
         previous = state.config.notifications.enabled
-    set_notifications_enabled(state.config_path, enabled=enabled)
+    with state.config_lock:
+        written = set_notifications_enabled(state.config_path, enabled=enabled)
+        exclusions.own_write(state, written)
     problem = ""
     try:
         problem = disk_schedule.switch(
@@ -2790,7 +2937,9 @@ def update_notifications_setting(state: AppState, *, enabled: bool) -> Notificat
     except autoclean_schedule.NotAnInstalledBuildError:
         logger.info("notifications.no_task_on_a_source_run")
     except autoclean_schedule.AutoCleanScheduleError:
-        set_notifications_enabled(state.config_path, enabled=previous)
+        with state.config_lock:
+            written = set_notifications_enabled(state.config_path, enabled=previous)
+            exclusions.own_write(state, written)
         raise
     with state.lock:
         updated_notifications = state.config.notifications.model_copy(update={"enabled": enabled})
@@ -2808,10 +2957,12 @@ def update_growth_alert_setting(state: AppState, *, enabled: bool) -> GrowthAler
     """Toggles `[growth] alert_enabled` (the opt-in anomaly toast), on disk (what the
     Task-Scheduler-invoked `reclaim check-disk-space` reads) and in memory, same two-write
     posture as `update_notifications_setting`. Never touches `[growth] enabled`."""
-    set_growth_alert_enabled(state.config_path, enabled=enabled)
-    with state.lock:
-        updated_growth = state.config.growth.model_copy(update={"alert_enabled": enabled})
-        state.config = state.config.model_copy(update={"growth": updated_growth})
+    with state.config_lock:
+        written = set_growth_alert_enabled(state.config_path, enabled=enabled)
+        with state.lock:
+            updated_growth = state.config.growth.model_copy(update={"alert_enabled": enabled})
+            state.config = state.config.model_copy(update={"growth": updated_growth})
+        exclusions.own_write(state, written)
     return growth_alert_settings(state)
 
 
@@ -3100,12 +3251,15 @@ def _execute_regenerable_clean(
     pytest_temp: regenerable.PytestTempMode = "off",
     trigger: str = "unknown",
     time_budget_seconds: float | None = None,
+    exclusion_watch: ExclusionWatch | None = None,
 ) -> RegenerableCleanResponse:
     """Runs the allow-list and shapes the report. The caller owns `_regenerable_clean_lock`.
     `pytest_temp` (ADR-0034 addendum) is "off" unless the caller was told the user opted in."""
     env = regenerable_clean_env(excluded_patterns)
     env.pytest_temp_mode = pytest_temp
     env.time_budget_seconds = time_budget_seconds
+    if exclusion_watch is not None:
+        env.exclusions_stop = exclusion_watch.stop_reason
     # ADR-0039: required (no default) so no caller can run the tier without stating its exclusions.
     env.excluded_patterns = tuple(excluded_patterns)
     report = regenerable.run_regenerable_clean(
@@ -3203,7 +3357,9 @@ def start_regenerable_clean(
     global _regenerable_job
     if not _regenerable_clean_lock.acquire(blocking=False):
         raise RegenerableCleanBusyError("a clean is already running")
-    excluded_patterns = state.safety.exclusion_patterns
+    with state.config_lock:  # one list for the patterns and for the watch (ADR-0059)
+        watch = exclusions.watch_for_run(state)
+        excluded_patterns = state.safety.exclusion_patterns
     pytest_temp = _pytest_temp_mode(state)
     job = _RegenerableJob(run_id=uuid.uuid4().hex[:12], started_monotonic=time.monotonic())
     with _regenerable_job_lock:
@@ -3235,6 +3391,7 @@ def start_regenerable_clean(
                 run_id=job.run_id,
                 pytest_temp=pytest_temp,
                 trigger="one-click",
+                exclusion_watch=watch,
             )
         except Exception as exc:
             logger.warning("regenerable.job_failed", run_id=job.run_id, exc_info=True)
@@ -3308,6 +3465,7 @@ def regenerable_clean_response(
     pytest_temp: regenerable.PytestTempMode = "off",
     trigger: str = "auto-clean",
     time_budget_seconds: float | None = None,
+    exclusion_watch: ExclusionWatch | None = None,
 ) -> RegenerableCleanResponse:
     """State-free synchronous run shared by `reclaim auto-clean` (which blocks, so it may wait on
     uv's lock) and the preview: same shape, same audit log as the dashboard endpoint."""
@@ -3322,6 +3480,7 @@ def regenerable_clean_response(
             pytest_temp=pytest_temp,
             trigger=trigger,
             time_budget_seconds=time_budget_seconds,
+            exclusion_watch=exclusion_watch,
         )
     finally:
         _regenerable_clean_lock.release()
@@ -3373,7 +3532,9 @@ def update_autoclean_setting(state: AppState, *, enabled: bool) -> AutoCleanSett
     off and `task_problem` tells the user. A source run has no task of its own to remove."""
     with state.lock:
         previous = state.config.autoclean.enabled
-    set_autoclean_enabled(state.config_path, enabled=enabled)
+    with state.config_lock:
+        written = set_autoclean_enabled(state.config_path, enabled=enabled)
+        exclusions.own_write(state, written)
     problem = ""
     try:
         problem = growth_schedule.switch_task(
@@ -3388,7 +3549,9 @@ def update_autoclean_setting(state: AppState, *, enabled: bool) -> AutoCleanSett
         )
     except autoclean_schedule.AutoCleanScheduleError as exc:
         if enabled or not isinstance(exc, autoclean_schedule.NotAnInstalledBuildError):
-            set_autoclean_enabled(state.config_path, enabled=previous)
+            with state.config_lock:
+                written = set_autoclean_enabled(state.config_path, enabled=previous)
+                exclusions.own_write(state, written)
             raise
     _set_autoclean_in_memory(state, enabled=enabled)
     try:

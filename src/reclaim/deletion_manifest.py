@@ -314,7 +314,8 @@ class DeletionManifest:
     def close(self, finished_at: float, items: Mapping[str, str] | None = None) -> ManifestSummary:
         """Writes the footer, closes the file and rotates old manifests. Never raises. `items`
         (item key -> status) says which steps of the run finished; one that reached the time
-        limit is `stopped_time_limit`."""
+        limit is `stopped_time_limit`, one that stopped because the exclusions changed
+        `stopped_exclusions_changed`."""
         try:
             self._emit(
                 {
@@ -333,6 +334,11 @@ class DeletionManifest:
                     "incomplete": self.incomplete,
                     "items": dict(items or {}),
                     "stopped_at_time_limit": "stopped_time_limit" in (items or {}).values(),
+                    **(
+                        {"stopped_exclusions_changed": True}
+                        if "stopped_exclusions_changed" in (items or {}).values()
+                        else {}
+                    ),
                 }
             )
             self._flush()
