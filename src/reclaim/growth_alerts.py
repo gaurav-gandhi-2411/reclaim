@@ -84,6 +84,8 @@ def scheduled_snapshot(
             snap = collect(
                 env,
                 last_seen=store.last_seen(),
+                cut_off=store.cut_off_counts(),
+                changes=growth.last_changes(store.load_series()),
                 index=index,
                 budget_s=min(config.growth.budget_seconds, _MAX_WALK_S),
                 budget_entries=config.growth.budget_entries,

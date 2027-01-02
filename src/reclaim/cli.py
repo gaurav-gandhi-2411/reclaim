@@ -1601,16 +1601,17 @@ def _run_growth(args: argparse.Namespace) -> int:
         if args.growth_action == "snapshot":
             return _growth_snapshot(args, config, store)
         window_s = {"1d": 86400.0, "7d": 7 * 86400.0}[args.window]
-        report = growth.growth_report(
-            growth.hide_excluded(store.load_series(), exclusion_patterns(config)),
-            window_s,
-            time.time(),
-            config.growth.max_start_slack_h * 3600.0,
-            # the view limit, not the alert's `max_end_age_h`: this is not an alert
-            config.growth.view_max_end_age_h * 3600.0,
-        )
+        series = growth.hide_excluded(store.load_series(), exclusion_patterns(config))
+        now = time.time()
+        slack_s = config.growth.max_start_slack_h * 3600.0
+        # the view limit, not the alert's `max_end_age_h`: this is not an alert
+        end_age_s = config.growth.view_max_end_age_h * 3600.0
+        report = growth.growth_report(series, window_s, now, slack_s, end_age_s)
+        older = growth.older_growth(series, window_s, now, slack_s, end_age_s)
     if args.json:
-        print(json.dumps(dataclasses.asdict(report), indent=2))  # noqa: T201
+        out = dataclasses.asdict(report)
+        out["older_rows"] = [dataclasses.asdict(o) for o in older]
+        print(json.dumps(out, indent=2))  # noqa: T201
         return 0
     print(f"{COMMAND_NAME} growth report: window={args.window}")  # noqa: T201
     for vol in report.volumes:
@@ -1629,7 +1630,14 @@ def _run_growth(args: argparse.Namespace) -> int:
         )
     for row in report.rows[:15]:
         print(f"  {growth.fmt_gib(row.growth):>12}  {row.label}  ({row.path})")  # noqa: T201
-    if not report.rows:
+    if older:
+        print("  measured over a longer time, each folder on its own (not part of the sums):")  # noqa: T201
+    for o in older:
+        period = " to ".join(
+            time.strftime("%d %b %H:%M", time.localtime(t)) for t in (o.start, o.end)
+        )
+        print(f"  {growth.fmt_gib(o.row.growth):>12}  {o.row.label}  ({o.row.path}), {period}")  # noqa: T201
+    if not report.rows and not older:
         print("  no growth data yet (needs two snapshots spanning the window)")  # noqa: T201
     return 0
 
@@ -1733,6 +1741,8 @@ def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStor
         snap = growth.collect_snapshot(
             env,
             last_seen=store.last_seen(),
+            cut_off=store.cut_off_counts(),
+            changes=growth.last_changes(store.load_series()),
             index=index,
             budget_s=args.budget_seconds or config.growth.budget_seconds,
             budget_entries=config.growth.budget_entries,

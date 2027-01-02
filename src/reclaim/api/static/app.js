@@ -638,8 +638,26 @@ function renderGrowthVolumes(volumes, windowLabel) {
   }
 }
 
-function renderGrowthRows(rows) {
-  const list = document.getElementById("growth-rows");
+// "30 Dec, 00:30 to 31 Dec, 16:30" in local time.
+function growthPeriod(row) {
+  const show = (iso) =>
+    new Date(iso).toLocaleString([], {
+      day: "numeric",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  return `${show(row.measured_from)} to ${show(row.measured_to)}`;
+}
+
+function renderOlderGrowth(rows) {
+  const box = document.getElementById("growth-older");
+  if (!box) return;
+  box.hidden = rows.length === 0;
+  renderGrowthRows(rows, document.getElementById("growth-older-rows"));
+}
+
+function renderGrowthRows(rows, list = document.getElementById("growth-rows")) {
   list.innerHTML = "";
   for (const row of rows) {
     const li = document.createElement("li");
@@ -653,6 +671,12 @@ function renderGrowthRows(rows) {
     bytes.textContent = signedBytes(row.growth_bytes);
     li.appendChild(label);
     li.appendChild(bytes);
+    if (row.measured_from) {
+      const period = document.createElement("span");
+      period.className = "rc-growth-period";
+      period.textContent = growthPeriod(row);
+      li.appendChild(period);
+    }
     if (row.partial) {
       const partial = document.createElement("span");
       partial.className = "rc-growth-partial";
@@ -911,7 +935,8 @@ async function loadGrowthPanel() {
   try {
     const data = await api(`/api/growth?window=${encodeURIComponent(windowAtStart)}`);
     if (windowAtStart !== growthWindow) return; // a newer toggle click owns the panel now
-    if (data.status !== "ok") {
+    const older = data.older_rows ?? [];
+    if (data.status !== "ok" && older.length === 0) {
       renderState(stateEl, "empty", {
         title: "Not enough snapshots yet",
         message: `Not enough snapshots yet — ${APP_NAME} takes one every 4 hours.`,
@@ -923,6 +948,7 @@ async function loadGrowthPanel() {
     const windowLabel = GROWTH_WINDOW_LABEL[windowAtStart];
     renderGrowthVolumes(data.volumes, windowLabel);
     renderGrowthRows(data.rows);
+    renderOlderGrowth(older);
     const excluded = document.getElementById("growth-excluded");
     excluded.textContent =
       `${data.excluded_aggregate.label}: ` +
