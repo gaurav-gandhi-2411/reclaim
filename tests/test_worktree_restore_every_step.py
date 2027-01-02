@@ -272,6 +272,45 @@ def test_a_branch_deleted_meanwhile_is_told(setup: Setup, collected: bool) -> No
         _works(setup)
 
 
+def test_a_branch_deleted_while_its_entry_stayed_is_told(setup: Setup) -> None:  # noqa: F811
+    """Fault A12: the entry was still in its place (up to build 22 a vault move could stop halfway),
+    so none was built, and the branch was not asked about there."""
+    commit_file(setup.wt, "only.txt", "only on feat", "feat work")
+    git(setup.repo, "update-ref", "refs/remotes/origin/feat", "feat")
+    scan_tree(setup.root, setup.index)
+    batch, vault, admin = _vaulted(setup)
+    saved = vault / aa.ADMIN_BACKUP_DIR / "admin"
+    assert saved.is_dir() and not admin.exists()
+    shutil.copytree(saved, admin)  # what the stopped removal left
+    git(setup.repo, "update-ref", "-d", "refs/remotes/origin/feat")
+    git(setup.repo, "update-ref", "-d", "refs/heads/feat")  # `branch -D` refuses: it is in use
+    (item,) = _restore(setup, batch).items
+    assert item.note is not None and "its branch feat is no longer in" in item.note
+    assert _says_it(_batch(setup))
+
+
+def test_a_git_error_about_the_commit_is_no_answer(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault A11: rc 128 (a locked or damaged repository) was taken for "the commit is there"."""
+    batch, _vault, _admin = _vaulted(setup)
+
+    def failing(args: Sequence[str], cwd: Path) -> aa.GitResult:
+        if tuple(args[:2]) == ("rev-parse", "--verify") and args[-1].endswith("^{commit}"):
+            return aa.GitResult(128, "", "fatal: bad object")
+        return aa.run_git(args, cwd)
+
+    with monkeypatch.context() as m:
+        for function in (aa.after_restore, aa.git_works):
+            m.setattr(function, "__defaults__", (failing,))
+        (item,) = _restore(setup, batch).items
+    assert item.note is not None and "could not say whether" in item.note, item.note
+    assert _says_it(_batch(setup))
+    assert [i.note for i in _restore(setup, batch).items] == [None]  # git answers again
+    _works(setup)
+
+
 @pytest.mark.parametrize("head", [b"", b"\x00" * 41, b"ref: \n"])
 def test_an_empty_head_is_told_as_such_and_nothing_is_changed(
     setup: Setup,  # noqa: F811
