@@ -2869,7 +2869,11 @@ def remove_exclusion(state: AppState, entry: str) -> ExclusionChangeOut:
     with state.config_lock:
         removed = remove_excluded_folder(state.config_path, entry)
         return _exclusion_change(
-            state, folder=removed.folder, changed=True, covered_by=removed.covered_by
+            state,
+            folder=removed.folder,
+            changed=True,
+            covered_by=removed.covered_by,
+            real_place=removed.bare_place if removed.covered_by else None,
         )
 
 

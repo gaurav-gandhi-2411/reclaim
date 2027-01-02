@@ -140,8 +140,9 @@ class ScanStop(LookingEvent):
 
 def watch_loaded(config_path: Path, config: Config) -> ExclusionWatch:
     """For a config that was loaded before anyone took the file's signature: the first look
-    reads the file again."""
-    unseen = None if config_signature(config_path) is None else (-1, -1, -1)
+    reads the file again. No file is only right when the config holds no list either."""
+    never_was = not written_exclusion_patterns(config) and config_signature(config_path) is None
+    unseen = None if never_was else (-1, -1, -1)
     return ExclusionWatch(config_path, config, unseen)
 
 

@@ -957,7 +957,14 @@ def test_no_right_to_make_the_lock_is_said_at_once(
             raise PermissionError(13, "Access is denied")
         return real(self, *args, **kwargs)
 
+    def refused_too(path: object, *args: object, **kwargs: object) -> int:
+        if ".lock" in str(path):
+            raise PermissionError(13, "Access is denied")
+        return real_os(path, *args, **kwargs)
+
+    real_os = os.open
     monkeypatch.setattr(Path, "open", refused)
+    monkeypatch.setattr(os, "open", refused_too)
     started = time.monotonic()
 
     with pytest.raises(ConfigEditError, match="does not let this account create files"):

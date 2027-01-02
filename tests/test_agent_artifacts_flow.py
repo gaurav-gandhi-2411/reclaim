@@ -28,8 +28,11 @@ from reclaim.config import (
     CategoriesConfig,
     Config,
     ExclusionsConfig,
+    config_signature,
+    load_config,
 )
 from reclaim.detectors import generate_candidates
+from reclaim.exclusion_watch import ExclusionWatch
 from reclaim.executor import SafetyInvariantError, apply_batch, restore_batch
 from reclaim.index import ScanIndex
 from reclaim.models import Candidate, Mode, Tier
@@ -267,6 +270,28 @@ def test_a_failed_prune_does_not_fail_the_vaulted_item(
     report = _apply(setup, [found[aa.CAT_WORKTREE]])
     assert report.files_succeeded == 1
     assert not setup.wt.exists()
+
+
+def test_gits_entry_stays_once_a_folder_was_excluded_during_the_run(
+    setup: Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0059: the move itself was finished; git's own entry is left for git to prune."""
+    config_path = tmp_path / "watched.toml"
+    config_path.write_text('[safety]\ndeny = ["D:/kept"]\n', encoding="utf-8")
+    watch = ExclusionWatch(config_path, load_config(config_path), config_signature(config_path))
+    found = _detect(setup)
+    real = executor._atomic_move
+
+    def move(*args: object, **kwargs: object) -> None:
+        real(*args, **kwargs)  # type: ignore[arg-type]
+        config_path.write_text('[safety]\ndeny = ["D:/kept", "D:/new"]\n', encoding="utf-8")
+
+    monkeypatch.setattr(executor, "_atomic_move", move)
+
+    report = _apply(setup, [found[aa.CAT_WORKTREE]], exclusion_watch=watch)
+
+    assert report.files_succeeded == 1 and not setup.wt.exists()
+    assert worktree_listed(setup.repo, setup.wt)
 
 
 _orig_after = aa.after_vault_move

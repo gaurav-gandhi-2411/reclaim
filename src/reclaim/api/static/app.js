@@ -3222,6 +3222,9 @@ export function describeExclusionChange(data, removed) {
         ? `Removed from the list. ${data.folder} stays excluded because of ${data.covered_by}.`
         : `${data.folder} is no longer excluded. Scans and cleans will look inside it again.`,
     );
+    if (data.covered_by && data.real_place) {
+      parts.push(`It leads to ${data.real_place}; that folder is no longer excluded.`);
+    }
   } else {
     parts.push(
       data.changed

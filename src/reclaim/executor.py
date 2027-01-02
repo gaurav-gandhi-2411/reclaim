@@ -807,21 +807,22 @@ def _record_stopped_purge(
     why: str,
 ) -> str:
     """Closes a purge that ended early; the entry is never marked purged. When files of the copy
-    are gone, a second `done` line says how many: undo and the vault list read that one. Returns
-    what to tell the user."""
+    are gone, a `done` line says how many, for undo and the next purge. It comes before the
+    `aborted` line: a crash between the two must not leave the copy looking whole. Returns what
+    to tell the user."""
     lost: dict[str, object] = {}
     if removal is not None and removal.entries:
         lost = {
             "vault_lost_entries": intent_entry.vault_lost_entries + removal.entries,
             "vault_lost_bytes": intent_entry.vault_lost_bytes + removal.bytes,
         }
+        _append_and_sync(manifest_fh, intent_entry.model_copy(update={**lost, "phase": "done"}))
     _append_and_sync(
         manifest_fh,
         intent_entry.model_copy(update={**lost, "phase": "aborted", "failure_reason": why}),
     )
     if not lost or removal is None:
         return why
-    _append_and_sync(manifest_fh, intent_entry.model_copy(update={**lost, "phase": "done"}))
     return (
         f"partly removed: {why}; {removal.entries} files and folders ({removal.bytes} bytes) of "
         "the vault copy are gone, the rest is still in the vault"
@@ -2195,11 +2196,26 @@ def _stopped_move_result(
     intent_entry: QuarantineManifestEntry,
     manifest_fh: TextIO,
 ) -> ItemApplyResult:
-    """A move to another drive that the exclusions stopped while it copied: nothing moved."""
+    """A move to another drive that the exclusions stopped while it copied: nothing moved. The
+    original is not compared with what is left of the copy: it is excluded now, and its removal
+    had not begun."""
+    vault_path = _require_vault_path(intent_entry.vault_path)
+    left = entry_state(to_extended(vault_path)) != "absent"
+    error = None
+    if left:
+        error = (
+            f"{stop}; the original is complete, but the unfinished copy {vault_path} could not be "
+            "removed: delete it by hand"
+        )
     _append_and_sync(
-        manifest_fh, _failed_manifest_entry(intent_entry, str(stop), keep_vault_copy=False)
+        manifest_fh, _failed_manifest_entry(intent_entry, error or str(stop), keep_vault_copy=left)
     )
-    logger.info("executor.apply_move_stopped", path=str(candidate.path), reason=stop.reason)
+    logger.info(
+        "executor.apply_move_stopped", path=str(candidate.path), reason=stop.reason, copy_left=left
+    )
+    skip: PreflightSkipReason = (
+        "settings_file_unreadable" if stop.reason == "unreadable" else "excluded_during_this_run"
+    )
     return ItemApplyResult(
         path=candidate.path,
         category=candidate.category,
@@ -2208,13 +2224,9 @@ def _stopped_move_result(
         tier=candidate.tier,
         method="vault",
         succeeded=False,
-        error=None,
-        vault_path=None,
-        skip_reason=(
-            "settings_file_unreadable"
-            if stop.reason == "unreadable"
-            else "excluded_during_this_run"
-        ),
+        error=error,
+        vault_path=vault_path if left else None,
+        skip_reason=None if left else skip,
     )
 
 

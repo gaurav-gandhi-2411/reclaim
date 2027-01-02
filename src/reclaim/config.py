@@ -12,7 +12,7 @@ import threading
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -1215,8 +1215,8 @@ def _why_never_locked(lock: Path) -> str | None:
     probe = lock.with_name(f"{lock.name}.{uuid.uuid4().hex}")
     assert_not_real_profile_under_pytest(probe, operation="write beside the config")
     try:
-        probe.open("xb").close()
-        probe.unlink()
+        # Windows removes it on closing, also when another program has it open by then
+        os.close(os.open(probe, os.O_CREAT | os.O_EXCL | getattr(os, "O_TEMPORARY", 0)))
     except PermissionError:
         return "Windows does not let this account create files in its folder"
     except OSError:
@@ -1482,6 +1482,7 @@ class RemovedExclusion:
     entry: str
     folder: str
     covered_by: str | None = None
+    bare_place: str | None = None  # where the folder leads, when nothing excludes that any more
 
 
 def plain_folder(entry: str) -> str | None:
@@ -1510,28 +1511,27 @@ def listed_exclusions(config: Config) -> list[ListedExclusion]:
     return out
 
 
-def covering_entry(
-    config: Config, folder: str, *, folders_only: bool = False, written: bool = False
-) -> str | None:
-    """The first entry of the list that already excludes `folder`. `folders_only` looks at the
-    entries that name one folder, not at names and patterns. `written` goes by what the entries
-    say, not by where a link or a short name in one leads."""
-    patterns_of = written_exclusion_patterns if written else exclusion_patterns
+def _one_by_one(config: Config) -> list[tuple[str, Config]]:
+    return [(e, Config(safety=SafetyConfig(deny=[e]))) for e in config.safety.deny] + [
+        (name, Config(exclusions=ExclusionsConfig(project_names=[name])))
+        for name in config.exclusions.project_names
+    ]
+
+
+def covering_entry(config: Config, folder: str, places: Iterable[str] = ()) -> str | None:
+    """The first entry of the list that excludes `folder` as it is written, and `places`, where
+    its links and short names lead. A place counts when that same entry leads to it, or when any
+    entry is written for it: one that only another link leads to is lost with that link."""
     # safety.py imports this module
     from reclaim.safety import directory_is_excluded
 
-    ones: list[tuple[str, Config]] = [
-        (entry, Config(safety=SafetyConfig(deny=[entry])))
-        for entry in config.safety.deny
-        if not folders_only or plain_folder(entry) is not None
-    ]
-    if not folders_only:
-        ones += [
-            (name, Config(exclusions=ExclusionsConfig(project_names=[name])))
-            for name in config.exclusions.project_names
-        ]
-    for entry, one in ones:
-        if directory_is_excluded(folder, patterns_of(one)):
+    ones = _one_by_one(config)
+    written = [written_exclusion_patterns(one) for _, one in ones]
+    bare = [p for p in places if not any(directory_is_excluded(p, each) for each in written)]
+    for (entry, one), patterns in zip(ones, written, strict=True):
+        if directory_is_excluded(folder, patterns) and (
+            not bare or all(directory_is_excluded(p, exclusion_patterns(one)) for p in bare)
+        ):
             return entry
     return None
 
@@ -1606,7 +1606,8 @@ def _refuse_too_wide(places: list[str]) -> None:
 
 def _folder_to_add(config: Config, text: str) -> AddedExclusion:
     """What adding `text` to the list would do. The disk is asked about the folder itself only,
-    and not even that when a listed folder already covers it."""
+    and not even that when it is on the list. Inside a listed folder it is: a link in there leads
+    to files that the listed folder does not cover."""
     folder = _folder_as_written(text)
     shown = folder.replace("/", "\\")
     entry = _entry_for(folder)
@@ -1614,7 +1615,10 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
         _refuse_too_wide([folder])
     if is_remote_drive(folder[:2]):
         raise ExclusionChangeError("A network drive cannot be added. Choose a folder on this PC.")
-    covered = covering_entry(config, folder, folders_only=True, written=True)
+    same = [
+        e for e in config.safety.deny if (plain_folder(e) or "").casefold() == folder.casefold()
+    ]
+    covered = covering_entry(Config(safety=SafetyConfig(deny=same)), folder)
     if covered is not None:
         return AddedExclusion(entry, folder, changed=False, covered_by=covered)
     try:
@@ -1634,9 +1638,9 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
     real = os.path.realpath(folder).replace("\\", "/").removeprefix("//?/").rstrip("/")
     real_place = None if real.casefold() == folder.casefold() else real
     # Covered only through a link or a short name: it is written, as that can be pointed
-    # elsewhere. A name or a pattern counts when it covers the real place too.
-    covered = covering_entry(config, folder, written=True)
-    if covered is not None and all(covering_entry(config, p) is not None for p in places):
+    # elsewhere.
+    covered = covering_entry(config, folder, places)
+    if covered is not None:
         return AddedExclusion(
             entry, folder, changed=False, covered_by=covered, real_place=real_place
         )
@@ -1699,6 +1703,9 @@ def add_excluded_folder(config_path: Path, text: str) -> AddedExclusion:
 
 def remove_excluded_folder(config_path: Path, entry: str) -> RemovedExclusion:
     """Removes one plain folder from `[safety] deny`, given as it is listed."""
+    # safety.py imports this module
+    from reclaim.safety import directory_is_excluded
+
     outcome: list[RemovedExclusion] = []
 
     def change(old: str) -> str:
@@ -1721,7 +1728,15 @@ def remove_excluded_folder(config_path: Path, entry: str) -> RemovedExclusion:
         after = config.model_copy(
             update={"safety": config.safety.model_copy(update={"deny": left})}
         )
-        outcome[:] = [RemovedExclusion(entry, folder, covering_entry(after, folder))]
+        patterns = exclusion_patterns(after)
+        places = real_locations(folder)
+        bare = next((p for p in reversed(places) if not directory_is_excluded(p, patterns)), None)
+        still = (
+            e
+            for e, one in _one_by_one(after)
+            if directory_is_excluded(folder, exclusion_patterns(one))
+        )
+        outcome[:] = [RemovedExclusion(entry, folder, next(still, None), bare)]
         return _deny_changed_text(old, remove_string(old, "safety", "deny", entry), left)
 
     _write_exclusions(config_path, change)

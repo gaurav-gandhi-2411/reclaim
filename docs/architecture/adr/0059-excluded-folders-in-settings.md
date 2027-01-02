@@ -30,14 +30,17 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
    somewhere else, the answer shows the real place too. Adding one that is already covered changes
    nothing and says which entry covers it. Covered means by what an entry says: a folder that is
    covered only through a junction or a short name is written, because the link can be pointed
-   elsewhere. A `%` is written as `[%]`, so a folder named `%TEMP%` does not also exclude what the
+   elsewhere. And covered means where it leads as well: a junction inside an excluded folder leads to
+   files that the excluded folder does not cover, so adding that junction writes it. For this the disk
+   is asked about the folder that was typed, also inside an excluded one; not when the folder itself is
+   on the list. A `%` is written as `[%]`, so a folder named `%TEMP%` does not also exclude what the
    variable names.
 3. **What may be removed.** Only entries that name one plain folder. Names (`[exclusions]
    project_names`), patterns and `re:` entries are listed as "locked: set in config.toml" and have no
    Remove button; the server refuses them too. Removing needs a second step that names the folder and
    says that scans and cleans will look inside again. The last remaining entry cannot be removed (an
    empty list means "not loaded", ADR-0054). A folder that another entry still covers stays excluded,
-   and the answer says so.
+   and the answer says so; when it is a junction whose target is open again, the answer names the target.
 4. **At once, in this order:** leave a marker file beside the index that says its rows are still to be
    tidied; write `config.toml` (to a file beside it, then replace, so that it is never half written); take
    the new list into use (the safety rules before the new configuration is published); cancel a running
@@ -69,7 +72,9 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
      reported as partly removed, with what is gone.
    - A copy to another drive (a vault on another drive) looks before each file and last before the
      source is removed. It stops when this item is excluded or the file cannot be read: the copy is
-     taken away, the source is untouched and the item counts as skipped. Removal of the source,
+     taken away, the source is untouched and the item counts as skipped. A copy that cannot be
+     taken away (a file in it is open) is named in the answer and in the manifest as `needs_review`; it
+     is not compared with the source, which is excluded now. Removal of the source,
      once begun, finishes. Restore copies back without this stop.
    - Purges, the one right after an apply and `purge`, treat the vault copy as what it is: the
      only copy. Neither starts on an item once any folder was added or the file cannot be read,
@@ -103,16 +108,24 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
   the index until the next scan. The candidate list, the duplicate review, the summary and the
   one-click summary were checked to name nothing inside them, and after a restart the treemap is
   empty until a scan. Other readers of the index were not checked.
-- While an addition waits for a running scan to stop (up to 20 s), other requests wait too.
+- While an addition waits for a running scan to stop (up to 20 s), other requests wait too. An
+  addition also waits for a folder-size calculation that is running (27 s in a forced test); the
+  exclusion is written and in use before that wait.
 - A change that puts a file of the same size and time back in place, writing into the same file,
   is not noticed until the next change or start.
 - A process that is killed in the middle of a purge leaves no count of what went: crash recovery
   calls the copy not purged, and it can be a part of one.
+- After a rollback to a build before this one, every exclusion holds, except one: for a folder that is
+  itself a junction and has a `%` in its name, only the junction's own path is protected, not where it
+  leads. That build also restores what is left of a partly purged copy without saying it is incomplete.
+- A tool's own clean (npm, pip, uv) that has already started is not interrupted; those tools empty only
+  their own cache folders, and a cache that is or contains an excluded folder is not started (ADR-0039).
+- The list in Settings shows names of the user's folders. They stay on the PC; the beta report and the
+  diagnostics still hold none.
 
 ## Who removes files, and who looks first
 
-Every caller of the three removers in `src/` (`purge_expired`, `rmtree_reparse_point_safe`,
-`unlink_clear_readonly`):
+Every place in `src/` that deletes something, except temporary, lock and marker files of this app:
 
 | Caller | What it removes | Looks at config.toml |
 | --- | --- | --- |
@@ -126,11 +139,14 @@ Every caller of the three removers in `src/` (`purge_expired`, `rmtree_reparse_p
 | `relocate._finish_delete` | old copy after a move | yes, before each removal |
 | `relocate._remove_our_restore`, `_rebuild_restore` | our unfinished copy made by an undo | no: not the user's data |
 | `relocate._discard_target` | the moved copy, once the original is back and compared | no: part of an undo |
-| `agent_artifacts._remove_tree` | git's admin entry of a worktree just vaulted (a copy is kept in the vault) | yes, before it starts |
-- A tool's own clean (npm, pip, uv) that has already started is not interrupted; those tools empty only
-  their own cache folders, and a cache that is or contains an excluded folder is not started (ADR-0039).
-- The list in Settings shows names of the user's folders. They stay on the PC; the beta report and the
-  diagnostics still hold none.
+| `executor.apply_batch`, Recycle Bin | the user's files, one item at a time | yes, right before each item |
+| `regenerable`, one-click and weekly clean: files | cache and temp files | yes, last thing before each file |
+| `regenerable`, one-click and weekly clean: folders and links | emptied folders; the link, not its target | yes |
+| `relocate`, mirror of a second copy pass | in our copy, what the source no longer has | no: not the user's original |
+| `relocate`, empty folders, our junction, streams of our copy | nothing with content of the user | no |
+| `agent_artifacts._remove_tree`, after a vault move | git's admin entry of the worktree (a copy is kept in the vault) | yes, before it starts |
+| `agent_artifacts`, a restore's backup, part files and placeholders | our own files | no |
+| `deletion_manifest`, old run files | our own records | no |
 
 ## Alternatives
 

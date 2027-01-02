@@ -807,7 +807,9 @@ class ExclusionChangeOut(ExclusionsOut):
     folder: str
     changed: bool
     covered_by: str | None = None  # another entry that (still) excludes the folder
-    real_place: str | None = None  # where the folder really is, when that is somewhere else
+    # where the folder really is, when that is somewhere else; after a removal with `covered_by`:
+    # the place that is not excluded any more
+    real_place: str | None = None
     notes: list[str] = []  # what could not be finished before this answer
 
 
