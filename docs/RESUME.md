@@ -870,6 +870,10 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - Held up: no deadlock in 45 s of mixed load; nothing that is protected can be purged; no slowdown; an older build still honours every exclusion, except where a link with `%` in its name leads.
   - Repeats of earlier finding: this is the second time that "already excluded" was wrong because of a link.
 
+- **2 Jan 07:24.** Exclusions in Settings: recheck of the third review says **SAFE for the release PR** (`ce971e6`; suite verify01k there: 6,311 run, 6,258 passed, 53 skipped, 0 failed). 600 random layouts of folders and links: no unprotected place. Of 24 new planted faults 14 were caught, 10 missed; one of them would have brought the defect back.
+  - After the recheck (`bc5cba7`): tests for that fault and two more; two answers after a removal corrected (wrong in the safe direction); clearer note about an unfinished copy; a test that could fail by timing fixed. 8 of 8 further planted faults caught. This commit has had no full suite of its own: the release branch has.
+  - **Release branch `release/2027-01-02`** pushed, no PR: installer fix, exclusions, worktree restore, growth, docs #338, in this order, on main `0f2313f`. Six conflicts, all "both sides added something"; both sides kept. Full suite verify01l running there. The reviews of the worktree restore and of growth are done on this merged code.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
