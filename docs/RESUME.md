@@ -870,6 +870,47 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - Held up: no deadlock in 45 s of mixed load; nothing that is protected can be purged; no slowdown; an older build still honours every exclusion, except where a link with `%` in its name leads.
   - Repeats of earlier finding: this is the second time that "already excluded" was wrong because of a link.
 
+- **2 Jan 07:24.** Exclusions in Settings: recheck of the third review says **SAFE for the release PR** (`ce971e6`; suite verify01k there: 6,311 run, 6,258 passed, 53 skipped, 0 failed). 600 random layouts of folders and links: no unprotected place. Of 24 new planted faults 14 were caught, 10 missed; one of them would have brought the defect back.
+  - After the recheck (`bc5cba7`): tests for that fault and two more; two answers after a removal corrected (wrong in the safe direction); clearer note about an unfinished copy; a test that could fail by timing fixed. 8 of 8 further planted faults caught. This commit has had no full suite of its own: the release branch has.
+  - **Release branch `release/2027-01-02`** pushed, no PR: installer fix, exclusions, worktree restore, growth, docs #338, in this order, on main `0f2313f`. Six conflicts, all "both sides added something"; both sides kept. Full suite verify01l running there. The reviews of the worktree restore and of growth are done on this merged code.
+
+- **2 Jan 09:45.** Full suite verify01l on the merged release branch (`01b953f`): 6,401 run, 6,348 passed, 53 skipped, 0 failed.
+  - **First review of the worktree restore: NOT SAFE**, one reason: restoring a batch again wrote our git placeholder into a folder excluded since, when its `.git` had been deleted by hand (no user file lost). Fixed on the release branch, with five smaller findings (a full disk left the folder on another worktree's entry; the batch list walked every restored worktree; a useless entry after a stopped purge; wrong notes). 23 planted faults in Python and the page caught, one missed and a test added for it.
+  - The reviewer confirmed the corrected test (`test_the_list_does_not_look_into_a_folder_excluded_since`): the test was wrong (it failed in its own set-up), the code right; the present form fails when the guard is taken out.
+  - Left for the hardening list: a retry does not see that the branch is checked out elsewhere by now; a kill while an entry is built leaves `.git/reclaim-xxxxxxxx`.
+  - Next: second review with the data-safety pass, then the growth review, one at a time; full suite on the final commit; then the release PR.
+
+- **2 Jan 11:27.** **Second review of the worktree restore (`4d0f159`), with the data-safety pass: NOT SAFE.** In no probe was a file, commit, index, staged work or branch lost (88 kill points, each with recovery and a new restore); in narrow cases git stays unusable in a folder and the app says nothing, or cannot repair it.
+  - Findings: our saved copy had to be complete even when the repository still had the entry; a pointer to an entry that is gone counted as fine; a moved worktree seen through a junction lost its git; an excluded `.git` folder below a repository that is not excluded was read; a network path could hold up the list; two untrue notes. 53 planted faults: 43 caught, 5 real gaps, 5 equivalent.
+  - Fixed in the work tree, not committed yet: tests for each finding and each gap; 36 planted faults in the new code are running now.
+  - Hardening list, new: leftovers after a kill (`.git.reclaim-none`, `.reclaim-gitadmin`) stay in a working folder without a note; one `stat` of `<repo>/.git` before the exclusion of the repository is asked.
+  - Next: commit, a third look at these changes only, then the growth review, full suite on the final commit, release PR.
+
+- **2 Jan 12:41.** **New block of 14 points from the owner** (before the release PR: ports and uninstaller, exclusions on disk, worktree restore; then the test account, the texts, the open questions; build 23 after the release PR is merged).
+  - **Correction of the 11:55 report:** it said that test builds share port 8430 with the installed app. They do not: the app has 8420. What was missing: nothing stopped a test build from being started on 8420, and all test builds shared 8430.
+  - Ports and uninstaller (`2861460`): own port for each test build, refused on 8420 by the program, the compiler and the build script; the uninstaller refuses in an account that has no record of this copy. Planted faults, two reviews and the real second account are still to do.
+  - Exclusions on a real disk (`001a3fd`): listed as itself, through a junction, by short name, reached by each of these, scanned and cleaned, on C: and D:. True symbolic links only run on GitHub's machines. In its first form the clean half proved nothing (the folder was too new to be cleaned anyway); found by running it without the exclusion.
+  - Locked folders (`fff5af0`): the cause was fixed on 30 December, the newest of the 44 is from 20 December; a check now keeps it that way.
+  - Worktree restore, in the work tree: the manifest now records whether git was proven to work (`git_connected`), written before the move, so a restore ends connected or visibly not. Planted faults: 63 in all, 37 run so far: 35 caught, 2 missed (one test added; one condition was a leftover and is gone); 26 to run.
+  - Review helpers: listing a folder that also holds excluded projects now counts as touching, in all three helper instructions; `tools/check_helper.py` reads the record of what each one ran. Over all 99 helpers so far: one `find /` and two filtered listings of Temp, nothing else.
+  - The test account cannot be used yet: its password is still the one of 23 August and has expired.
+  - C: lost 23 GiB between 11:52 and 12:40; 16 of them are the page file (14.2 to 30.4 GiB) after another program took 18.8 GB of memory. Own heavy work is paused while memory is short.
+  - Next: the other 26 faults, commit, third review; growth review is running.
+
+- **2 Jan 13:35.** Release branch at `9fd55d1`, no PR yet.
+  - **Worktree restore (`dabe25f`):** the manifest records whether git was proven to work. 63 faults planted, 56 caught at once; five misses got tests, one doubles a safeguard, one was a needless condition. Whole restore test files: 240 passed. Third review still to come.
+  - **Ports and uninstaller (`7bab132`):** 22 faults planted, 20 caught, the other two after one new test. First review is running (together with the exclusions).
+  - **Growth view (`9fd55d1`):** the first independent review found no hole in the exclusions but rejected the figures (two slow folders could hold up all others; the rest of a divided folder could wait for ever; a renamed folder read as growth). Reworked: the parts of a folder are decided once and kept in the store. 31 faults planted, all caught. Second review still to come.
+  - **Correction:** the page file of C: shrinks without a restart (30.4 to 21.8 GiB within half an hour).
+  - **C: since 31 Dec 20:30:** about 25 GiB of new files, mostly where the app can read: test runs of other sessions in Temp (15.7), Gradle (4.2), the uv cache (3.6), projects (2.3).
+  - Next: reviews of exclusions/uninstaller, then restore, then growth; full suite on the final commit; one release PR.
+
+- **2 Jan 14:05.** Release branch at `51ad998`, no PR yet.
+  - **First review of exclusions and uninstaller:** the exclusions were judged safe with gaps, the sign-in script of the test account was not. Fixed in `5365fd5` and `51ad998`: a link on the list that is pointed elsewhere during a clean now stops it (files at the new place were removed before); index rows stored through a link are tidied when its target is excluded; paths over 260 characters; a link to a network folder is refused without asking the server; the sign-in script asks who owns the port before every request.
+  - What remains there: where links lead is looked up about once a second, so a clean can still remove files for that long.
+  - 22 faults planted in these fixes. 20 caught at first count, but one of the 20 was a false hit (the test was failing anyway) and that fault changed nothing; planted again in a form that matters: caught. The other two got a deeper test, which also showed a folder being handled twice. Affected test files: 2,471 run with one failure, an old test that expected the old answer; it was changed and passes.
+  - Running: third review of the restore. Ready to start, one at a time: second review of exclusions and uninstaller (`rev-ex9`), second review of the growth view (`rev-gr4`). Then the full suite on the final commit and one release PR.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
