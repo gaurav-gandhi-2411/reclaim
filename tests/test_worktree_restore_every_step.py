@@ -510,6 +510,31 @@ def test_a_copy_that_could_not_be_removed_is_out_of_the_way(
     assert not (setup.wt / aa.ADMIN_DONE_DIR).exists()
 
 
+def test_connect_again_says_when_our_copy_still_cannot_be_removed(
+    setup: Setup,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault X3: git could not be proven at the restore and works at the next try, while our copy
+    is in use. That try must say the copy is left, not stay silent about it."""
+    batch, _vault, _admin = _vaulted(setup)
+    with monkeypatch.context() as m:
+        m.setattr(aa, "git_works", lambda *_a, **_k: False)
+        _restore(setup, batch)
+    _not_recorded_as_connected(setup)
+    left = setup.wt / aa.ADMIN_BACKUP_DIR  # a copy left by a try that was stopped, say
+    (left / "admin").mkdir(parents=True)
+    (left / "meta.json").write_text("{}", encoding="utf-8")
+
+    def busy(path: Path) -> None:
+        raise OSError(32, "in use")
+
+    with monkeypatch.context() as m:
+        m.setattr(aa, "_remove_tree", busy)
+        (item,) = _restore(setup, batch).items
+    assert item.note is not None and "could not be removed" in item.note
+    assert _git_answers(setup.wt)
+
+
 def test_a_folder_of_that_name_with_something_else_in_it_stays(
     setup: Setup,  # noqa: F811
 ) -> None:
