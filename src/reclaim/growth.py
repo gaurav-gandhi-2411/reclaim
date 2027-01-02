@@ -1256,25 +1256,50 @@ class GrowthReport:
     insufficient_history: int
 
 
+# A part's loss counts as moved into its rest only when the rest grew by at least this much less
+# than the loss over the same interval: 2% of it, and at least 64 MiB for what changes anyway.
+_RENAME_SHARE = 0.02
+_RENAME_FLOOR = 64 * 1024 * 1024
+
+
+def _rest_of_part(ks: KeySeries, by_norm: Mapping[str, str]) -> str | None:
+    """The rest a part of a split folder belongs to: its own folder's, and only when that folder
+    has none (a part of a part whose own folder was never split), the nearest one above."""
+    folder = _folder_of(ks.root)
+    while (up := os.path.dirname(folder)) != folder:  # noqa: PTH120 -- str paths
+        folder = up
+        rest = by_norm.get(norm(os.path.join(folder, _REST)))  # noqa: PTH118 -- str paths
+        if rest is not None:
+            return rest
+    return None
+
+
 def _emptied_parts(series: Mapping[str, KeySeries]) -> dict[str, list[Point]]:
-    """Key of the rest of a split folder -> when a part of it went away, and how big it was."""
+    """Key of the rest of a split folder -> when a part of it lost at least half its size into
+    that rest, and how much. A part that was renamed (and perhaps made again under its name) comes
+    back as rest: that is no growth. Only a loss that the rest gained in the same interval is
+    taken: a part that was deleted while nothing grew beside it hides nothing (review rev-gr5)."""
     by_norm = {norm(p): p for p in series}
     out: dict[str, list[Point]] = {}
     for ks in series.values():
-        if ks.root.kind != "part" or len(ks.points) < 2 or ks.points[-1][1] != 0:
+        if ks.root.kind != "part" or len(ks.points) < 2:
             continue
-        i = len(ks.points) - 1
-        while i > 0 and ks.points[i - 1][1] == 0:
-            i -= 1
-        if i == 0:
+        rest = _rest_of_part(ks, by_norm)
+        if rest is None:
             continue
-        folder = _folder_of(ks.root)
-        while (up := os.path.dirname(folder)) != folder:  # noqa: PTH120 -- str paths
-            folder = up
-            rest = by_norm.get(norm(os.path.join(folder, _REST)))  # noqa: PTH118 -- str paths
-            if rest is not None and series[rest].points and series[rest].points[-1][1] != 0:
-                out.setdefault(rest, []).append((ks.points[i][0], ks.points[i - 1][1]))
-                break
+        rest_points = series[rest].points
+        for (t0, v0), (t1, v1) in pairwise(ks.points):
+            loss = v0 - v1
+            if loss <= 0 or 2 * v1 > v0:
+                continue
+            # From the rest as it was with the part whole to the rest once the loss is seen.
+            before = value_at_or_before(rest_points, t0)
+            after = next(((t, v) for t, v in rest_points if t >= t1), None)
+            if before is None or after is None:
+                continue
+            slack = max(int(loss * _RENAME_SHARE), _RENAME_FLOOR)
+            if after[1] - before[1] >= loss - slack:
+                out.setdefault(rest, []).append((after[0], loss))
     return out
 
 
@@ -1418,7 +1443,18 @@ def older_growth(
     return [found[r.path] for r in contributors([o.row for o in found.values()], OLDER_MAX_ROWS)]
 
 
+def with_unmeasured_keys(
+    store: GrowthStore, series: Mapping[str, KeySeries], patterns: Sequence[str]
+) -> dict[str, KeySeries]:
+    """`series` plus, with no points, every stored key that has no full measurement (a folder
+    only ever cut off, or announced), without the excluded ones: for `unseen_growth` only."""
+    known = {r.path: KeySeries(r) for r in store.known_keys().values() if r.path not in series}
+    return {**series, **hide_excluded(known, patterns)}
+
+
 UNSEEN_MAX_NAMES = 5
+# A folder not seen by any measurement for this long may be gone: it is not named.
+UNSEEN_MAX_AGE_S = 7 * 86400.0
 
 
 @dataclass(frozen=True)
@@ -1440,30 +1476,52 @@ def unseen_growth(
     now: float,
     max_start_slack_s: float | None,
     max_end_age_s: float | None,
+    *,
+    seen: Mapping[str, float] | None = None,
 ) -> list[Unseen]:
     """Reads only what `growth_report` read. `series` must already be without excluded keys
-    (`hide_excluded`): no name of an excluded folder is ever given here."""
+    (`hide_excluded`): no name of an excluded folder is ever given here. It may hold keys with no
+    full measurement (no points): those were only ever cut off, and are named first. `seen` is
+    `GrowthStore.last_seen()` (any measurement, cut off too); without it a key's last point counts.
+
+    The figure is the volume's change less the net change of the topmost folders measured in the
+    window, so a folder that shrank counts too (review rev-gr5)."""
     told = {norm(o.row.path) for o in older}  # listed with a period of their own already
+    by_path = {norm(r.path): r for r in report.rows}
+    topmost = [
+        r for p, r in by_path.items() if not any(q != p and is_within(p, q) for q in by_path)
+    ]
+    parts = [norm(ks.root.path) for ks in series.values() if ks.root.kind == "part"]
     out: list[Unseen] = []
     for v in report.volumes:
-        if v.status != "ok" or v.not_attributed <= 0:
+        if v.status != "ok":
             continue
         root = norm(v.volume.rstrip("\\/") + "\\")
-        missing: list[tuple[int, int, str]] = []  # (never measured first, last size, label)
+        measured = sum(r.growth for r in topmost if is_within(norm(r.path), root))
+        unseen = v.delta - measured
+        if unseen <= 0:
+            continue
+        missing: list[tuple[int, int, str]] = []  # (never measured in full first, size, label)
         for ks in series.values():
             r = ks.root
-            if r.kind not in ("toplevel", "cache", "part") or norm(r.path) in told:
+            p = norm(r.path)
+            if r.kind not in ("toplevel", "cache", "part") or p in told or p in by_path:
                 continue
-            if not is_within(norm(r.path), root):
-                continue
+            if not is_within(p, root) or any(q != p and is_within(q, p) for q in parts):
+                continue  # another volume's, or a folder that is split: its parts speak for it
             found = window_growth(ks.points, now, window_s, max_start_slack_s, max_end_age_s)
             if found is not None:
                 continue
+            last_time = seen.get(p) if seen is not None else None
+            if last_time is None and ks.points:
+                last_time = ks.points[-1][0]
+            if last_time is not None and now - last_time > UNSEEN_MAX_AGE_S:
+                continue  # not seen for a week: it may be gone
             last = ks.points[-1][1] if ks.points else -1
             missing.append((0 if ks.points else 1, last, r.label))
         missing.sort(reverse=True)
         names = tuple(label for _never, _size, label in missing[:UNSEEN_MAX_NAMES])
-        out.append(Unseen(v.volume, v.not_attributed, names))
+        out.append(Unseen(v.volume, unseen, names))
     return out
 
 

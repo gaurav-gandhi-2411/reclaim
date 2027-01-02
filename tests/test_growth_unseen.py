@@ -108,3 +108,78 @@ def test_the_command_line_says_the_same(
     assert cli.main([*args, "report", "--json"]) == 0
     unseen = json.loads(capsys.readouterr().out)["unseen"]
     assert [(u["volume"], u["growth"]) for u in unseen] == [("C:\\", 8 * GIB), ("D:\\", 4 * GIB)]
+
+
+# Review rev-gr5, findings 3 and 4.
+
+
+def test_folders_that_shrank_count_in_the_figure() -> None:
+    (u,) = _unseen(
+        _ks("C:\\", (25, 100), (1, 110), kind="volume"),
+        _ks("C:\\up", (25, 1), (1, 6)),
+        _ks("C:\\down", (25, 5), (1, 2)),
+    )
+    assert u.growth == 8 * GIB  # 10 - (5 - 3)
+    (u,) = _unseen(
+        _ks("C:\\", (25, 100), (1, 95), kind="volume"),
+        _ks("C:\\down", (25, 20), (1, 3)),
+    )
+    assert u.growth == 12 * GIB  # the drive lost 5 while this folder lost 17
+
+
+def test_a_folder_inside_another_measured_one_is_not_counted_twice() -> None:
+    (u,) = _unseen(
+        _ks("C:\\", (25, 100), (1, 110), kind="volume"),
+        _ks("C:\\top", (25, 10), (1, 14)),
+        _ks("C:\\top\\in", (25, 2), (1, 5), kind="cache"),
+    )
+    assert u.growth == 6 * GIB
+
+
+def test_a_folder_not_seen_for_a_week_is_not_named() -> None:
+    (u,) = _unseen(
+        _ks("C:\\", (25, 100), (1, 110), kind="volume"),
+        _ks("C:\\gone", (30 * 24, 50)),
+        _ks("C:\\here", (30, 5)),
+    )
+    assert u.not_measured == ("here",)
+
+
+def test_a_folder_that_is_split_is_not_named_beside_its_parts() -> None:
+    (u,) = _unseen(
+        _ks("C:\\", (25, 100), (1, 110), kind="volume"),
+        _ks("C:\\big", (100, 80)),
+        _ks("C:\\big\\p0", (30, 20), kind="part"),
+    )
+    assert u.not_measured == ("p0",)
+
+
+def test_the_last_seen_time_of_a_cut_off_measurement_counts() -> None:
+    s = dict(
+        [
+            _ks("C:\\", (25, 100), (1, 110), kind="volume"),
+            _ks("C:\\walled", kind="toplevel"),  # only ever cut off
+            _ks("C:\\old", (30, 5)),
+        ]
+    )
+    report = growth.growth_report(s, 24 * H, NOW, 6 * H, 6 * H)
+    seen = {growth.norm("C:\\walled"): NOW - 2 * H, growth.norm("C:\\old"): NOW - 9 * 24 * H}
+    (u,) = growth.unseen_growth(report, s, [], 24 * H, NOW, 6 * H, 6 * H, seen=seen)
+    assert u.not_measured == ("walled",)
+
+
+def test_the_api_names_a_folder_only_ever_cut_off_but_never_an_excluded_one(
+    tmp_path: Path,
+) -> None:
+    state = _state(tmp_path, dict(SERIES), ["C:/secret", "*hidden*"])
+    with growth.GrowthStore(tmp_path / "growth.sqlite3") as store:
+        snap = growth.Snapshot(NOW - 2 * H, 120.0, False)
+        for path in ("C:\\walled", "C:\\secret\\deep", "C:\\hidden-too"):
+            root = growth.Root(path, "toplevel", path.rsplit("\\", 1)[-1])
+            snap.sizes.append(growth.Measurement(root, 90 * GIB, partial=True))
+        store.write(snap)
+    out = build_growth_response(state, "1d", None, NOW)
+    note = out.unseen_rows[0].note or ""
+    assert "walled" in note
+    dumped = out.model_dump_json()
+    assert "secret" not in dumped and "hidden" not in dumped and "deep" not in dumped

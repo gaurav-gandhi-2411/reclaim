@@ -1608,7 +1608,10 @@ def _run_growth(args: argparse.Namespace) -> int:
         end_age_s = config.growth.view_max_end_age_h * 3600.0
         report = growth.growth_report(series, window_s, now, slack_s, end_age_s)
         older = growth.older_growth(series, window_s, now, slack_s, end_age_s)
-        unseen = growth.unseen_growth(report, series, older, window_s, now, slack_s, end_age_s)
+        unmeasured = growth.with_unmeasured_keys(store, series, exclusion_patterns(config))
+        unseen = growth.unseen_growth(
+            report, unmeasured, older, window_s, now, slack_s, end_age_s, seen=store.last_seen()
+        )
     if args.json:
         out = dataclasses.asdict(report)
         out["older_rows"] = [dataclasses.asdict(o) for o in older]

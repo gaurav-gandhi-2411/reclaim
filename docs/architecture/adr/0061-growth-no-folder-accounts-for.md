@@ -46,3 +46,16 @@ The causes of that part are of two kinds:
 - Measure C:\Windows and the other blind folders in every snapshot: rejected for now, it costs
   snapshot time on every PC, and the excluded and unreadable areas would stay blind anyway.
 - Keep the gap in the volume line only: that is what hid 10 GiB on 2 Jan.
+
+## Addendum, 2 January 2027: second review (rev-gr5)
+
+- The figure is now the volume's change less the net change of the topmost folders measured in
+  the window, so folders that shrank count. Before, only growing folders were taken off: a drive
+  that grew 10 while measured folders went +5 and -3 showed 5 instead of 8, and a drive that lost 5
+  while a folder lost 17 showed no row at all. This figure can differ from the volume line's "not
+  attributed", which still counts growing folders only.
+- Folders only ever cut off are named too (they are in the store as keys without a full
+  measurement; `with_unmeasured_keys` adds them after the exclusion filter). Before, they could not
+  be named, although they are the folders most likely behind the rest.
+- A folder not seen by any measurement for 7 days is not named (it may be gone), and a folder
+  that is split is not named beside its parts.

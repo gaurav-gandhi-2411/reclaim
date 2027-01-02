@@ -117,6 +117,10 @@ def build_growth_response(
             # keys stored before an exclusion was added are hidden here, not only at snapshot time
             series = growth.hide_excluded(store.load_series(), exclusion_patterns(state.config))
             partial = store.partial_latest_keys()
+            unmeasured = growth.with_unmeasured_keys(
+                store, series, exclusion_patterns(state.config)
+            )
+            seen = store.last_seen()
     except sqlite3.Error:
         return empty_response(window, now, volume)
     report = growth.growth_report(series, _WINDOW_S[window], now, slack_s, view_end_age_s)
@@ -173,7 +177,14 @@ def build_growth_response(
     unseen = [
         _unseen_row(u, window)
         for u in growth.unseen_growth(
-            report, series, older_found, _WINDOW_S[window], now, slack_s, view_end_age_s
+            report,
+            unmeasured,
+            older_found,
+            _WINDOW_S[window],
+            now,
+            slack_s,
+            view_end_age_s,
+            seen=seen,
         )
         if growth.norm(u.volume) in shown_volumes
     ]

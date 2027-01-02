@@ -2,7 +2,7 @@ from __future__ import annotations
 
 # The first-run screen and "How this works" said that in safe mode nothing is ever permanently
 # deleted. The one-click cache clean and the weekly clean delete at once in every mode (ADR-0034):
-# a move to the Recycle Bin would free no space. Found on 2 Jan 2027 while checking the tester guide.
+# a move to the Recycle Bin would free no space. Found 2 Jan 2027 while checking the tester guide.
 import re
 from pathlib import Path
 

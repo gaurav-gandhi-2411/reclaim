@@ -82,3 +82,30 @@ fortnight with 876 s of folders.
 - **Relax the window only:** figures over different periods would be added up and called "in a day".
 - **A larger budget:** 876 s every 4 hours is not a background job.
 - **The NTFS change journal:** exact and fast, but needs administrator rights.
+
+## Addendum, 2 January 2027: second review (rev-gr5)
+
+Exclusions were found safe; the figures were not. Changed:
+
+- A part's loss is taken off a rest only when the part lost at least half its size and the rest
+  grew by at least that loss (less 2%, and less 64 MiB) from its measurement with the part whole
+  to its first measurement once the loss is seen. This covers a part that was renamed and made
+  again under its name (it never reads 0), and no longer hides real growth when a part was
+  deleted while nothing grew beside it. It is still possible for a real deletion and a growth of
+  the same size in the same rest, in the same interval, to cancel out: that is the price.
+- The rest is the part's own folder's rest whenever that rest exists. The climb to a rest further
+  up is only for a folder that was never split itself. Before, an own rest whose last value was 0
+  (normal for a folder that holds only subfolders) sent the loss up a level and counted it twice.
+- Tests for `gone()` below an unreadable folder, and for the rules above, each failing with the
+  fault planted again (11 plants).
+
+Known and not changed:
+
+- A folder that can neither be finished nor split keeps every snapshot incomplete, which switches
+  off the new-folder rows (review finding 5). Changing what "complete" means touches the alert;
+  it waits for data from real PCs.
+- Two busy snapshots in a row split a folder that would fit (finding 6). Splitting costs nothing
+  but more keys; the parts are still measured.
+- A folder with more than 200 subfolders that needs more than 120 s is never measured in full;
+  taking an exclusion back shows the folder as growth of the rest once; a deleted folder stays
+  listed for 48 hours. All three were known.

@@ -323,13 +323,59 @@ def test_a_part_that_was_renamed_is_not_growth(tmp_path: Path, gone: str) -> Non
 
 
 def test_only_what_went_away_within_the_period_is_taken_off_the_rest() -> None:
-    """`x` went away 60 h ago: before the rest was measured for the first time."""
+    """`x` (7) was renamed into the rest before its loss was seen 60 h ago. With the rest's
+    period starting 70 h ago the move is inside it and taken off; starting 50 h ago the rest
+    already held it, and taking it off again would read -6. The rest also grew 1 of its own."""
     part = [_ks("C:\\a\\x", (90, 7), (60, 0), (2, 0), kind="part")]
-    for hours, grew in ((50, 4.0), (70, -3.0)):
-        rest = _ks("C:\\a\\*", (hours, 1), (2, 5), kind="part")
+    for hours, at_start in ((70, 1), (50, 8)):
+        rest = _ks("C:\\a\\*", (95, 1), (hours, at_start), (2, 9), kind="part")
         series = dict([*part, rest])
         rows = growth.growth_report(series, 48 * H, NOW, 1e9, 1e9).rows
-        assert {r.path: r.growth / GIB for r in rows}["C:\\a\\*"] == grew
+        assert {r.path: r.growth / GIB for r in rows}["C:\\a\\*"] == 1.0
+
+
+def test_a_part_deleted_while_nothing_grew_beside_it_hides_no_growth() -> None:
+    """Review rev-gr5: a part that is deleted is no move into the rest. Its loss is not taken off
+    its own rest (which did not grow), nor off a rest further up that grew for its own reasons."""
+    series = dict(
+        [
+            _ks("C:\\u\\*", (25, 3), (1, 13), kind="part"),  # loose files in u: +10 real
+            _ks("C:\\u\\me\\*", (25, 0), (1, 0), kind="part"),  # holds only subfolders
+            _ks("C:\\u\\me\\roaming", (25, 10), (1, 0), kind="part"),  # really deleted
+        ]
+    )
+    rows = {
+        r.path: r.growth / GIB for r in growth.growth_report(series, 24 * H, NOW, 6 * H, 6 * H).rows
+    }
+    assert rows["C:\\u\\*"] == 10.0 and rows["C:\\u\\me\\roaming"] == -10.0
+    assert rows["C:\\u\\me\\*"] == 0.0
+
+
+def test_a_part_renamed_and_made_again_is_no_growth_and_no_alert() -> None:
+    """Review rev-gr5: p0 (10) renamed to p0-old inside the folder, and a new, small p0 made."""
+    series = dict(
+        [
+            _ks("C:\\big\\*", (25, 2), (1, 12), kind="part"),
+            _ks("C:\\big\\p0", (25, 10), (1, 0.5), kind="part"),
+        ]
+    )
+    rows = {
+        r.path: r.growth / GIB for r in growth.growth_report(series, 24 * H, NOW, 6 * H, 6 * H).rows
+    }
+    assert rows["C:\\big\\*"] == 0.5  # the new, small p0 is what really grew
+
+
+def test_a_part_that_shrank_by_less_than_half_is_not_taken_for_a_move() -> None:
+    series = dict(
+        [
+            _ks("C:\\big\\*", (25, 2), (1, 6), kind="part"),
+            _ks("C:\\big\\cache", (25, 10), (1, 6), kind="part"),  # a clean, not a rename
+        ]
+    )
+    rows = {
+        r.path: r.growth / GIB for r in growth.growth_report(series, 24 * H, NOW, 6 * H, 6 * H).rows
+    }
+    assert rows["C:\\big\\*"] == 4.0
 
 
 def test_a_part_measured_in_the_snapshot_that_divides_is_stored_as_measured(
@@ -361,6 +407,20 @@ def test_parts_of_a_drive_that_is_away_are_not_gone(tmp_path: Path) -> None:
     del disk.files["big/p0/d0/f"]
     r.take(6)
     assert r.sizes()["big/p1"] == before["big/p1"]
+
+
+def test_a_part_is_not_gone_when_the_folder_above_it_cannot_be_read(tmp_path: Path) -> None:
+    """Review rev-gr5, fault 3: no access to the split folder says nothing about its parts."""
+    disk = Disk(tmp_path)
+    disk.files = {"big/p0/f": 5, "big/gone-not/f": 1}
+    walker = growth.Walker(disk, growth.Budget(60.0, 10_000, lambda: 0.0), ["*zz-excl*"])
+    walker.split.add(growth.norm(str(tmp_path / "big")))
+    part = str(tmp_path / "big" / "p0")
+    disk.unreadable.add("big")
+    assert walker.gone(part) is False
+    disk.unreadable.clear()
+    assert walker.gone(part) is False  # readable now: p0 is listed
+    assert walker.gone(str(tmp_path / "big" / "p9")) is True
 
 
 def test_what_the_parts_are_is_decided_once_also_with_very_many_subfolders(
