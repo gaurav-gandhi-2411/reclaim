@@ -886,6 +886,17 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - Hardening list, new: leftovers after a kill (`.git.reclaim-none`, `.reclaim-gitadmin`) stay in a working folder without a note; one `stat` of `<repo>/.git` before the exclusion of the repository is asked.
   - Next: commit, a third look at these changes only, then the growth review, full suite on the final commit, release PR.
 
+- **2 Jan 12:41.** **New block of 14 points from the owner** (before the release PR: ports and uninstaller, exclusions on disk, worktree restore; then the test account, the texts, the open questions; build 23 after the release PR is merged).
+  - **Correction of the 11:55 report:** it said that test builds share port 8430 with the installed app. They do not: the app has 8420. What was missing: nothing stopped a test build from being started on 8420, and all test builds shared 8430.
+  - Ports and uninstaller (`2861460`): own port for each test build, refused on 8420 by the program, the compiler and the build script; the uninstaller refuses in an account that has no record of this copy. Planted faults, two reviews and the real second account are still to do.
+  - Exclusions on a real disk (`001a3fd`): listed as itself, through a junction, by short name, reached by each of these, scanned and cleaned, on C: and D:. True symbolic links only run on GitHub's machines. In its first form the clean half proved nothing (the folder was too new to be cleaned anyway); found by running it without the exclusion.
+  - Locked folders (`fff5af0`): the cause was fixed on 30 December, the newest of the 44 is from 20 December; a check now keeps it that way.
+  - Worktree restore, in the work tree: the manifest now records whether git was proven to work (`git_connected`), written before the move, so a restore ends connected or visibly not. Planted faults: 63 in all, 37 run so far: 35 caught, 2 missed (one test added; one condition was a leftover and is gone); 26 to run.
+  - Review helpers: listing a folder that also holds excluded projects now counts as touching, in all three helper instructions; `tools/check_helper.py` reads the record of what each one ran. Over all 99 helpers so far: one `find /` and two filtered listings of Temp, nothing else.
+  - The test account cannot be used yet: its password is still the one of 23 August and has expired.
+  - C: lost 23 GiB between 11:52 and 12:40; 16 of them are the page file (14.2 to 30.4 GiB) after another program took 18.8 GB of memory. Own heavy work is paused while memory is short.
+  - Next: the other 26 faults, commit, third review; growth review is running.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
