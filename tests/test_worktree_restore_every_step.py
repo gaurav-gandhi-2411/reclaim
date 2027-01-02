@@ -272,6 +272,42 @@ def test_a_branch_deleted_meanwhile_is_told(setup: Setup, collected: bool) -> No
         _works(setup)
 
 
+def test_a_worktree_reached_through_a_junction_is_not_offered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git knows such a worktree by its real path, so it is never vaulted. That is why fault A17
+    (the worktree list compared by the restored path only) has no case to fail in: the comparison by
+    real path in `_connect` is a second line that no restore reaches."""
+    import tempfile
+
+    from agent_fixtures import add_worktree, make_repo
+    from test_agent_artifacts_flow import _build
+
+    from reclaim.procscan import fake_scan
+
+    base = tmp_path / "through-a-junction"  # beside what the module's own fixture made
+    real = base / "real-home"
+    real.mkdir(parents=True)
+    root = base / "home"
+    _winapi.CreateJunction(str(real), str(root))
+    temp = root / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.setattr(aa, "scan_processes", lambda: fake_scan())
+    monkeypatch.setattr(aa, "default_vault_dir", lambda: base / "vault")
+    repo = make_repo(root, "proj")
+    wt = add_worktree(repo, "proj-wt-feat", "feat")
+    s = _build(base, root, repo, wt, make_repo(root, "proj-verify1"), temp)
+    listed = git(repo, "worktree", "list", "--porcelain").stdout
+    assert "real-home" in listed and "/home/" not in listed.replace("real-home", "")  # as git does
+    offered, verdicts = aa.detect_agent_artifacts(
+        s.index, s.safety, retention_days=14, vault_dir=s.vault
+    )
+    assert offered == []
+    (held,) = [v for v in verdicts if v.kind == "worktree"]
+    assert held.failed_rule == "W1" and "real-home" in held.failed_detail
+
+
 def test_a_branch_deleted_while_its_entry_stayed_is_told(setup: Setup) -> None:  # noqa: F811
     """Fault A12: the entry was still in its place (up to build 22 a vault move could stop halfway),
     so none was built, and the branch was not asked about there."""
