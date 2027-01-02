@@ -431,9 +431,8 @@ def test_a_user_who_went_on_without_our_git_is_not_asked_for_ever(
     if left == "nothing":  # said once more, when asked; git is missing there after all
         assert _count(setup) == 1
         assert [i.note for i in _restore(setup, batch).items] == [aa.NOTHING_LEFT_NOTE]
-        assert not any(
-            e.git_connected and e.git_closed for e in executor.read_manifest_entries(setup.manifest)
-        )
+        last = executor.read_manifest_entries(setup.manifest)[-1]
+        assert last.git_closed and not last.git_connected  # closed, never written as connected
     assert _count(setup) == 0
     assert [i.note for i in _restore(setup, batch).items] == [None]
     assert (setup.wt / ".git").is_dir() is (left != "nothing")
