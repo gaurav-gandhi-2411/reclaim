@@ -391,6 +391,37 @@ def test_the_login_check_runs_only_in_the_test_account_and_on_a_free_port(tmp_pa
     assert done.returncode != 0 and "went on" not in done.stdout
 
 
+def test_the_sign_in_script_ends_only_its_own_accounts_app(tmp_path: Path) -> None:
+    text = (_ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1").read_text("utf-8-sig")
+    own = text[text.index("function Get-OwnApp") : text.index("# Exclusions fail closed")]
+    ends = [line.strip() for line in text.splitlines() if re.search(r"Stop-Process -Id", line)]
+    guarded = ("if ($ownPid -in (Get-OwnApp).Id) {", "Get-OwnApp | ForEach-Object {")
+    from_own = "$staleProcs = @(Get-OwnApp)"
+    assert from_own in text and text.count("$staleProcs =") == 1
+    for line in ends:
+        assert any(g in line for g in guarded) or line.startswith("Stop-Process -Id $p.Id"), line
+    code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    assert not [line for line in code if "taskkill" in line.lower()]
+    # Another account's process: no path. Another program of this account: another folder.
+    fakes = """function Get-Process {
+        [pscustomobject]@{ Id = 1; Path = $null }
+        [pscustomobject]@{ Id = 2; Path = 'C:\\Users\\other\\AppData\\Local\\x\\reclaim.exe' }
+        [pscustomobject]@{ Id = 3; Path = "$env:LOCALAPPDATA\\Programs\\x\\reclaim.exe" }
+        [pscustomobject]@{ Id = 4; Path = "$env:LOCALAPPDATA-2\\x\\reclaim.exe" }
+    }
+    """
+    script = tmp_path / "own.ps1"
+    script.write_text(fakes + own + "(Get-OwnApp).Id\n", encoding="utf-8")
+    done = subprocess.run(  # noqa: S603 -- a fixed command on a script written above
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stdout.split() == ["3"], done.stderr
+
+
 @pytest.mark.parametrize("name", ["reclaim", "RECLAIM", "Reclaim ", "Re claim", "", "A-b"])
 def test_a_name_windows_could_take_for_the_real_one_is_refused(name: str) -> None:
     with pytest.raises(ValueError, match="not a usable product name"):
