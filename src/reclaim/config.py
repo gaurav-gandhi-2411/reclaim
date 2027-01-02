@@ -1482,7 +1482,8 @@ class RemovedExclusion:
     entry: str
     folder: str
     covered_by: str | None = None
-    bare_place: str | None = None  # where the folder leads, when nothing excludes that any more
+    # where the folder really is, when only its own path is still excluded
+    bare_place: str | None = None
 
 
 def plain_folder(entry: str) -> str | None:
@@ -1604,6 +1605,14 @@ def _refuse_too_wide(places: list[str]) -> None:
             )
 
 
+def _real_place(folder: str) -> str | None:
+    """Where `folder` really is, when a link or a short name leads somewhere else."""
+    if is_remote_drive(folder[:2]):
+        return None  # not asked: a server that is gone can take a minute
+    real = os.path.realpath(folder).replace("\\", "/").removeprefix("//?/").rstrip("/")
+    return None if real.casefold() == folder.casefold() else real
+
+
 def _folder_to_add(config: Config, text: str) -> AddedExclusion:
     """What adding `text` to the list would do. The disk is asked about the folder itself only,
     and not even that when it is on the list. Inside a listed folder it is: a link in there leads
@@ -1635,8 +1644,7 @@ def _folder_to_add(config: Config, text: str) -> AddedExclusion:
             "This folder leads to a network folder. Choose a folder on this PC."
         )
     _refuse_too_wide([folder, *places])
-    real = os.path.realpath(folder).replace("\\", "/").removeprefix("//?/").rstrip("/")
-    real_place = None if real.casefold() == folder.casefold() else real
+    real_place = _real_place(folder)
     # Covered only through a link or a short name: it is written, as that can be pointed
     # elsewhere.
     covered = covering_entry(config, folder, places)
@@ -1728,15 +1736,16 @@ def remove_excluded_folder(config_path: Path, entry: str) -> RemovedExclusion:
         after = config.model_copy(
             update={"safety": config.safety.model_copy(update={"deny": left})}
         )
-        patterns = exclusion_patterns(after)
-        places = real_locations(folder)
-        bare = next((p for p in reversed(places) if not directory_is_excluded(p, patterns)), None)
-        still = (
-            e
-            for e, one in _one_by_one(after)
-            if directory_is_excluded(folder, exclusion_patterns(one))
-        )
-        outcome[:] = [RemovedExclusion(entry, folder, next(still, None), bare)]
+        ones = [(e, exclusion_patterns(one)) for e, one in _one_by_one(after)]
+
+        def excluded_by(place: str) -> str | None:
+            return next((e for e, patterns in ones if directory_is_excluded(place, patterns)), None)
+
+        # What counts is where the files are: a place on the way there has none of its own.
+        real = _real_place(folder)
+        by, real_by = excluded_by(folder), None if real is None else excluded_by(real)
+        bare = real if by is not None and real_by is None else None
+        outcome[:] = [RemovedExclusion(entry, folder, by or real_by, bare)]
         return _deny_changed_text(old, remove_string(old, "safety", "deny", entry), left)
 
     _write_exclusions(config_path, change)

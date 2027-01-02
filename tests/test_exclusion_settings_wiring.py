@@ -314,7 +314,9 @@ def test_a_running_warm_up_is_cancelled_and_waited_for(
         assert state.candidates_warm_cancel_event.is_set()
         state.candidates_warm_status = state.candidates_warm_status.__class__(status="cancelled")
 
-    monkeypatch.setattr(exclusions.time, "sleep", stops_when_asked)
+    # only this module's: the wait for the lock of config.toml sleeps too, before the cancel
+    own_time = SimpleNamespace(**{**vars(exclusions.time), "sleep": stops_when_asked})
+    monkeypatch.setattr(exclusions, "time", own_time)
 
     assert _add(client, disk / "secret-proj")["notes"] == []
     assert state.candidates_warm_status.status == "cancelled"

@@ -2204,8 +2204,9 @@ def _stopped_move_result(
     error = None
     if left:
         error = (
-            f"{stop}; the original is complete, but the unfinished copy {vault_path} could not be "
-            "removed: delete it by hand"
+            f"{stop}; the original was left complete, but the unfinished copy {vault_path} could "
+            "not be removed. It holds only a part of the files: delete it once you have checked "
+            "that the original is there"
         )
     _append_and_sync(
         manifest_fh, _failed_manifest_entry(intent_entry, error or str(stop), keep_vault_copy=left)

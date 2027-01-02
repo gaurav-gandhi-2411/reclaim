@@ -132,6 +132,49 @@ def test_a_place_that_only_another_link_leads_to_is_not_counted_as_excluded(
     assert _protected(config_path, real / "a.txt")
 
 
+def test_a_link_in_a_listed_link_is_excluded_at_the_end_of_the_way(tmp_path: Path) -> None:
+    """One place on the way is covered by the listed link; the last one is not."""
+    config_path, middle = tmp_path / "config.toml", tmp_path / "middle"
+    real = _link(tmp_path, middle / "inner")
+    _junction(tmp_path / "listed", middle)
+    _write_config(config_path, _deny(tmp_path / "listed"))
+
+    assert add_excluded_folder(config_path, str(tmp_path / "listed" / "inner")).changed
+    assert _protected(config_path, real / "a.txt")
+
+
+@pytest.mark.parametrize("target_listed", [True, False])
+@pytest.mark.parametrize("parent_listed", [True, False])
+def test_removing_a_link_to_a_link_goes_by_where_the_files_are(
+    tmp_path: Path, parent_listed: bool, target_listed: bool
+) -> None:
+    config_path, link = tmp_path / "config.toml", tmp_path / "parent" / "link"
+    link.parent.mkdir()
+    real = _link(tmp_path, tmp_path / "middle")
+    _junction(link, tmp_path / "middle")
+    others = [link.parent] * parent_listed + [real] * target_listed
+    _write_config(config_path, _deny(link, *others))
+
+    removed = remove_excluded_folder(config_path, link.as_posix())
+
+    protected = _protected(config_path, real / "a.txt")
+    assert protected is target_listed
+    assert removed.covered_by == (others[0].as_posix() if others else None)
+    only_the_path = parent_listed and not target_listed
+    assert removed.bare_place == (real.as_posix() if only_the_path else None)
+
+
+@pytest.mark.parametrize("typed", [str.upper, str.lower])
+def test_a_listed_folder_in_other_letters_is_not_looked_up_on_the_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: object
+) -> None:
+    config_path, folder = tmp_path / "config.toml", _folder(tmp_path, "Kept one")
+    _write_config(config_path, _deny(folder))
+    monkeypatch.setattr(config, "real_locations", lambda _p: pytest.fail("looked up"))
+
+    assert not add_excluded_folder(config_path, typed(str(folder))).changed
+
+
 def test_the_target_is_written_when_only_a_link_to_it_is_listed(tmp_path: Path) -> None:
     config_path, link = tmp_path / "config.toml", tmp_path / "link"
     real = _link(tmp_path, link)
@@ -263,6 +306,24 @@ def test_two_purges_that_end_early_are_added_up_and_undo_says_so(
     assert "INCOMPLETE:" in capsys.readouterr().err
 
 
+def test_a_stopped_copy_that_cannot_be_looked_at_is_not_called_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch, config_path = _watch(tmp_path)
+    top, candidate = _folder_candidate(tmp_path)
+    _another_drive(monkeypatch, top)
+
+    def change() -> None:
+        _write_config(config_path, _deny(top))
+        monkeypatch.setattr(executor, "entry_state", lambda _path: "unknown")
+
+    _after_copy(monkeypatch, 5, change)
+
+    report = _apply(tmp_path, config_path, [replace(candidate, retention_days=30)], watch)
+
+    assert "could not be removed" in report.items[0].error
+
+
 @pytest.mark.parametrize("held", [True, False])
 def test_a_stopped_copy_that_cannot_be_taken_away_is_said(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: bool
@@ -290,7 +351,7 @@ def test_a_stopped_copy_that_cannot_be_taken_away_is_said(
     assert len(_files(top)) == 15 and not item.succeeded
     if held:
         assert item.skip_reason is None and item.vault_path.exists()
-        assert "the original is complete" in item.error and str(item.vault_path) in item.error
+        assert "the original was left complete" in item.error and str(item.vault_path) in item.error
         assert (last["phase"], last["failure_reason"]) == ("needs_review", item.error)
     else:
         assert (item.skip_reason, item.error) == ("excluded_during_this_run", None)

@@ -125,7 +125,8 @@ setting, so the owner wants it in Settings before the beta. Two facts made a pla
 
 ## Who removes files, and who looks first
 
-Every place in `src/` that deletes something, except temporary, lock and marker files of this app:
+Every place in `src/` that deletes something, except this app's own temporary, lock and marker files,
+its stored key and its approval files:
 
 | Caller | What it removes | Looks at config.toml |
 | --- | --- | --- |

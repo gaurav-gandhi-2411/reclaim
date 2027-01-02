@@ -2873,7 +2873,7 @@ def remove_exclusion(state: AppState, entry: str) -> ExclusionChangeOut:
             folder=removed.folder,
             changed=True,
             covered_by=removed.covered_by,
-            real_place=removed.bare_place if removed.covered_by else None,
+            real_place=removed.bare_place,
         )
 
 
