@@ -2356,6 +2356,8 @@ def _run_undo(args: argparse.Namespace) -> int:
             print(f"  SKIPPED (not restorable): {item.original_path} — {item.error}")  # noqa: T201
         elif not item.succeeded:
             print(f"  FAILED: {item.original_path} — {item.error}", file=sys.stderr)  # noqa: T201
+        elif item.note is not None:
+            print(f"  NOTE: {item.original_path} — {item.note}", file=sys.stderr)  # noqa: T201
     return 0 if report.files_failed == 0 else 1
 
 

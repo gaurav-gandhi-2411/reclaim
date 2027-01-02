@@ -1614,6 +1614,18 @@ def is_disconnected(folder: Path) -> bool:
         return False
 
 
+def lacks_git(folder: Path) -> bool:
+    """A restored worktree that another try could connect: git refuses to work in it, or its `.git`
+    is missing while we still hold what belongs there. Looks into the folder only, never into the
+    repository. False when it has a pointer that is not ours: it may have moved on since, and
+    putting our old copy beside it would be wrong."""
+    if is_disconnected(folder):
+        return True
+    return not _there(folder / ".git") and (
+        _there(folder / ADMIN_BACKUP_DIR) or _pointer_of(folder) is not None
+    )
+
+
 def _pointer_of(folder: Path) -> Path | None:
     """The worktree's pointer file: `.git`, or the name `detach_pointer` gave it last."""
     pointer = folder / ".git"

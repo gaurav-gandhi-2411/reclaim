@@ -3066,7 +3066,7 @@ async function loadQuarantineView() {
   }
 }
 
-function renderBatchList(batches) {
+export function renderBatchList(batches) {
   const list = document.getElementById("batch-list");
   list.innerHTML = "";
   for (const batch of batches) {
@@ -3087,8 +3087,10 @@ function renderBatchList(batches) {
     const restoreBtn = document.createElement("button");
     restoreBtn.type = "button";
     restoreBtn.className = "rc-btn rc-btn-secondary";
-    restoreBtn.textContent = "Restore batch";
-    restoreBtn.disabled = !batch.can_restore || batch.restored_count === batch.item_count;
+    const allBack = batch.restored_count === batch.item_count;
+    const withoutGit = batch.without_git_count ?? 0;
+    restoreBtn.textContent = allBack && withoutGit > 0 ? "Connect git again" : "Restore batch";
+    restoreBtn.disabled = !batch.can_restore || (allBack && withoutGit === 0);
     restoreBtn.addEventListener("click", () => restoreBatch(batch.batch_id));
     card.appendChild(restoreBtn);
 
@@ -3113,32 +3115,36 @@ function renderBatchList(batches) {
 // A restore can finish with some items still in the vault: say which and why. It has its own
 // place, so a reload of the list does not take it away; the next restore does.
 export function renderRestoreFailures(report) {
-  const failed = (report?.items ?? []).filter((item) => !item.succeeded && !item.restore_unsupported);
+  const items = report?.items ?? [];
+  const failed = items.filter((item) => !item.succeeded && !item.restore_unsupported);
+  const noted = items.filter((item) => item.succeeded && item.note);
   const box = document.getElementById("restore-failures");
   box.replaceChildren();
-  for (const item of (report?.items ?? []).filter((each) => each.incomplete)) {
+  for (const item of items.filter((each) => each.incomplete)) {
     const note = document.createElement("p");
     note.className = "rc-restore-blocked";
     note.textContent = `${item.original_path}: ${item.incomplete}`;
     box.appendChild(note);
   }
-  if (failed.length === 0) return;
+  listRestoreItems(box, failed, (n) => (n === 1 ? "1 item" : `${n.toLocaleString()} items`) + " could not be restored:", "error");
+  listRestoreItems(box, noted, (n) => (n === 1 ? "1 folder is" : `${n.toLocaleString()} folders are`) + " back, but not everything worked:", "note");
+}
+
+function listRestoreItems(box, found, titleFor, field) {
+  if (found.length === 0) return;
   const title = document.createElement("p");
   title.className = "rc-restore-blocked";
-  title.textContent =
-    failed.length === 1
-      ? "1 item could not be restored:"
-      : `${failed.length.toLocaleString()} items could not be restored:`;
+  title.textContent = titleFor(found.length);
   const list = document.createElement("ul");
-  for (const item of failed.slice(0, 10)) {
+  for (const item of found.slice(0, 10)) {
     const row = document.createElement("li");
-    row.textContent = `${item.path ?? item.original_path}: ${item.error}`;
+    row.textContent = `${item.path ?? item.original_path}: ${item[field]}`;
     list.appendChild(row);
   }
   box.append(title, list);
-  if (failed.length > 10) {
+  if (found.length > 10) {
     const more = document.createElement("p");
-    more.textContent = `and ${(failed.length - 10).toLocaleString()} more.`;
+    more.textContent = `and ${(found.length - 10).toLocaleString()} more.`;
     box.appendChild(more);
   }
 }
