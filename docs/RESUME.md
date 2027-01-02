@@ -3,6 +3,14 @@
 Written for a session with zero prior context. Full depth/history: `docs/AUDIT-2026-08.md`. Always
 `git fetch origin` + `gh pr list` before trusting any claim below, including this one (rule 118a).
 
+## INCIDENT, 1 January 2027, 07:24 to 07:28: a test installer overwrote entries of the owner's installed app
+
+- **What:** the harness for made-up product names built its "earlier" installer from `origin/main`. Main has kept the name in `packaging/identity.iss` since the identity change, so the harness's text replacement in the `.iss` no longer renamed it. Setup installed itself as "Reclaim" (own AppId, own folder) and overwrote five entries of the real app: `HKCU\...\Run` value `Reclaim`, the commands of `reclaim-notify` and `reclaim-digest`, and both Start menu shortcuts. It also added its own uninstall entry, "Reclaim 1.4.0".
+- **Not touched (VERIFIED):** 291 program files, `config.toml`, the three tasks, the running tray, the data folder's contents by the install log, and every excluded project.
+- **Repair:** the test's uninstaller was NOT run (its `uninsdeletekey` entries would have deleted the real app's keys). Values written back from the record of 07:23, the 04:02 snapshot and build 22's script; the test's uninstall entry removed. Comparison with the record before the run: 304 of 304 lines the same. Evidence: `D:\reclaim-build\evidence\build22\after-put-back`.
+- **Why my guard missed it:** it checked `identity.iss` of the "new" tree only, and the script text of both.
+- **Rule from now on:** a made-up-name installer is run only after the finished `identity.iss` of EVERY tree was read and does not say "Reclaim", and after `real_state.ps1` recorded the real app. **No more test installs in the run that ends 1 January.**
+
 <!-- AUTONOMOUS-RUN-BEGIN -->
 ## AUTONOMOUS RUN 2026-10-23 to 2026-10-27 (owner unreachable) -- READ THIS FIRST
 
@@ -503,6 +511,365 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - **Look:** GG keeps today's look with a light polish. It is applied on the private branch; the before/after page is private too. 70 of 2,168 tests there assume the old name, and the product is right in the cases read so far (BELIEVED for the rest). They have to take the name from the code.
   - **Move to the new name:** the first of the two test builds is still compiling (since 22:43). The second follows by itself.
   - **Order of merges:** #329, #330, #331, #323, #326, #328, one at a time, because main wants each up to date and CI takes 45 minutes.
+- 31 Dec 08:00 checkpoint 40.
+  - **MERGE LOG:** #329 (`522dc0d`), docs. Self-merged, gate passed. Main's CI on `b1317ba` is green (VERIFIED).
+  - **Idle time:** the two test builds ended at 05:26 and nothing ran until 07:14.
+  - **#327** (delete path, `d2caaad`): a fifth independent check found nothing the branch deletes that the version before kept, but three gaps in what may change while the clean runs, and one regression (empty folders `objects` and `head` side by side stayed). All fixed. VERIFIED: 231 tests of the module pass, 15 of 15 planted faults noticed; on 2,500 random trees no file goes that the version before kept.
+  - **Move to the new name, with real packaged builds** (test names, own app ID): the first try failed. Setup stopped with code 5 while an AI assistant was connected, because its helper has no window and Windows cannot close it. Today's app has the same fault. Fixed in **#335**. Then VERIFIED: 92 of 92 checks (upgrade with tray and assistant running, second run, batches of builds 17 to 20 and of the packaged exe restored byte for byte, by command and dashboard, way back, upgrade again, uninstall). The rare setups pass as well: 25 checks, and one that expected an older wording of the log.
+  - **#330, #331, #332:** second independent check done. The worst finding: with a log folder that refuses new files, the dashboard would have stopped answering, because Python tries two billion names. Fixed, now 3 ms. The report script takes 6.5 s for ten testers instead of up to 78 s. All planted faults are noticed.
+  - **#333, #334** (new): the tests, the smoke suite and the dashboard page take the name from one place.
+  - **Running:** the full suite on all ten open branches together (`f6fc218`, no conflicts); independent checks of #327's last commit, #334, #335 and the last commits of #331, #332 and #330.
+  - **#324 leftover, accepted:** a task stays behind when the app is installed again in the same folder typed with another case of a non-English letter. It then points to nothing and does nothing.
+  - **Next:** full suite, merges one at a time, integration branch and release PR, build 21.
+- 31 Dec 09:00 checkpoint 41.
+  - **Release PR #336** is open: `integration/run-2026-12-30` at `95e1da3`, main plus all ten open branches. For the owner in it: #327, #323, #335, #332. The other six merge one by one and then leave its diff.
+  - **Full local suite** on the combined commit `4d6a3eb`: 5,656 passed, 0 failed, 52 skipped (VERIFIED, job `verify31b`). The run before it, on `f6fc218`, had 5 failures: a new script without the exclusion guard, a new function that listed a folder without asking for the exclusion list itself, and two proof marks of the installer. All fixed. After the green run only one search text of #335 and two test marks changed.
+  - **#335 changed its mind.** The first version ended the assistant's program during an upgrade, because it "holds nothing of its own". The independent check proved that wrong: approved deletes and folder moves run inside that program, and ended in the middle of a move the user's folder is missing from its place until the recovery is run. Setup now stops before it touches anything and says what to do.
+  - **Move to the new name:** proved again with the final Setup and real packaged builds. VERIFIED: 106 of 106 checks of the whole way, 26 of 26 for the rare setups, and the tray comes back when Setup gives up.
+  - **Other findings fixed:** with two dialogs open, Enter could start a folder move in the one that was covered (#330); after an update the browser went on with the old script beside the new page (#334); somebody who never cleaned fell out of the gate figures, which flattered them (#332); two new tests of #327 passed with the fault planted and were rewritten.
+  - **My mistakes:** I took a failed compile for a good one and ran a proof with the old Setup; and I started a compile while a proof used its output, which ended the proof and left the owner's tray off for four minutes.
+  - **Running:** build 21 from `95e1da3`; the last data-safety check of the rename branch; CI of #330.
+- 31 Dec 09:20 checkpoint 42.
+  - **MERGE LOG: #330 `f48d0d1`** (31 Dec, by the session: gate eligible, all six checks green on `e887af9`). Next: #331, then #334, #333, #328, #326 and #337.
+  - **#337 (new, draft):** the weekly clean could hang when its data folder refuses new files. Two reviews; one reproduced the fault with a folder that denies new files. Of 18 planted faults 4 went unnoticed; two tests were added for them. The full local suite is still to run.
+  - **Rename branch, fourth data-safety review: safe with notes.** VERIFIED with fakes: a power cut between two steps could bring back a sign-in start the user had switched off. Fixed. Seven planted faults went unnoticed; all are caught now. Two small limits are accepted and written down. Not proved: a really elevated start.
+  - **Test build under the new name** is prepared with an app ID and folder of its own.
+  - **Build 21** (`95e1da3`) has compiled and is being packed.
+- 31 Dec 10:20 checkpoint 43.
+  - **Build 21 (`95e1da3`) is on the owner's PC since 09:34**, over build 20. Before it: 7 of 7 CI checks on that very commit, packaged safe mode 14 of 14, server 13 of 13. After it (VERIFIED): Setup code 0, `config.toml` byte for byte the same, all three tasks on, tray running, frozen suite 12 pass, 0 fail, 3 blocked. Way back: `D:\reclaim-build\installers\cac8399`.
+  - **Scans with the installed app:** 568 s, then 472 s, 2,133,422 entries, 277 unreadable. **0 index rows inside an excluded folder.** Build 20 took 837 and 793 s. Its code takes 488 s today, so most of the difference is the Temp clean-up of 30 December; the turns that tell them apart are running.
+  - **MERGE LOG: #331 `231a7f6`** (31 Dec, by the session: gate eligible, six checks green on `9a3f3e7`). Main's own CI on `f48d0d1` was green before. Next: #334.
+  - **Rename branch, full suite:** 13 of 5,890 failed. Eleven tests spelled out the earlier command name; the rewritten picture script did not ask the exclusion guard first. All fixed and run again by file; the whole suite is still to be repeated.
+  - **Running:** scans in turns, two hours of tray memory. After them the warm-up, the two-hour soak and the test build under the new name.
+- 31 Dec 11:10 checkpoint 44.
+  - **MERGE LOG: #334 `8edfc4e`** (31 Dec, by the session: gate eligible, six checks green on `454a820`; main green on `231a7f6` before). Next: #333, then #328, #326, #337.
+  - **Scans in turns on the real profile** (build 20, 21, 21, 20): 488.8, 417.1, 386.7, 448.5 s. The Temp clean-up of 30 December saved a third (696.7 to 469 s with the same code), #326 another 14% (469 to 402 s). VERIFIED, two runs each, PC in normal use.
+  - **Build 21, row 11:** candidates ready after 816 s (build 20: 1,118 s), peak 562 MB (478 MB). The higher peak is one run with a review beside it; compare again with the next build.
+  - **#326, second independent review:** safe. 23,801 comparisons of old and new code; no difference a caller can reach. One planted fault went unnoticed, in older code: a file that cannot be measured must void the whole measurement before a deletion. The app does that; there is a test now (`06a5621`).
+  - **Known, not new:** a folder that is swapped for a junction while it is being measured is followed for the measurement. The deletion has its own checks. Kept as a hardening item.
+  - **Running:** the two-hour soak (until about 12:55) and two hours of tray memory. Then the test build under the new name.
+- 31 Dec 12:10 checkpoint 45.
+  - **MERGE LOG: #333 `866d6b3`** (31 Dec, by the session: gate eligible, all seven checks green on `b2fe40e`; main green on `8edfc4e` before). Next: #328, then #326, #337.
+  - **Tray of build 21, two hours:** private memory 18.9 to 19.5 MB in 120 samples (limit 25), 0.2 s of processor time in all. VERIFIED (`evidence/build21/tray-2h.csv`). Beta row 19 is DONE; 17 done, 16 open.
+  - **Disk hygiene on D::** a read-only inventory of `D:\reclaim-build\tmp` came first (526 entries, 167.1 GiB, no link pointing outside). Then, as a separate command, the generated trees of seven finished full-suite runs were deleted (v29d to v29g, v30a, v30b, v31a), each named in its own job log: 696,820 files, 26.9 GiB, 10,312 links removed as links and not entered. Their result files stay. They held fake folders with the excluded projects' names, made by the tests (GG's rule of 28 December). No excluded project was among anything deleted.
+  - **Left alone:** eight similar trees without a job log, `tempfix` (30 GiB, until #336 is merged), and three trees with locked parts.
+  - **Running:** the two-hour soak (until about 12:55). Then the test build under the new name.
+- 31 Dec 13:00 checkpoint 46.
+  - **Build 21 is complete: rows 1 to 12 pass.** Row 12, two hours: private memory +0.77 MB/h (build 20: +0.63; limit 5), handles +0.8/h, threads +0.1/h, 12 scans. VERIFIED (`soak21/soak_report.md`). Record: `docs/RELEASE-1.4.0-BUILD21.md`. Row 13 (clean Windows profile) waits for the renamed beta build.
+  - The soak's 36 answers other than 200 are "a scan is running" (409), as in build 20's soak. The 12 answers 403 are the confirmation the app asks for before it scans outside the home folder.
+  - **C: gained 13.8 GB at 12:25 within 15 seconds, not through this session or the app** (no task of the app ran then, its deletion record is unchanged since 26 December). Who did it is not known.
+  - **Test states prepared (local only):** release branch + main + #328, #326, #337 without conflicts (differs from the release branch by #337 and one test); the private rename branch brought to the same state (130 affected tests pass there).
+  - **Running:** the test build under the new name. Then the full suite on both states, one after the other.
+- 31 Dec 14:20 checkpoint 47.
+  - **Merged by the session, gate passed, all checks green:** #328 `62526b2`, #326 `75e3113`. #326 had two reviews and a separate third data-safety pass. #337 waits only for CI. VERIFIED.
+  - **Full suite on release branch + main + #328, #326, #337 (`53ff876`): 5,664 passed, 0 failed, 52 skipped, 5,716 of 5,716 run.** VERIFIED.
+  - **The third pass of #326 found two faults in older code, which main and build 21 also have.** Both are fixed on branches, in review, not merged:
+    - #339: a permanent delete could reach files outside its folder if another program replaced a subfolder by a junction at that very moment. Reproduced on purpose; no sign that it ever happened by itself. Now every folder is held open while it is emptied. With the old call put back, 2 of the 7 new tests fail. 12 faults planted, 11 caught, the twelfth changes nothing. Speed the same (9,000 files: 1.08 to 1.14 s before, 1.07 to 1.17 s after). VERIFIED. A smaller gap stays and is named in the PR.
+    - #340: a folder put on the exclusion list after the last scan could be listed once more when old temp folders were measured again. Nothing in it was offered or deleted. VERIFIED.
+  - **Decision, recorded as a known limit:** a `[safety] protected_roots` pattern that matches only something *inside* a candidate does not stop the delete; `[safety] deny` and the exclusion list do. Not changed in this run, since it would change what the setting means.
+  - **The renamed test build is built and installed as a separate test copy** (own app ID, own folder, own data). Packaged safe mode 14 of 14, serve 13 of 13, frozen smoke suite 0 failures, 10 passes, 5 blocked (two need the first scheduled run, one needs a person, two are never run here). The installed Reclaim is unchanged (compared before and after). VERIFIED.
+  - **Found with it:** notifications show a grey placeholder instead of the app's picture. The installed build 21 registers no picture either. On the private branch Setup registers one. **Limit, found afterwards with real notifications:** Windows keeps the name and picture of a sender's first notification. Adding the picture later, a new path and name, or removing the entry and making it again changed nothing in the same Windows session. So a new user sees the picture (shown with a throwaway sender); a sender that was already used without one does not. Whether a new sign-in refreshes it is not known. VERIFIED for the four cases tried.
+  - **Found with it:** a Setup compiled from a build folder in which the program had been tried out also packs the `data` folder those trials wrote. Installed over an existing copy, it replaced that copy's settings history; `config.toml` stayed as it was. The Setup of build 21 does not contain such files (checked). A guard is on the private branch; the public installer script still needs the same guard. Rule until then: compile the Setup before trying the program, never after.
+  - **Both fixes proved with real installs of the test copy** (upgrade, uninstall, install again: 17 of 17 checks). An earlier attempt failed 2 checks because the first faulty Setup had already registered the data files with the uninstaller; repeated from a clean state. VERIFIED.
+  - **Reading of "one install per day":** it is counted for the real app (build 21, 09:34). The separate test copy was installed several times today and is not counted. It will be removed before Sunday 3 January, 10:00.
+  - **Running:** the full suite on the private branch with the picture and the guard; two reviews of #339 and #340.
+- 31 Dec 14:25. Checked the first-run text "dev-environment folders stay off by default" against the settings: `dev_artifacts` is enabled in the file, but safe mode, the default, forces it off. The text is right, nothing to change. VERIFIED by reading the code.
+- 31 Dec 14:55 checkpoint 48.
+  - **#337 merged by the session as `f82f96d`** (gate passed, all checks green, main's CI green on `75e3113` before it). VERIFIED.
+  - **Full suite on the private branch with the notification picture and the installer guard: 5,846 passed, 0 failed, 52 skipped, 5,898 of 5,898 run.** VERIFIED (job `verify31s`).
+  - **#339, the delete that could leave its folder: rebuilt after two reviews, which both said not to merge the first version.** It removed a folder's own files before its subfolders, so a delete that stopped halfway lost more than before, and a later restore from the vault said it was complete. Now the whole tree is held open before anything goes, and subfolders go before their parent. In the second round both said safe to merge. VERIFIED by the reviewer's stress test, with another process swapping folders for links: files lost outside on main 16 (renames, 12 s) and 573 (in place, 12 s), with the change 0 and 0 (25 s each). 23 planted faults, all caught. Cost: 18,000 files in 9,051 folders 5.1 s instead of 4.2 to 4.4 s. Over the gate's 400 lines, so it goes into the release PR.
+  - **#340, exclusions during the second look at old temp folders:** the reviews found single files, a Temp folder behind a junction, and exclusions written without `/*`. All closed. 8 planted faults, all caught.
+  - **#341, new, on top of #339:** the cleanup of a failed move and two removals of a git admin folder use the same walk. The weekly cleaner had the weakness as well; #327 already guards it, checked with three tests, so nothing was added there.
+  - **An older weakness, noted, not changed:** if the purge of a vault item stops halfway and the user restores the item, the restore reports the full size although files are missing. #339 makes it rarer. It belongs on the hardening list.
+  - **Running:** the full suite on release branch + main + #339, #340, #341 (`33e7657`); a last look by both reviewers at the final commits; CI.
+- 31 Dec 15:15 checkpoint 49.
+  - **An older hole in the exclusions, found in the third review of #340, fix in #342 (draft).** A folder excluded by its plain path (`deny = ["D:/work/mine"]`, without `/*`) did not protect what is in it until the next scan: the safety check asked about the item and what lies below it, never about the folders above. VERIFIED on main: a temp folder and a `node_modules` in it were offered and moved to the vault.
+    - GG's PC is not affected: the installed config has `deny = []` and excludes by project names, which match in every check. VERIFIED by reading the installed `config.toml`. So no incident, and no stop of the run.
+    - The fix asks every folder above, as written and as it really is. 14 tests, 10 planted faults, all caught. Cost: 0.48 s instead of 0.21 s for 20,000 paths. Two reviews are running.
+    - Until it is merged, writing `/*` at the end of a `deny` entry, or running a scan after adding one, protects the folder.
+  - **Third reviews of #339, #340, #341: safe to merge.** Points taken up: one test of mine would have been refused by the profile guard in CI; a link found early could be removed through a folder that was replaced later; read-only folders are tested; the gate also sees `rmtree` under another name and in `agent_artifacts`; very deep trees no longer break the candidate list.
+  - **Known, not changed, for the hardening list:** when only the removal of the backup of a git admin folder fails after a restore, the message says the folder could not be put back, and `git worktree repair` is skipped; both only in the log.
+  - **Running:** the full suite on release branch + main + #339 to #342 (`b6b4c63`), CI, the two reviews of #342.
+- 31 Dec 15:50 checkpoint 50.
+  - **Full suite on release branch + main + #339 to #342 (`46c8372`): 5,760 passed, 0 failed, 52 skipped, 5,812 of 5,812 run.** VERIFIED (job `verify31u`). Main's CI is green on `f82f96d`. VERIFIED.
+  - The run before it (`33e7657`) had one failure, a real one: the new delete in #339 listed folders without asking whether the exclusions are loaded (ADR-0054). It asks now.
+  - **#342 grew after its first review.** The hole was worse than first written: a vault purge and "delete the old copy" deleted content for good. VERIFIED by the reviewer on main. Five more checks asked the list directly and missed plain folders, one of them let git run there, and an entry with the `\\?\` prefix never matched. All closed by adding the `/*` form when the list is built. 28 tests, 16 planted faults, all caught. Left: `re:` patterns that end in `$` still let those checks look inside; deleting is refused.
+  - **My mistake:** #339 lacked one line of the safety gate, which was only in #341, so CI failed on #339. Fixed, and both branches compared file by file with what was tested. Lesson: compare the whole branch with the work folder before a push.
+  - **Correction to checkpoint 48:** the gate does not count tests, so #339 is not too large for it (195 lines). It goes into the release PR all the same, with #341: they change every permanent delete.
+  - **#336 refreshed** (`271c269`): main, #339 and #341 are in, new text.
+  - **Next:** #342, then #340, by the gate; then main into #336 once more.
+- 31 Dec 16:25 checkpoint 51.
+  - **#342 merged by the session as `1e4c629`**: six checks green, gate eligible, two reviews, full suite. VERIFIED. #340 was brought up to it; CI runs.
+  - **Disk hygiene.** Deleted: the test trees of 13 finished full suites of mine in `D:/reclaim-build/tmp` (25 folders, 1.2 million files, D: 45 GiB more free), logs kept. Checked first, in a separate step: each made by my own recorded command, no link pointing outside, the excluded names in them only pytest's fake folders. 37 finished `ReclaimJob-*` tasks removed from Windows' task list. No excluded project among what was deleted.
+  - **Left for later, with reason:** a restore of a vault item whose purge stopped halfway should say what is missing. It changes the record and the dashboard text, so it is not a small fix; #339 makes the case rare.
+- 31 Dec 17:15 checkpoint 52.
+  - **#340 merged by the session as `a7c6247`**: gate eligible, six checks green, main's CI green on `1e4c629` before it. VERIFIED.
+  - **#336 is at `529ac56`**: main plus #323, #327, #332, #335, #339, #341. Its files are the ones the full suite passed on, plus one test (compared, no difference). VERIFIED. CI runs; then it is marked ready.
+  - **#338 (these notes) waits for #336.** Merged first, it would put #336 behind main and cost the owner another 45 minutes.
+- 31 Dec 18:00 checkpoint 53.
+  - **#336 is marked ready for the owner** at `529ac56`: seven of seven checks green, merge state clean. The gate leaves it to the owner (branch name, 1,300 lines), as intended. Main's CI is green on `a7c6247`. VERIFIED.
+  - **The private branch has all of it** and passed the full suite: 5,950 passed, 0 failed, 52 skipped, 6,002 of 6,002 run. VERIFIED (job `verify31v`).
+  - **Build 22 is being made from `529ac56`**, the commit in #336.
+  - **Decision: install it on 1 January**, as that day's one install, if rows 1 to 12 pass. Reason: the weekly clean of 3 January then runs with the delete and exclusion fixes of today. It is from the integration branch after the full bar, which the owner's rules allow. The installer of build 21 stays for the way back.
+- 31 Dec 18:20 checkpoint 54.
+  - **Build 22 is made** from `529ac56`, the commit in #336. Installer 308,163,179 B, SHA-256 `8b81849a...69c6fb`, in `D:/reclaim-build/installers/529ac56`. Packaged safe-mode check 14 of 14, packaged dashboard check 13 of 13. VERIFIED. Not installed yet: today's one install was build 21.
+  - The archive script also copied a leftover installer of another test build. The stray copies were compared with their original and deleted; the script now takes only this app's installer. Build 22 itself is not affected: checked in its source and its program file.
+  - **On 1 January:** record the state (`before_install.ps1`), `install22.ps1`, compare, frozen smoke suite, two scans and the exclusion check (`scan22_row10.sh`), warm-up, two-hour soak. Any regression: back to build 21.
+- 31 Dec 18:30 checkpoint 55.
+  - **Hardening: `fix/worktree-repair-despite-leftover` (`d08941f`), local, in review.** After the restore of a git worktree, a copy of ours that could not be removed made the app skip `git worktree repair` and say the admin folder was not back. The repair runs now. After a vault move, a half-removed admin folder is no longer called "NOT removed". 93 tests in both files pass, four new tests fail with the old code, five of five planted faults are caught. VERIFIED.
+  - It is built on the release branch and stays out of #336, so #336 keeps its green checks. Its PR is opened after #336 is merged. The full suite has not run on it yet.
+- 31 Dec 19:30 checkpoint 56.
+  - **`fix/worktree-repair-despite-leftover` is at `6d70ad7`, pushed, no PR yet.** Two review rounds, both reviewers: safe to merge. They found two older faults, both reproduced and fixed:
+    - A program holding a file open in git's admin folder left half of it behind when a worktree was vaulted. A restore could then lose the reflog, or take the rest for another worktree's and detach the folder from git. The folder is now renamed aside in one step, which Windows refuses while a file in it is open, and deleted after that. A brief hold is waited out for up to 0.75 s.
+    - A restore that finds half an entry fills in what is missing from our copy, never over a file that is there and without git's lock files.
+  - The full suite on the version before (`947cc6d`) had **1 failure** and 5,773 passes: a new helper wrote files without the profile guard that tests require. Fixed. The suite runs again on `6d70ad7`; the result follows.
+  - Known limit: half an entry from build 22 or older without `HEAD` or `gitdir` is still refused. The full copy is kept.
+  - Build 22 does not have these fixes. They only matter for git worktrees moved into the vault.
+- 31 Dec 20:00 checkpoint 57.
+  - **`fix/worktree-repair-despite-leftover` is ready at `971b13a`.** Full suite: 5,782 passed, 0 failed, 52 skipped, 5,834 of 5,834 run. VERIFIED (job `verify31y`). The last review look found one more gap, closed since: a git lock file came back when the admin folder had been removed whole. The reviewer has not seen that last commit; its new tests fail without it.
+  - Its PR is opened after #336 is merged: it is built on #336, and a merge before that would put #336 behind main. It then goes to the owner or through the gate, as the gate decides.
+- 31 Dec 21:00 checkpoint 58.
+  - **#336 merged by the owner** (20:19, `3d8b698`), with #323, #327, #332, #335, #339, #341. Its files are the same as build 22's source (`529ac56`, empty diff). VERIFIED. Main's CI: eval and scale-nightly green, `ci` still running.
+  - **Correction to checkpoint 57:** "ready at `971b13a`" was wrong. The last commit had not been reviewed. The review then found a fault in it (an entry that appears between the check and the copy was merged with ours); fixed in `7eab1c3`. **Rule from now on: nothing is called ready before both the review and the full suite are done on the final commit.**
+  - **#343 (draft)** is that branch: reviewed at `7eab1c3`, full suite there 5,783 passed, 0 failed, 52 skipped, 5,835 of 5,835 run. VERIFIED (job `verify31z`). Brought up to main since (`1f9c371`, no change in content); CI runs.
+  - **The owner's six reviewer notes** are answered in `docs/REVIEW-2027-01-01.md`, section 0. Two things found while answering:
+    - **#342 and #340 were merged with two reviews but without the separate third data-safety pass** that exclusion changes need. Made up for now, on `529ac56`: **both hold, no regression, safe to install.** 12,000 random comparisons, 0 less protected; 22 faults planted, 17 caught, 1 equivalent, 4 show missing tests (real location of a link with a `re:...$` pattern, paths over 240 characters, the detectors' list).
+    - **Excluded folders were listed until 27 December.** Known since ADR-0058, but no report to the owner had said so plainly for this PC.
+  - **Older faults the third pass found, next hardening task.** All need an entry in `[safety] deny`; the owner's list is empty.
+    - `[ ]` in a folder's name is read as a pattern, so the entry protects nothing, without a warning.
+    - `folder/*.*` misses files without a dot.
+    - Relative paths, `%VAR%`, `~`, quotes and stray spaces match nothing, without a warning.
+  - **The owner's list of names is narrower than the written rule:** `fr en ...`, `intent router` with a space, and names that end in `fr-en` are not covered. The index has no such name (0 of 2,133,422 rows). VERIFIED. An optional step for the owner; the installed settings were not changed.
+  - **Follow-up for the restore race: `fix/worktree-restored-whole` (`841a95b`), local, in review.** The git entry goes back first, in one rename; if it cannot, the folder stays in the vault and is reported as not restored. Two of my first attempts were wrong and caught by tests: the exclusion check could not look at a folder that was not back yet and called every worktree excluded. The full suite has not run on it.
+  - **Scratch:** 395 folders of mine (114.6 GiB by the inventory) are being deleted from a list checked in a separate step.
+- **31 Dec 21:30, checkpoint 59 (GG's seven reviewer notes of 21:03).** Answers in section 00 of the review pack, incident note at its top.
+  - **Rule since 21:03:** the session merges nothing that touches deleting, exclusions, the uninstaller or the migration, whatever the gate allows.
+  - **Rows inside excluded folders, 27 Dec:** 36,485 in 969 folders, split per project; the parts add up. VERIFIED.
+  - **Reads in the siblings:** git did not run there, duplicate reads possible, nothing written; "last opened" dates cannot be ruled out.
+  - **Exclusion list as build 22 sees it:** covers all 1,799 recorded paths and `D:\\shipdoc`. VERIFIED.
+  - **Smoke 1d and 1e pass** on the packaged test copy; only the visible notification is left for GG.
+  - **Audit of 15 own merges:** missing steps on #324 done (sound at `529ac56`; three older uninstaller weaknesses become a PR); #337, #325, #334, #333, #328, #322, #317, #316 running.
+  - **Main's CI on `3d8b698` is green.**
+  - **New branches, not pushed:** `fix/worktree-restored-whole` (`841a95b`), `fix/deny-entries-that-match` (`b6642b9`); both in review, both for the next release PR.
+
+- **31 Dec 21:45, checkpoint 60.**
+  - **Audit of the 15 own merges finished:** every missing review and third pass done, all sound at `529ac56`. Table in the review pack.
+  - **#343:** all six checks green on `1f9c371`, full suite 5,783 passed on the same content. Waits for the release PR.
+  - **`fix/deny-entries-that-match` (`2d86c80`):** the first version refused entries; a review showed that this stops the installed app without a visible message and drops some working entries. Now nothing is refused, further readings are added. Two reviews running.
+  - **`fix/uninstall-asks-first` (`a20e895`, new):** the uninstaller ended the app before the question. Proved with real installs of a made-up app, old against new. Review running.
+  - **`fix/worktree-restored-whole` (`f86c46b`):** 18 planted faults, 2 missed, two tests added. Two reviews running.
+  - **For test installers:** Setup closes any window of the class `DiskSpaceTrayWindow`, also the tray of the real app. A test installer needs its own class name; `tools\\unintest_build.py` does that.
+  - **Next:** findings, full suite on the four together, release PR, build 22 on 1 January.
+
+- **31 Dec 22:20, checkpoint 61.**
+  - **Worktree restore, new design (`fix/worktree-connected-last`, `9df46c5`, on #343):** the review of `fix/worktree-restored-whole` found three ways to lose data (entry pruned during the move and the backup deleted after it; the undo removing a newer worktree's entry; lasting errors keeping the folder in the vault until the purge). That branch is dropped, not pushed. Now: pointer renamed in the vault, files always back, entry in place under git's `locked` file, pointer last. 24 new and 104 existing tests pass. First review running.
+  - **Exclusion entries (`8ef7c51`):** the review found `./re:(old` raising an error, `/*` protecting every drive, two quoted folders protecting neither. One final check for every added reading; split first, then read. 171 tests pass. Recheck and data-safety pass running.
+  - **Uninstaller (`30797f1`):** review and data-safety pass: safe. The whole script is pinned now; seven faults that got past the pins by name are caught. Older points for later: tasks are removed after the kill, so one can start in those seconds; the kill also ends another copy's processes.
+  - **`test/checks-that-could-stop` (`f2a35c6`):** two test gaps from the audit closed.
+  - **Scratch:** 396 folders deleted, 69 more running, 176 entries (2.41 GiB) without proof of origin listed for GG.
+  - **Next:** reviews, full suite on all branches together, release PR, build 22 on 1 January.
+
+- **31 Dec 23:20, checkpoint 62.**
+  - **Exclusion entries (`b9a1db2`):** the recheck found one regression of the branch: Claude project names were no longer recognised for entries with a set such as `my[_]proj`. Fixed; 40,000 random comparisons, 743 hits in build 22, 0 lost. Data-safety pass and second code review on the final commit: safe, 18 of 18 planted faults caught.
+  - **For later (all protect too much or as little as today):** `"D:\t"` in double quotes protects the drive; an undefined `%NAME%`, `$HOME` and curly quotes protect nothing in silence; `A*` as a bare name is a pattern only.
+  - **Full suite** running on the four fixes together (local `integration/run-2027-01-01`, `b3316f6`).
+  - **Worktree restore (`9df46c5`):** first review still running.
+
+- **31 Dec 23:40, checkpoint 63.**
+  - **Full suite on `b3316f6` (the four fixes together): 5,980 passed, 52 skipped, 2 failed**, 6,034 of 6,034 run. Both failures were in the worktree restore of `9df46c5`: a folder creation without the test guard, and a message with the product's name. The first is fixed, the second went with the redesign.
+  - **Worktree restore, third design (`435784b`):** the review of `9df46c5` found that a folder without any `.git` makes git work on the checkout around it (`reset --hard` lost work there), that a kept entry could be pruned, and that relative links were not understood. A placeholder `.git` that names nothing solves the first two; git's lock, the undo step and `git worktree repair` are gone. Restoring a batch again connects a folder that could not be connected before. 7 of 21 planted faults had survived; the recheck replants them.
+  - **Running:** recheck, data-safety pass, full suite on `f2ee92a` (the four final commits together).
+  - **Scratch:** nine more folders of reviewers deleted, checked before, verified gone.
+  - **Next:** release PR, then build 22 on 1 January.
+
+- **1 Jan 00:20, checkpoint 64.**
+  - **Build 22 installed at 00:01** over build 21 (today's one install): rc 0 after 49 s, settings identical, three tasks on, tray back, only `reclaim.exe` and two logs changed. First full scan 578 s, 2,203,907 entries, 277 unreadable; second running, then the count of rows inside excluded folders, frozen suite, warm-up, soak.
+  - **Full suite on `f2ee92a`: 5,990 passed, 52 skipped, 0 failed**, 6,042 of 6,042 run. It has to be repeated, because the restore changes again.
+  - **Release PR #344 opened as a draft.** Writing its text showed two gaps: the uninstaller had one code review besides the data-safety pass, the test change none. Both done now: safe. Three of the test gaps they named are closed (`91bad24`, `ea12195`) and the planted faults caught.
+  - **Worktree restore: the data-safety pass and the recheck said no to `435784b`.** A cut-off index after a full disk counted as good on the second try and our copy went; `git clean -fd` in the main checkout deleted a folder with a placeholder that names nothing; between two renames the folder had no `.git`. Now: copies under another name first, a placeholder that is an empty repository of version 99 (git refuses it, `clean` and `stash -u` leave it alone), and one step instead of two renames.
+  - **For later:** the dashboard cannot restore a batch a second time once its files are back.
+  - **Next:** commit, last look by both reviewers, full suite, #344 ready.
+
+- **1 Jan 01:20, checkpoint 65.**
+  - **Release state `4a88b39` (#344, draft): full suite 5,996 passed, 52 skipped, 0 failed**, 6,048 of 6,048 run; seven of seven CI checks green.
+  - **Worktree restore `41324ef`: the repeated data-safety pass says safe.** Three small points for later, none loses anything: no second try when the disk stayed full from the start (main: the same); two leftover pointer files with our names can make it choose the wrong one (only made by hand); a kill right after connecting leaves `.git.reclaim-none`. Not changed now, since each change needs both reviews and the suite again.
+  - **Build 22:** second scan 524 s; **0 of 2,203,914 rows inside an excluded folder**; frozen suite 12 passed, 3 blocked, 0 failed; warm-up 1,005 s, peak 661 MB, with reviews beside it. Two-hour soak running.
+  - **Scratch:** 14 more folders of mine deleted, checked before, verified gone.
+  - **Next:** last code review, then #344 ready for GG; soak; renamed test copy removed before 3 January, 10:00.
+
+- **1 Jan 03:12, checkpoint 66.**
+  - **Build 22: every check passed.** Soak of two hours: private memory +0.28 MB/h (limit 5), handles +0.1/h, threads -0.1/h, 12 scans, the server never ended; the refused requests are the same kind and number as with build 21. Record: `docs/RELEASE-1.4.0-BUILD22.md`.
+  - **Worktree restore, reviews of the final code:** the code review said safe and asked for one test (a forged note must not write into another repository; added, fails without the check). By the bar a second code review was missing; a new reviewer did it: safe, 19 of 20 planted faults caught, and one regression: a note nested 200,000 deep raised a `RecursionError` that ended the restore of the whole batch, every time. Fixed in `f3d7bf0`, both new tests fail without it. Three more limits named in the ADR.
+  - **#344 (draft):** `ad113c4` had the full suite (5,997 passed, 52 skipped, 0 failed) and seven of seven CI checks. Now `2f22edd`; suite, CI and two short looks at the small difference are running.
+  - **For later:** a link check before the placeholder folder is made; a read-only part file left by a kill; a second restore when only our copy is left; the hidden attribute of `.git`.
+  - **Clean-up:** ten folders of reviewers deleted and verified, 12 finished job entries removed. `rev-wreck2` needs an admin step (pack 0.5).
+
+- **1 Jan 04:00, checkpoint 67.**
+  - **#344 is ready for GG** at `2f22edd`: full suite 5,999 passed, 52 skipped, 0 failed (6,051 of 6,051), seven of seven CI checks, merges cleanly, 0 commits behind main. All reviews on the final code say safe; both reviewers looked at the last fix again. The merge gate refuses a self-merge (branch name, size), and the rule of 31 December does anyway. Steps in pack section 2.
+  - **For later:** the log note for an unexpected error does not say what state the folder is in.
+  - **Next:** hardening that touches no delete path; the renamed test copy removed before 3 January, 10:00; #338 at the end of the run.
+
+- **1 Jan 04:31, checkpoint 68.**
+  - **The separate test copy is uninstalled** (04:02, exit code 0) and its leftover folder deleted after a look. No task, uninstall entry, sign-in entry, link, sender or shortcut of it is left. The real app is unchanged: 294 of 294 names in its install log present, nothing added, no program file changed since the install, settings the same, tray running. VERIFIED.
+  - **Correction of my own check:** the first comparison was empty (the script lacked its output file and compared one error line with itself), and the second covers only the program file and the settings. The statement above rests on a third check against the install log.
+  - **Scratch:** trees of five full runs (about 19 GiB, 1,523 links in each, none pointing outside), five review folders and six Temp folders deleted and verified gone. D: in use 579 to 559 GiB.
+  - **C: free 222 GiB**, about 5 less than at midnight; cause not measured.
+  - **#344 waits for the owner**, green at `2f22edd`.
+
+- **1 Jan 05:23, checkpoint 69.**
+  - **Nothing is merged into main before #344.** Main needs up-to-date branches: another merge, #338 included, would put #344 behind and block the owner's merge button. Changes the earlier plan to merge #338 at the end of the run.
+  - **#345, draft** (`test/tray-budget-script`, `a1a0db7`): six tests for the script that decides the tray budget, 12 of 12 planted faults caught; one invalid escape in a docstring fixed, lint rule `W605` added. **Missing: one review and the full suite, after it is brought up to date with #344.**
+
+- **1 Jan 06:21, checkpoint 70.**
+  - **#345 reviewed and improved** (`eb2ecdf`): the first tests caught 20 of the reviewer's 40 planted faults, the new ones 37; the other three are harmless. Full suite still to come, after #344.
+  - **Build 22 by itself:** growth snapshot 04:32 and disk check 05:00, both started by Windows, both fine.
+  - **Closed without a change:** the scale test for an unreadable folder is not enforced in CI, because GitHub's runners have admin rights. Known and written in the fixture; on a normal PC the test insists on the denial.
+  - **The 44 `garbage-*` folders in Temp are ours** (29 December, 0.8 MB; four of the test names were looked up, all four are in this repository, other projects were not searched). Not deleted, the owner decides.
+
+- **1 Jan 07:29, checkpoint 71.**
+  - **Incident at 07:24, repaired by 07:28:** see the top of this file.
+  - **#345:** CI green, 6 of 6. Merges cleanly onto #344, as do these notes. Waits for the owner's merge of #344.
+  - **Private branch prepared:** `private/identity-next7` = `d08ce06`, #344 merged in, never pushed. Three conflicts resolved. The merge showed that the shared disk-space task of very old versions would stay behind after the name change, because the earlier exe name is kept as a second name of the exe; corrected, with a test.
+  - **Left red there on purpose:** the pins of `CurStepChanged`, `CurUninstallStepChanged` and `EndRunningApp`, `RemoveLegacyDiskSpaceTask` as part of the whole-script pin, and the test that every part is pinned. They need real test installs under made-up names, after the harness is corrected. The full suite has not run on that branch.
+
+- **1 Jan 08:55, checkpoint 72.**
+  - **Harness corrected** (`naming/migration/make8.py` with `identity_guard.py`): both trees get their name through `identity.py`, and no installer is compiled unless its finished names are exactly the made-up ones. It refuses the installer of 07:24 and an untouched export. Both correct installers were built, neither was run.
+  - **Full suite on the private merge:** 6,233 of 6,233 run, 6,174 passed, 52 skipped, 7 failed. Two were tests out of date after the merge, corrected in `82b76a7`, two planted faults caught; only the installer tests were run again, 71 passed. The other five wait for real test installs: `CurStepChanged`, `CurUninstallStepChanged`, `EndRunningApp`, `RemoveLegacyDiskSpaceTask` and the whole-script pin. Checkpoint 71 named one too few.
+  - **Installed app:** growth snapshot of 08:30 fine; tasks, entries, program files and settings at 08:19 the same as before the incident.
+  - **Scratch:** this morning's 13 test folders checked and deleted, about 5.6 GiB.
+  - **#344** open, clean, not merged yet.
+
+- **1 Jan 09:45, checkpoint 73.**
+  - **#345 on top of #344, full suite:** 6,060 of 6,060 run, 6,008 passed, 52 skipped, 0 failed. Tree `49a2b63`. After the owner's merge of #344, bring #345 up to date and compare the tree of its tip: the same tree needs no second suite, a different one does. CI, ready, gate and merge still follow.
+  - **Number corrected:** the private merge had 6,174 passed, not 6,171; the three time-budget tests run separately and were left out.
+  - **Installed app:** disk check of 09:00 fine. **#344** open and clean.
+
+- **1 Jan 10:22, checkpoint 74, the review pack checked as an instruction.**
+  - Every path that both packs tell the owner to open or run exists; paths with an excluded name were not looked at. The two scripts to run have no syntax error (not run). The setup files of builds 21 and 22 match their checksums and name the right commits.
+  - The test Setup the owner is asked to start as administrator has a made-up name and its own app ID, and it refuses before it writes anything. Checked because of this morning's incident.
+  - Private copy: one outdated sentence about #344 corrected.
+  - **#344** open and clean.
+
+- **1 Jan 11:58, checkpoint 75, one more test for the worktree restore (tests only).**
+  - **Gap:** a restore compares the repository's entry right before it puts the folder's git pointer back. No test failed without that comparison, because the one after it cleans up. In between, git in the folder would have used another worktree's entry.
+  - **Branch `test/pointer-after-proof`** = `db7a57c`, two commits on top of #344 (`2f22edd`). One test with two cases.
+  - **Planted faults, VERIFIED:** comparison removed, and comparison moved ahead of the copy. Each time only the two new cases fail; the other 42 tests of the file pass. Without a fault: 44 passed.
+  - **Two independent reviews.** The first looked at the first version (`b978149`): no defect, but the entry changed hands too early in one case. Changed, and the running suite stopped and started again. The second looked at `db7a57c`: nothing to change.
+  - **Full suite** on `db7a57c` on top of #344 and #345: 6,062 of 6,062 run, 6,010 passed, 52 skipped, 0 failed; tree `80eced6b4c9a8b45f6aec15698b227cf2614c517`. VERIFIED.
+  - **No PR yet:** it would show all of #344. Opened after the merge of #344; still to do then: CI and the gate.
+  - **For the hardening list (release PR, restore path), BELIEVED, from a review:** if somebody changes the repository's entry by hand in the moment between our look and our copy, our copy could add files that the other worktree's entry does not have. It never writes over a file.
+  - My own test folders of this hour (8, about 3.9 GiB) checked, then deleted separately.
+  - **#344** open and clean; 08:30 and 09:00 runs of the installed app fine; C: 221 GiB free.
+
+- **1 Jan 12:28, checkpoint 76, the restore's ownership comparison looked at in halves (nothing changed).**
+  - Question left by a review: does a test notice when only the owner, or only the checked-out commit, of a worktree's entry is compared?
+  - **VERIFIED, yes.** Three planted faults on top of #344, #345 and `test/pointer-after-proof`, 147 tests in three files: owner only, 1 fails; commit only, 2 fail; no comparison after the pointer is back, 2 fail. Without a fault all 147 pass. No new test needed.
+  - My four test folders checked, then deleted separately.
+  - **#344** open and clean.
+
+- **1 Jan 13:22, checkpoint 77, midday runs and the tray.**
+  - Growth snapshot 12:30 and disk check 13:00, started by Windows in build 22: result 0 for both. VERIFIED.
+  - **Tray after 13 hours:** 19.4 MB private (limit 25), 183 handles, 1.5 s of processor time. Its working set is 50 MB; that includes memory shared with Windows and has no limit. VERIFIED.
+  - Review pack: these runs and today's disk figures.
+  - **#344** open and clean; #338's CI was green on `12a998d`, this push starts it again. C: 220 GiB free.
+
+- **1 Jan 14:20, checkpoint 78, the owner's step "widen your exclusion names" tried on a copy.**
+  - The edit from the pack and six likely slips, on a scratch copy of the installed config, with the code of build 22 (`529ac56`) and of #344. Paths compared as text only, no folder opened; the installed file was only read. Both versions give the same results. VERIFIED.
+  - **As written it works:** 11 names, all nine protected spellings covered, the one unrelated folder not.
+  - **Slips:** curly quotes, a missing comma, a lost bracket, text after the bracket, or a file saved with a byte order mark: the file is refused with an error. An edit in the commented example line loads and changes nothing, without a word.
+  - The pack's step now says which line, makes a copy first, and ends with a check by me.
+  - **#344** open and clean; #338's CI was green on `4dfc041`.
+
+- **1 Jan 15:20, checkpoint 79, the whole review pack proofread.**
+  - Corrected after a look at GitHub: #322 and #324 were missing in "What shipped", an empty line broke that table, #316 was merged on 30 December at 00:50 IST (not the 29th), the `Test-Path` gap in the smoke guard's test is closed in #344, and the install of build 22 was missing in one decision. VERIFIED.
+  - A line at the top now points to what the owner has to do.
+  - **#344** open and clean; #338's CI was green on `d894794`. C: 220 GiB free.
+
+- **1 Jan 17:05, checkpoint 80, the review pack is complete.**
+  - The runs of 16:30 (growth) and 17:00 (disk check) ended well, in the app's own records. Tray: 19.0 MB of its own memory, 183 handles. VERIFIED.
+  - **Next weekly clean:** the run of 27 Dec, 10:00 deleted nothing because a full run was less than six days old (`FULL_RUN_MAX_AGE`). The next full run is on 3 Jan, 10:00, **or three minutes after the first Windows sign-in after 1 Jan, 17:15**, because the task has a sign-in trigger as well; build 22 stops itself at 38 minutes. VERIFIED in the state file, the code and the task. The measurement for rows 17 and 32 of the beta list is the first full run after that time, whichever it is.
+  - **#344** open and clean, not merged yet; #343 and #345 green; #338 was green (6 of 6) on `5f848ad`. C: 219.5 GiB free, D: 1,304 GiB.
+
+- **1 Jan 19:32, checkpoint 81, a new block of nine items started at 18:50.**
+  - **MERGE LOG:** #344 (`3cfaad9`, GG, 1 Jan 18:46, a merge commit; contains #343). Its tree is the tested one.
+  - **Installer incident of 1 Jan, cause (VERIFIED):** the AppId separates only the uninstall record, the folder only the program files. Everything else (sign-in entry, both links, shortcuts, tasks, notification sender, tray window) is addressed by the product NAME, and the test tool changed the name in the script's text but not in the generated names file. **Fix:** `fix/test-builds-cannot-address-the-app` (`d1aa062`): all of it follows from the name; the compiler refuses a mix, refuses the real app's installer outside `build_installer.ps1`, and refuses a test build without its Windows-account question. For the real product the compiler sees the same 582 of 582 lines. 24 of 24 planted faults caught. First review and data-safety pass done and answered; second review and full suite running. Goes into the release PR.
+  - **No test install in GG's account.** The separate account `ReclaimSmokeTest` exists, but its saved credential no longer works (VERIFIED): GG has to set a password once.
+  - **Weekly clean, dry run on build 22's source:** 125.3 s, deletes nothing (limit 2,280 s). The real run is due 3 Jan 10:00 or at the next Windows sign-in.
+  - **Hand tests on build 22: done by the session, 1 Jan 19:08 to 19:17,** pictures in `D:\reclaim-build\handtest22`. Tray, menu, dashboard, One-click clean (0 deletions: the clean's audit log is byte for byte the same), pause, weekly clean on again (next run 3 Jan 10:00), both notifications. **Found:** after the tray paused the weekly clean, Settings still showed "on" and the next click switched it the wrong way. Cause (VERIFIED in the code and the log): the tray writes `config.toml` in its own process, the dashboard server answers from the copy it loaded at its start. Exclusions added from outside are missed the same way; fixed with the Settings work (ADR-0059). The checklist's "without a Snooze button" was wrong: the button has been there since #38.
+  - **C: lost 14.2 GiB between 31 Dec 20:30 and 1 Jan 16:30:** 8.2 GiB are new files still there, mostly from development sessions; the rest was deleted since. The app's own report names none of it, a defect: each folder is measured about every 40 hours, the report wants two samples a day apart. Fix next.
+
+- **1 Jan 19:43.** Main CI is green on `3cfaad9` (ci, eval, scale-nightly). Full suite on `d1aa062`: running, one failure so far. #345: waiting for CI.
+  - **The 44 `garbage-*` folders (0.8 MB, in pytest's own temp folder):** 43 are proven to be this repository's test output, none could be deleted: each holds a folder the scale test had made unreadable, and only an administrator can undo that. The 44th holds test names nobody can trace. The test was changed on 30 Dec; no new ones appear.
+  - **Text B (old 1.3.0 release) corrected:** 1.3.0 does check its safety rules again before a permanent delete; what it lacks is leaving a changed file alone and the check after the delete.
+  - **Next:** exclusions in Settings (design: ADR-0059), then the growth report's missing attribution.
+
+- **1 Jan 20:09.** #345 MERGED (`901e9ed`; tests and lint only, all gates passed).
+  - **Installer guard:** the full suite on `d1aa062` ended with 1 failure of 6,078 (a test that forbids spelling out the product name; the new code does so on purpose and is now a listed exception). The second review also found hand-altered scripts that still compiled. Fixed in `1761d5f`: the check is a file of its own (`packaging/which_product.iss`), included after `[Setup]` and as the last line. 33 of 33 planted faults caught. Full suite and a third look at that commit: running. Goes into the release PR.
+  - **#346 opened** (one more restore test). Its tree with today's main is `80eced6`, the one that already passed the full suite (6,010 passed, 52 skipped, 0 failed). Waiting for CI; then #338.
+  - **Growth report, cause measured** on the stored snapshots of the last 10 days (36 snapshots, none complete): 0 of 1,515 folders can be used for the 1-day figure at the moment; the time between two full measurements of a folder is 40.0 h (median), the report allows at most 30 h. Six containers (`C:\Users`, `AppData`, the projects folder, `Temp`, `C:\Windows`, `D:\reclaim-build`) never finished and each try uses up the rest of that snapshot's time. VERIFIED.
+
+- **1 Jan 21:02.** #346 MERGED (one restore test; all gates passed). The hourly heartbeat of the autonomous run ended at 21:00 as ordered; the work on GG's nine points goes on.
+  - **Installer guard:** full suite on `1761d5f`: 6,084 of 6,084 run, 6,032 passed, 52 skipped, 0 failed. Third review: nothing changes for a real user in install, upgrade or uninstall. Its three points about the build script are fixed in `0cda2a4` (the check runs before anything is removed, a test runs it in PowerShell, a test build is called `testbuild-setup.exe`; 4 of 4 planted faults caught). Not yet run in full: `0cda2a4`; that happens on the release branch.
+  - **Exclusions in Settings:** being built on `feat/exclusions-in-settings` (ADR-0059).
+  - **Growth report, folder times measured** (read-only, low priority): 217 folders took 894 s, the 20 largest hold 88% of the measured size. The app has 120 s every 4 hours, so a full round cannot be had within a day. Splitting the containers is needed but not enough; the rest is being timed.
+  - **Worktree restore, what is left:** the user is not told when a folder comes back without git (log only), and "Restore batch" is greyed out then, although another try would help. Next after the exclusions.
+  - **Deleted (own output, checked first):** the test folders of the two full suites of today, 211,194 files, 7.9 GB, in `D:\reclaim-build\tmp`.
+
+- **1 Jan 22:50.** Exclusions in Settings: built, and the first review says NOT safe to release yet. Growth report: fixed on its branch, being measured.
+  - **Exclusions in Settings** (`feat/exclusions-in-settings`, `ffd1a67`, pushed, no PR). Checked in a real browser on a test copy: add, a folder name with brackets, already covered, refused folders, remove with a question, a broken settings file (scan and clean refused, works again after the repair without a restart), narrow and light. New: a button in Simple mode, which has no Settings tab. 182 page tests passed.
+  - **First independent review of it: 11 findings, 9 reproduced.** The worst: "delete old copy" and a permanent delete of one folder go on after the folder was excluded; a second exclusion during the same batch is ignored; a scan in another process puts the rows back; a short race at the start of a clean. 18 of 33 planted faults were missed. All are being fixed, each reproduction becomes a test; then a second review, a data-safety pass and the full suite. Nothing of this is in main or installed.
+  - **Growth report** (`fix/growth-over-each-folders-own-period`, `2efc2de`, local, ADR-0060): folders that never finish are measured in parts, a third of the time goes to the folders that change most, and folders without a figure for the day are listed apart with their own dates. 32 new tests. A run of 14 snapshots over the real folders, into a copy of the store, is in progress.
+  - **#338** fails the size gate (799 lines), so it goes into the release PR.
+  - **Rule slip of a review agent (read-only):** it searched for a program folder from `/` in Git Bash. That covers the Git program folder and `%TEMP%` to a depth of 7 (checked: `/` does not list the drives), so no project folder was reached, but names of temporary folders of the excluded projects may have been listed. Nothing was opened, changed or deleted. The instructions for agents now forbid searches from a root or a profile folder.
+
+- **1 Jan 23:08.** Growth report measured on the real folders; the last part of the worktree restore is built. Both are on their own branches and under a first independent review.
+  - **Growth report** (`fix/growth-over-each-folders-own-period`, `f8bf777`, no PR). 14 snapshots of 120 s over the real folders, into a copy of the store (`D:\reclaim-build\tmp\growthfix\out\rounds.log`, code `2efc2de`): folders with a figure for the last day went from 0 of 1,511 to 1,229 of 1,748, another 493 get one over their own period (1,455 before, which the old report never showed), and the median time between two full sizes fell from 44 h to 24 h. 0 excluded names stored. The rounds ran one after the other with made-up times, so the sizes in that copy say nothing about growth; the coverage does.
+  - **Worktree restore** (`fix/say-when-git-is-not-connected`, `d0555b5`, no PR): when a folder comes back and git cannot be connected, the undo command, the API and the page now say so, and "Connect git again" stays available (the button was greyed out before). A worktree whose git works is never touched a second time. Tests: 153 in the three worktree files (one test had a mistake of its own and passes since), 7 of them new.
+  - **Exclusions in Settings:** the eleven findings are still being fixed in the work tree.
+
+- **1 Jan 23:21.** Reviewer notes on the interim report taken in. Three corrections.
+  - **Agents ran side by side:** the helper fixing the exclusions and the first reviews of the growth report and of the worktree restore ran at the same time from about 23:10 to 23:20. Both reviews are stopped without a result; from now on one agent at a time, the helper first.
+  - **Test account:** the saved credential does not work. One try of `runas /savecred` at 23:20 asked for a password and started nothing. Windows lists a saved entry, but the account's password was last set on 23 Aug 2026 and expired on 4 Oct 2026, and its last sign-in is 26 Aug. No test install happens until the account works.
+  - **Weekly clean, build 22:** the dry run took 125 s (it deletes nothing). Its 11.9 GB is an upper limit and not a forecast: for `pip`, `npm` and `uv` a dry run counts the whole cache. On 26 December `uv` held 3.7 GB and freed 0.21, `npm` held 3.4 and freed 1.65. That run kept no time per step, so whether the real run stays under 38 minutes is not proven; build 22 does record it. If it stops itself, the steps it did not finish are tried again at the next sign-in.
+  - **Growth report on the copy of the store** (newest snapshot 1 Jan 16:30): C: +14.2 GiB since 31 Dec 20:30. The fixed report lists 9.3 GiB of growth over the folders' own periods, but its two largest rows end on 31 Dec, before or as the drop began, so it does not explain the drop by itself. The list of new files does, for 8.2 GiB.
+
+- **2 Jan 00:48.** Exclusions in Settings: the ten findings of the first review are fixed on `feat/exclusions-in-settings` (`a7ba7b7`, pushed, no PR). NOT ready: second review, data-safety pass and full suite are still to come.
+  - Checks so far, by the helper on `1265154`: 3,211 tests of the affected files passed, 29 skipped; 184 page tests passed; all 33 planted faults of the first reviewer and 17 new ones caught.
+  - Found while reading the change: a helper function had been put between the cache and the function it belongs to, so every look at a path worked each pattern out again (10.7 instead of 0.18 microseconds). No wrong result. Fixed in `a7ba7b7` with a test; 163 tests of the three files around it passed.
+  - Behaviour to know: a folder name typed with a space at its end is refused with a message; a permanent delete and a move stop when any folder is added to the exclusions; a move that has already renamed the folder is finished.
+  - Open: a picture of the "Scan cancelled" text, which now says when a change of the exclusions was the reason.
+  - The second review started at 00:50, alone. Next, one after the other: data-safety pass, review of the worktree restore, review of the growth report.
+
+- **2 Jan 01:23.** Second review of the exclusions in Settings (`a7ba7b7`): **NOT SAFE**. I checked the four main points in the code; they are right. Being fixed on the same branch.
+  - High: Apply removes the vault copy of a large rebuildable folder (from 1 GB) without looking at the exclusions again, and `purge --apply` never looks again. In both, the vault copy is the only copy.
+  - Medium: a slow move to the vault on another drive goes on after the exclusion (nothing lost, restorable); "already excluded" can rest on a link that is removed later.
+  - Lower: one excluded item blocks the whole `purge`; duplicate check, AI start and growth snapshot can read on with the old list; a folder named like `%NAME%` can cover another one.
+  - Of 44 new planted faults 21 were caught and 23 missed: 19 need a test, 4 change nothing that matters.
+  - Of the first review's ten fixed findings, nine hold; number 5 (a permanent delete stops inside a folder) held only for one of the two routes.
+  - No deadlock and no lost exclusion found (80 writes by two processes, 0 lost). For users without exclusions no changed result was found.
+  - Picture of a scan stopped by a new exclusion added (`9f1a362`): real run on made-up folders, one row left in the index for the folder.
+
+- **2 Jan 04:41.** Exclusions in Settings: the second review's findings are fixed (`10ed68b` to `91db44d`, main merged in as `1ace4df`, pushed). I read every source change. **Not ready:** full suite (verify01j) running, third review with the data-safety pass still to come.
+  - Both permanent deletes of vault copies (the purge right after an Apply, and `reclaim purge --apply`) now look at the exclusions before each item and before each file in it. ADR-0059 lists every caller that removes files and says which of them look.
+  - A purge that ends part-way is recorded: undo and the vault list say how much is gone.
+  - A copy to another drive stops and takes its unfinished copy away; the source is untouched.
+  - `reclaim purge` keeps an excluded item and purges the rest (before: the whole run was refused).
+  - Helper's figures: 124 planted faults, 116 caught at once, 8 missed, all 8 caught after new or tighter tests. 5,349 passed and 117 failed in 209 files; the failures came from one fault in its own last-but-one fix. After the fix it reran those 13 files and the new test file (434 passed), **not the other files**; verify01j covers them.
+  - It had also brought in, found and fixed a deadlock (warm-up against an addition).
+  - This push is late: it was due at 03:25.
+
+- **2 Jan 05:05.** Full suite verify01j on the exclusions branch (`1ace4df`): 6,274 run, 6,221 passed, 53 skipped, 0 failed, rc 0 (`tmp/v01j/par.txt`, `bud.txt`). Third review with the data-safety pass started, as the only helper.
+  - The ADR's table of who removes files covers three functions only. It leaves out the weekly clean's own removal, parts of relocation and the Recycle Bin call; the reviewer checks each.
+  - Trial merge: the worktree-restore branch conflicts in four files (`executor.py`, `schemas.py`, `service.py`, `app.js`), the growth branch in two (`growth.py`, the ADR list). To be resolved on the release branch, then reviewed and tested there.
+
+- **2 Jan 06:19.** Third review of the exclusions in Settings, with the data-safety pass (`1ace4df`): **NOT SAFE**, for one defect, which I confirmed in the code. Being fixed by me (no helper running).
+  - High: adding a link (junction) that lies inside an already excluded folder answered "already excluded". Where the link leads was not looked at, so those files stayed open to a scan and a clean. In the reviewer's run on made-up files a permanent delete removed all three. Removing a link whose parent stays excluded hid the same thing.
+  - Medium, nothing lost: a stopped copy to another drive that could not be taken away was not reported.
+  - Low: a crash between two lines of the vault record made a part-purged copy look whole; a wrong "no permission" message in a rare case; a growth snapshot did not stop when the settings file vanished at one moment.
+  - 53 new planted faults: 28 caught, 25 missed, none proven harmless. Tests are being added.
+  - Held up: no deadlock in 45 s of mixed load; nothing that is protected can be purged; no slowdown; an older build still honours every exclusion, except where a link with `%` in its name leads.
+  - Repeats of earlier finding: this is the second time that "already excluded" was wrong because of a link.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
@@ -965,7 +1332,8 @@ VERIFIED = command run this session; BELIEVED = inferred.
 
 ### WHEN GG HAS TIME (top of list, per 2026-10-08 steering)
 1. **Excluded projects' transient scratch is the main disk consumer -- decide whether CC may clear finished sessions' scratch for those projects.**
-   Sizes (VERIFIED, first sampler pass 10:50-10:59 IST, `%TEMP%eclaim_soak6-10-08-attrib\sizes.csv`): `%TEMP%\claude\` fr-en-transformer 10.21 GB,
+   Sizes (VERIFIED, first sampler pass 10:50-10:59 IST, `%TEMP%
+eclaim_soak6-10-08-attrib\sizes.csv`): `%TEMP%\claude\` fr-en-transformer 10.21 GB,
    shipdoc-extract 6.52 GB, intent-router 6.18 GB = **22.9 GB**. For comparison NON-excluded: gold-rate-tracker 17.39 GB, review-iq 8.47 GB, gg-portfolio 6.12 GB,
    triage-iq 5.92 GB. I touched none of them (observation only; hard exclusion stands until you decide).
 2. **GG MERGE BATCH** (block below, unchanged: #140, #143, #145, #144, #142, #138, #151, #150, in that order, with retargeting steps).
@@ -980,12 +1348,15 @@ VERIFIED = command run this session; BELIEVED = inferred.
 alternated pass/fail on identical code (main pass/fail, integration fail/pass) -> load noise, BELIEVED; NOT yet seen passing on a quiet machine.
 
 ### Disk plan (replaces "25 GB or no build")
-- Volume D: has 1,767 GB free (VERIFIED `Get-PSDrive`). The Nuitka build dir is now on D: (`reclaim-wt-intnext\packaginguild` is a junction to `D:eclaim-builduild`,
-  holding the build venv, `.build`, `.dist`), and `NUITKA_CACHE_DIR=D:eclaim-build
+- Volume D: has 1,767 GB free (VERIFIED `Get-PSDrive`). The Nuitka build dir is now on D: (`reclaim-wt-intnext\packaginguild` is a junction to `D:
+eclaim-builduild`,
+  holding the build venv, `.build`, `.dist`), and `NUITKA_CACHE_DIR=D:
+eclaim-build
 uitka-cache` (copy of the 1.4 GB C: cache; the C: copy is left in place). Only the installer
   output and the install land on C:. Note: ccache keys may miss because the build path changed (BELIEVED) -> possibly a cold build (the last cold one took 292 min).
 - Start rule (steering): free C: >= 2x measured peak (~12 GB) with a watchdog, abort < 4 GB. Free was 10.0 GB at start; with the build on D: the C: footprint is the
-  installer + temp, so I started at 10.0 GB and let the watchdog (`D:eclaim-build\watchdog.csv`, 30 s samples, aborts and removes its own partial output below 4 GB)
+  installer + temp, so I started at 10.0 GB and let the watchdog (`D:
+eclaim-build\watchdog.csv`, 30 s samples, aborts and removes its own partial output below 4 GB)
   protect C:. Actual peak footprint is recorded there and will be reported at the end.
 - `uv cache prune` poller (15 min, 24 h): it got the lock on the first try: removed 5,335 files, 229.3 MiB (free 9.93 -> 9.98 GB). Poller finished.
 - Attribution sampler (5 min target, 24 h): first pass took 572 s (the profile walk is slow), so the real period is ~10 min. Top consumers so far (VERIFIED): .cache 186.6 GB,
