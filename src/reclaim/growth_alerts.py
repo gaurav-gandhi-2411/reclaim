@@ -36,7 +36,7 @@ def open_index_read_only(index_path: Path) -> ScanIndex | None:
 
 
 # Windows stops the task after 15 minutes: this, the index step's 4 and the waits have to fit.
-_MAX_WALK_S = 480.0
+_MAX_WALK_S = growth.MAX_WALK_S
 _LAST_SAVE_WAIT_S = 30.0  # everything is measured by then, so it is worth a wait
 
 
@@ -84,8 +84,9 @@ def scheduled_snapshot(
             snap = collect(
                 env,
                 last_seen=store.last_seen(),
-                cut_off=store.cut_off_counts(),
+                cut_off=store.cut_offs(min(config.growth.budget_seconds, _MAX_WALK_S)),
                 changes=growth.last_changes(store.load_series()),
+                known=store.known_keys(),
                 index=index,
                 budget_s=min(config.growth.budget_seconds, _MAX_WALK_S),
                 budget_entries=config.growth.budget_entries,

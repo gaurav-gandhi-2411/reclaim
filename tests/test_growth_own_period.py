@@ -70,6 +70,7 @@ class Rounds:
     def __init__(self, tmp: Path, disk: Disk, env: Environment, entries: int) -> None:
         self.store = GrowthStore(tmp / "growth.sqlite3")
         self.disk, self.env, self.entries, self.t = disk, env, entries, NOW
+        self.clock = lambda: 0.0
 
     def take(self, times: int = 1) -> growth.Snapshot:
         for _ in range(times):
@@ -77,9 +78,11 @@ class Rounds:
             snap = collect_snapshot(
                 self.env,
                 last_seen=self.store.last_seen(),
-                cut_off=self.store.cut_off_counts(),
+                cut_off=self.store.cut_offs(120.0),
                 changes=growth.last_changes(self.store.load_series()),
-                budget_s=1e9,
+                known=self.store.known_keys(),
+                budget_s=120.0,
+                clock=self.clock,
                 budget_entries=self.entries,
                 now=lambda: self.t,
                 list_fn=self.disk,
@@ -194,6 +197,7 @@ def test_a_folder_with_very_many_subfolders_gets_no_key_for_each(tmp_path: Path)
     r.take(4)
     with GrowthStore(tmp_path / "growth.sqlite3") as store:
         keys = {os.path.basename(p) for p in store.last_seen()}
+        assert {os.path.basename(p) for p in store.known_keys()} == keys
     assert keys == {"big", "*", tmp_path.name.lower(), tmp_path.name.lower() + "|total"}
 
 
@@ -208,7 +212,7 @@ def test_a_folder_that_can_neither_be_finished_nor_split_waits_a_week(tmp_path: 
     for _ in range(40):
         snap = r.take()
         cut.append(any(m.partial for m in snap.sizes))
-    assert cut[:4].count(True) >= 3  # twice as a whole, then the rest
+    assert cut[:4].count(True) >= 2  # once as a whole, then the rest
     assert not any(cut[6:40])  # less than a week of snapshots
     assert not snap.complete  # it is missing, and the snapshot says so
     assert any(any(m.partial for m in r.take().sizes) for _ in range(8))  # then once more
@@ -249,7 +253,8 @@ def test_every_snapshot_is_told_what_the_store_knows(
         args = ["growth", "--config", str(config), "--db", str(db), "snapshot"]
         assert cli.main([*args, "--index", str(tmp_path / "none.sqlite3")]) == 0
     key = growth.norm(path)
-    assert (told["cut_off"], told["changes"]) == ({key: 2}, {key: moved})
+    assert (told["cut_off"], told["changes"]) == ({key: growth.GO_FIRST}, {key: moved})
+    assert told["known"] == {key: Root(path, "toplevel", "moved")}
     assert told["last_seen"] == {key: NOW + 12 * H}
 
 
@@ -263,6 +268,255 @@ def test_an_unreadable_part_does_not_hold_back_the_rest(tmp_path: Path) -> None:
     sizes = r.sizes()
     assert sizes["big/*"] == 7
     assert "big/locked" not in sizes  # no figure is not a figure of zero
+
+
+def test_an_unreadable_part_is_no_reason_to_call_every_snapshot_incomplete(
+    tmp_path: Path,
+) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    disk.files["big/locked/f"] = 99
+    disk.unreadable.add("big/locked")
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)
+    r.take(14)
+    r.entries = 10_000
+    assert r.take(3).complete
+
+
+def test_a_split_folder_with_a_new_subfolder_every_time_is_measured_all_the_same(
+    tmp_path: Path,
+) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)
+    for i in range(20):
+        disk.files[f"big/new{i}/f"] = 1
+        r.take()
+    parts = {p for p in r.store.known_keys() if "big" in p.replace(str(tmp_path).lower(), "")}
+    assert len(parts) <= 12  # the first ones, the rest, and the folder itself
+    (rest,) = (ks for p, ks in r.store.load_series().items() if p.endswith("*"))
+    assert len(rest.points) >= 3
+
+
+@pytest.mark.parametrize("gone", ["p0", "p1"])
+def test_a_part_that_was_renamed_is_not_growth(tmp_path: Path, gone: str) -> None:
+    disk = Disk(tmp_path)
+    total = _big(disk, "big")
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)
+    r.take(14)
+    before = r.sizes()
+    for name in [n for n in disk.files if n.startswith(f"big/{gone}/")]:
+        disk.files[name.replace(gone, "renamed")] = disk.files.pop(name)
+    disk.files["big/honest"] = 11
+    r.take(12)
+    after = r.sizes()
+    assert after[f"big/{gone}"] == 0
+    assert after["big/*"] - before["big/*"] == before[f"big/{gone}"] + 11
+    assert sum(after.values()) == total + 11
+    series = r.store.load_series()
+    rest = next(p for p in series if p.endswith("*"))
+    for window in (48 * H, 72 * H):
+        report = growth.growth_report(series, window, r.t, 1e9, 1e9)
+        assert next(x.growth for x in report.rows if x.path == rest) == 11
+    (older,) = growth.older_growth(series, 48 * H, r.t, -1e9, -1e9)
+    assert (older.row.path, older.row.growth) == (rest, 11)
+
+
+def test_only_what_went_away_within_the_period_is_taken_off_the_rest() -> None:
+    """`x` went away 60 h ago: before the rest was measured for the first time."""
+    part = [_ks("C:\\a\\x", (90, 7), (60, 0), (2, 0), kind="part")]
+    for hours, grew in ((50, 4.0), (70, -3.0)):
+        rest = _ks("C:\\a\\*", (hours, 1), (2, 5), kind="part")
+        series = dict([*part, rest])
+        rows = growth.growth_report(series, 48 * H, NOW, 1e9, 1e9).rows
+        assert {r.path: r.growth / GIB for r in rows}["C:\\a\\*"] == grew
+
+
+def test_a_part_measured_in_the_snapshot_that_divides_is_stored_as_measured(
+    tmp_path: Path,
+) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)
+    while not any(p.endswith("*") for p in r.store.known_keys()):
+        snap = r.take()
+    paths = [m.root.path for m in snap.sizes]
+    assert len(paths) == len(set(paths))
+    assert any(m.root.kind == "part" and not m.partial and m.bytes for m in snap.sizes)
+
+
+def test_parts_of_a_drive_that_is_away_are_not_gone(tmp_path: Path) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)
+    r.take(14)
+    before = r.sizes()
+    files, disk.files = disk.files, {"other/f": 1}
+    # the folder itself is still planned: its listing is what fails
+    r.env = _env(tmp_path, cache_paths=[str(tmp_path / "big")])
+    r.take(6)
+    assert {k: v for k, v in r.sizes().items() if k != "other"} == before
+    disk.files = files
+    disk.unreadable.add("big")  # nothing can be said about what is in it
+    del disk.files["big/p0/d0/f"]
+    r.take(6)
+    assert r.sizes()["big/p1"] == before["big/p1"]
+
+
+def test_what_the_parts_are_is_decided_once_also_with_very_many_subfolders(
+    tmp_path: Path,
+) -> None:
+    """As in Temp: hundreds of subfolders, and one of them holds folders measured on their own."""
+    disk = Disk(tmp_path)
+    for i in range(growth._PARTS_MAX + 20):
+        disk.files[f"temp/t{i}/f"] = 1
+    for i in range(100):
+        disk.files[f"temp/claude/proj/s1/d{i}/f"] = 1
+    disk.files["temp/claude/proj/note"] = 4
+    env = _env(tmp_path, temp=tmp_path / "temp")
+    r = Rounds(tmp_path, disk, env, entries=720)  # enough for the rest, not for all of it
+    seen: list[dict[str, int]] = []
+    for _ in range(20):
+        r.take()
+        seen.append({k: v for k, v in r.sizes().items() if k.startswith("temp/")})
+    assert seen[-1]["temp/*"] == growth._PARTS_MAX + 20
+    assert seen[-1]["temp/claude/proj/*"] == 4
+    for path in seen[-1]:
+        assert len({s[path] for s in seen if path in s}) == 1  # no byte ever changes its key
+
+
+def test_a_part_that_cannot_be_read_while_it_is_divided_keeps_its_bytes(tmp_path: Path) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "temp/other")
+    disk.files["temp/claude/proj/s1/f"] = 40
+    disk.files["temp/claude/proj/note"] = 4
+    env = _env(tmp_path, temp=tmp_path / "temp")
+    r = Rounds(tmp_path, disk, env, entries=150)
+    listed = 0
+
+    def once(path: str) -> list[growth.Entry]:
+        nonlocal listed
+        if path.endswith("proj"):  # found as the folder of a session, then not readable
+            listed += 1
+            if listed > 1:
+                raise PermissionError(path)
+        return disk(path)
+
+    while not any(p.endswith("*") for p in r.store.known_keys()):
+        listed = 0
+        divided_now = growth.SPLIT in r.store.cut_offs(120.0).values()
+        r.disk = once if divided_now else disk  # type: ignore[assignment]
+        r.take()
+    r.disk = disk
+    r.take(14)
+    sizes = r.sizes()
+    assert sizes["temp/claude/proj/*"] == 4
+    assert sizes["temp/*"] == 0  # nothing lies directly in it
+
+
+def test_planning_asks_nothing_of_the_disk_for_folders_split_earlier(tmp_path: Path) -> None:
+    disk = Disk(tmp_path)
+    for i in range(3000):
+        disk.files[f"big/d{i}/f"] = 1
+    path = str(tmp_path / "big")
+    rest = Root(path + "\\*", "part", "big (other files)")
+    budget = growth.Budget(1e9, 10**9, lambda: 0.0)
+    walker = growth.Walker(disk, budget, [], reparse_fn=lambda _: False)
+    roots, new, planned = growth._split_cut_off(
+        [Root(path, "toplevel", "big")], walker, {}, {growth.norm(rest.path): rest}
+    )
+    assert (roots, new, planned, disk.listed) == ([rest], [], True, [])
+
+
+def test_planning_stops_when_the_budget_is_used_up(tmp_path: Path) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    path = str(tmp_path / "big")
+    budget = growth.Budget(1e9, 0, lambda: 0.0)
+    walker = growth.Walker(disk, budget, [], reparse_fn=lambda _: False)
+    roots, new, planned = growth._split_cut_off(
+        [Root(path, "toplevel", "big")], walker, {growth.norm(path): growth.SPLIT}, {}
+    )
+    assert ([r.path for r in roots], new, planned, disk.listed) == ([path], [], False, [])
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_an_excluded_folder_is_not_listed_to_split_it(tmp_path: Path, earlier: bool) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    path = str(tmp_path / "big")
+    budget = growth.Budget(1e9, 10**9, lambda: 0.0)
+    walker = growth.Walker(disk, budget, ["**/big"], reparse_fn=lambda _: False)
+    rest = Root(path + "\\*", "part", "big (other files)")
+    known = {growth.norm(rest.path): rest} if earlier else {}
+    _roots, new, _ = growth._split_cut_off(
+        [Root(path, "toplevel", "big")], walker, {growth.norm(path): growth.SPLIT}, known
+    )
+    assert (new, disk.listed, walker.split) == ([], [], set())
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_stored_part_that_is_excluded_now_is_left_out(tmp_path: Path, nested: bool) -> None:
+    disk = Disk(tmp_path)
+    path = str(tmp_path / "big")
+    keys = [
+        Root(path + "\\*", "part", "big (other files)"),
+        Root(path + "\\keep" + ("\\*" if nested else ""), "part", "big\\keep"),
+        Root(path + "\\p", "part", "big\\p"),
+    ]
+    budget = growth.Budget(1e9, 10**9, lambda: 0.0)
+    walker = growth.Walker(disk, budget, ["**/keep"], reparse_fn=lambda _: False)
+    roots, _, _ = growth._split_cut_off(
+        [Root(path, "toplevel", "big")], walker, {}, {growth.norm(r.path): r for r in keys}
+    )
+    assert {r.path for r in roots} == {keys[0].path, keys[2].path}
+
+
+def test_a_part_that_became_a_link_leaves_no_row(tmp_path: Path) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)
+    r.take(10)
+    p0 = str(tmp_path / "big" / "p0")
+    assert "big/p0" in r.sizes()
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(growth, "is_reparse_point", lambda p: growth.norm(p) == growth.norm(p0))
+        for _ in range(6):
+            assert p0 not in [x.root.path for x in r.take().sizes]
+
+
+@pytest.mark.parametrize(
+    ("rows", "state"),
+    [
+        ("f", None),
+        ("fp", "GO_FIRST"),
+        ("fppppppp", "GO_FIRST"),  # finished once, and its turn always came late
+        ("fw", "GO_FIRST"),
+        ("fww", "SPLIT"),
+        ("fwfw", "GO_FIRST"),  # a full measurement starts the count again
+        ("fs", "GO_FIRST"),  # a try of one second, by hand
+        ("fsss", "GO_FIRST"),
+        ("p", "GO_FIRST"),
+        ("w", "SPLIT"),
+        ("pppp", "GO_FIRST"),
+        ("ppppp", "SPLIT"),  # never finished in five turns: a store of an older version
+        ("nnnnnn", None),  # only announced, or not readable
+        ("nnw", "SPLIT"),
+    ],
+)
+def test_when_a_folder_goes_first_and_when_it_is_split(
+    tmp_path: Path, rows: str, state: str | None
+) -> None:
+    kinds = {"f": (False, None), "p": (True, None), "w": (True, 120.0), "s": (True, 1.0)}
+    kinds["n"] = (True, growth._NO_TRY)
+    with GrowthStore(tmp_path / "growth.sqlite3") as store:
+        for i, kind in enumerate(rows):
+            partial, how = kinds[kind]
+            row = growth.Measurement(Root("C:\\a", "toplevel", "a"), 1, partial, how)
+            store.write(growth.Snapshot(NOW + i * 4 * H, 120.0, False, [row]))
+        want = {} if state is None else {"c:\\a": getattr(growth, state)}
+        assert store.cut_offs(120.0) == want
+        assert bool(store.last_seen()) is (set(rows) != {"n"})
 
 
 @pytest.mark.parametrize("pattern", ["**/keep", "{root}/big/keep", "{root}/big/keep/**"])
@@ -308,19 +562,20 @@ def test_a_folder_that_became_a_link_is_not_listed_to_split_it(tmp_path: Path) -
             disk, growth.Budget(1e9, 10**9, lambda: 0.0), [], reparse_fn=lambda _, v=linked: v
         )
         disk.listed.clear()
-        roots, _ = growth._split_cut_off(
-            [Root(path, "toplevel", "big")], walker, {growth.norm(path): 2}, {}
+        roots, new, _ = growth._split_cut_off(
+            [Root(path, "toplevel", "big")], walker, {growth.norm(path): growth.SPLIT}, {}
         )
+        assert bool(new) is not linked
         assert disk.listed == ([] if linked else ["big"])
         assert (path in [r.path for r in roots]) is linked
 
 
 def test_moving_folders_get_a_share_of_every_second_snapshot(tmp_path: Path) -> None:
     disk = Disk(tmp_path)
-    for i in range(12):
-        for d in range(20):
+    for i in range(36):
+        for d in range(6):
             disk.files[f"f{i:02}/d{d}/f"] = 1
-    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)  # three of twelve each time
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=200)  # ten of 36 each time
     r.take(6)
     key = growth.norm(tmp_path / "f07")
 
@@ -337,11 +592,74 @@ def test_moving_folders_get_a_share_of_every_second_snapshot(tmp_path: Path) -> 
         grow()
         r.take()
         seen.append(r.store.last_seen()[key] == r.t)
-    assert seen.count(True) >= 3
+    assert seen.count(True) >= 3, seen
     assert not any(a and b for a, b in pairwise(seen))
     # and nobody else waits for ever
     oldest = min(t for p, t in r.store.last_seen().items() if "f" in os.path.basename(p))
     assert r.t - oldest <= 8 * 4 * H
+
+
+class Slow(Disk):
+    """Listing a top-level folder takes as long as it says; everything else takes no time."""
+
+    def __init__(self, root: Path, seconds: dict[str, float]) -> None:
+        super().__init__(root)
+        self.seconds, self.now = seconds, 0.0
+
+    def __call__(self, path: str) -> list[growth.Entry]:
+        out = super().__call__(path)
+        folder, _, inside = self.listed[-1].partition("/")
+        if inside:  # ten subfolders each
+            self.now += self.seconds.get(folder, 0.0) / 10
+        return out
+
+
+@pytest.mark.parametrize(("movers", "cost"), [(0, 0.0), (2, 60.0), (2, 100.0), (3, 100.0)])
+def test_slow_folders_that_keep_changing_do_not_hold_up_the_others(
+    tmp_path: Path, movers: int, cost: float
+) -> None:
+    """876 s of folders, as on the owner's PC. Each must be measured twice within the 48 h and
+    72 h that the view allows, whatever the slow ones do."""
+    slow = {f"slow{i}": cost for i in range(movers)}
+    quiet = {f"q{i:02}": (876.0 - movers * cost) / 60 for i in range(60)}
+    disk = Slow(tmp_path, {**slow, **quiet})
+    for folder in disk.seconds:
+        for d in range(10):
+            disk.files[f"{folder}/d{d}/f"] = 1
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=10**9)
+    r.clock = lambda: disk.now
+    for _ in range(60):
+        for folder in slow:
+            disk.files[f"{folder}/d0/f"] += 200 * MB
+        r.take()
+    times = {p: [t for t, _ in ks.points] for p, ks in r.store.load_series().items()}
+    for folder in disk.seconds:
+        newest = times[str(tmp_path / folder)]
+        assert r.t - newest[-1] <= growth.OLDER_END_AGE_S, folder
+        assert max(b - a for a, b in pairwise(newest[2:])) <= growth.OLDER_END_AGE_S, folder
+
+
+def test_a_moving_folder_is_stopped_at_its_share_and_keeps_its_ordinary_turn(
+    tmp_path: Path,
+) -> None:
+    disk = Slow(tmp_path, {"m": 50.0, "a": 10.0, "b": 100.0})
+    for folder in disk.seconds:
+        for d in range(10):
+            disk.files[f"{folder}/d{d}/f"] = 1
+    got: dict[str, bool] = {}
+    for last in ({"m": 1.0, "a": 2.0, "b": 3.0}, {"m": 2.0, "a": 1.0, "b": 3.0}):
+        disk.now = 0.0
+        snap = collect_snapshot(
+            _env(tmp_path),
+            last_seen={growth.norm(tmp_path / k): v for k, v in last.items()},
+            changes={growth.norm(tmp_path / "m"): 200 * MB},
+            clock=lambda: disk.now,
+            list_fn=disk,
+            disk_usage=lambda _: (3, 2, 1),
+        )
+        got = {m.root.label: m.partial for m in snap.sizes if m.root.kind == "toplevel"}
+        # 40 s of its 50 are lost, then it gets its turn; it is never stored as cut off
+        assert got == {"m": False, "a": False, "b": True}
 
 
 def test_a_moving_folder_does_not_start_after_its_share() -> None:
@@ -350,11 +668,17 @@ def test_a_moving_folder_does_not_start_after_its_share() -> None:
     moving = [Root(p, "toplevel", p) for p in ("m1", "m2", "m3")]
     others = [Root(p, "toplevel", p) for p in ("a", "m3", "b")]
     order = []
-    clock[0] = 30.0  # the share counts from where its turn starts
-    for root in growth._in_turn(others, moving, {"b": 1}, budget):
+    for root in growth._in_turn(others, moving, {}, budget):
         order.append(root.path)
         clock[0] += 25.0
-    assert order == ["b", "m1", "m2", "a", "m3"]  # 40 s: the third would start at 50
+    assert order == ["m1", "m2", "a", "m3", "b"]  # 40 s: the third would start at 50
+    for seconds, then in ((20.0, ["b", "m1", "a", "m3"]), (41.0, ["b", "a", "m3"])):
+        budget = growth.Budget(120.0, 10**9, lambda: clock[0])
+        order = []
+        for root in growth._in_turn(others, moving, {"b": growth.GO_FIRST}, budget):
+            order.append(root.path)
+            clock[0] += seconds if root.path == "b" else 25.0
+        assert order == then  # what the first one used is taken from the share
 
 
 # ---------------------------------------------------------------- the view
@@ -404,6 +728,20 @@ def test_nested_folders_are_listed_once_and_other_kinds_not_at_all() -> None:
         _ks("C:\\e", (50, 1), (10, 9), kind="excluded"),
         _ks("C:\\o", (50, 1), (10, 9), kind="opaque"),
     ) == {"C:\\a\\b": pytest.approx(3.9)}
+
+
+def test_at_most_ten_of_them_are_listed() -> None:
+    many = [_ks(f"C:\\d{i:02}", (50, 1), (10, 2 + i)) for i in range(14)]
+    assert set(_older(*many)) == {f"C:\\d{i:02}" for i in range(4, 14)}
+
+
+def test_the_rest_of_a_split_folder_is_called_what_it_is(tmp_path: Path) -> None:
+    disk = Disk(tmp_path)
+    _big(disk, "big")
+    r = Rounds(tmp_path, disk, _env(tmp_path), entries=150)
+    r.take(6)
+    labels = {ks.root.label for p, ks in r.store.load_series().items() if "big" in p}
+    assert {"big (other files)", "big\\p0"} <= labels and "big" not in labels
 
 
 def test_longer_periods_never_enter_the_sums() -> None:
@@ -469,7 +807,7 @@ def test_the_command_line_says_the_same(
     args = ["growth", "--config", str(config), "--db", str(tmp_path / "growth.sqlite3")]
     assert cli.main([*args, "report"]) == 0
     text = capsys.readouterr().out
-    assert "measured over a longer time" in text
+    assert "measured over another period" in text
     assert "C:\\late" in text and "secret" not in text
     assert cli.main([*args, "report", "--json"]) == 0
     older = json.loads(capsys.readouterr().out)["older_rows"]

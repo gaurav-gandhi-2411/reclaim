@@ -211,7 +211,7 @@ const OLDER = {
 const olderBox = () => document.getElementById("growth-older");
 const olderRows = () => [...document.querySelectorAll("#growth-older-rows li")];
 
-test("folders measured over a longer time are listed apart, each with its dates", async () => {
+test("folders measured over another period are listed apart, each with its dates", async () => {
   globalThis.fetch = async () => reply({ ...BODY, older_rows: [OLDER] });
   await loadGrowthPanel();
   assert.equal(olderBox().hidden, false);

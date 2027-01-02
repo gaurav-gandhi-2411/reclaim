@@ -36,6 +36,12 @@ regenerable-cache list, in safe mode, without a review step and not through the 
   project. Before, a repository that borrowed an excluded project beside it (not beneath it)
   still had `git rev-list` run in it.
 
+### Fixed
+
+- "What changed" named nothing on a drive that takes longer to measure than one snapshot allows.
+  Folders without a figure for the chosen window are now listed below it, each with the dates it was
+  measured at, and folders that were never finished are measured in parts (ADR-0060).
+
 ## [1.4.0] - unreleased
 
 1.4.0 is everything merged to `main` since v1.3.0, including PR #199 (merged 1 Nov 2026:

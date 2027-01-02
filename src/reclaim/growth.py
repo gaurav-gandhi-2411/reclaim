@@ -13,7 +13,7 @@ import stat
 import statistics
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
@@ -78,9 +78,18 @@ Point = tuple[float, int]  # (unix seconds, bytes)
 # Spec 1.5 window freshness (see AnomalyConfig): 6 h is 1.5x the 4-hourly snapshot cadence.
 DEFAULT_START_SLACK_S = 6 * 3600.0
 DEFAULT_END_AGE_S = 3600.0
-# ADR-0060: a folder cut off this often in a row is measured in parts. The second try starts with
-# the whole budget (see `collect_snapshot`), so two in a row means one snapshot is not enough.
-SPLIT_AFTER_CUT_OFFS = 2
+# ADR-0060, what `GrowthStore.cut_offs` says about a folder whose newest measurement was cut off:
+# its turn may just have come late, so it goes first next time; or one snapshot is not enough.
+GO_FIRST, SPLIT = 1, 2
+# How often in a row a folder that was never finished has to be cut off, wherever its turn came.
+# Needed for stores from before the tries with a whole budget were marked.
+_NEVER_FINISHED = 5
+# A cut-off row has no observation time. Its `observed_at` says how the try went instead: nothing =
+# its turn came late, a number = the seconds it had from the start of a snapshot, 0 = not a try at
+# all (a new key, or a folder that could not be read). Older versions ignore it on such rows, and a
+# column of its own would stop them from writing to the store.
+_NO_TRY = 0.0
+MAX_WALK_S = 480.0  # of the scheduled snapshot, whatever the config says
 # A folder with more subfolders than this is not split into them: that many keys in every snapshot
 # would cost more than they explain.
 _PARTS_MAX = 200
@@ -259,12 +268,19 @@ class Budget:
         self._deadline = clock() + wall_s
         self._max_entries = max_entries
         self.entries = 0
+        self.also_until: Callable[[], bool] | None = None  # a share, while one is being used
 
     def spend(self, entries: int) -> None:
         self.entries += entries
 
     @property
     def exhausted(self) -> bool:
+        """No further folder may be listed in the walk that is going on."""
+        return self.spent or (self.also_until is not None and self.also_until())
+
+    @property
+    def spent(self) -> bool:
+        """The whole snapshot is over, not only a share of it."""
         if self._must_stop is not None and self._must_stop():
             return True
         return self.entries >= self._max_entries or self._clock() >= self._deadline
@@ -330,6 +346,7 @@ class Walker:
         self.marked: set[str] = set()  # norm paths of roots: their totals are memoised
         self.split: set[str] = set()  # norm paths of folders measured in parts
         self.memo: dict[str, int] = {}
+        self._inside: dict[str, set[str] | None] = {}  # what `gone` has listed already
         self.excluded: dict[str, str] = {}  # norm path -> real path, internal only (never stored)
 
     def is_excluded(self, path: str) -> bool:
@@ -387,6 +404,27 @@ class Walker:
                 files.append((name, attrs, size))
         return dirs, files
 
+    def gone(self, path: str) -> bool:
+        """True when this part of a split folder is not there any more, seen in the listing of the
+        folder above it: a drive that is away is not an empty one."""
+        if _is_rest(path):
+            path = os.path.dirname(path)  # noqa: PTH120 -- str paths
+        while norm(up := os.path.dirname(path)) in self.split:  # noqa: PTH120 -- str paths
+            if up not in self._inside:
+                if self.budget.exhausted:
+                    return False
+                try:
+                    self._inside[up] = {norm(full) for _, full in self.children(up)[0]}
+                except FileNotFoundError:
+                    self._inside[up] = None
+                except OSError:
+                    return False
+            inside = self._inside[up]
+            if inside is not None:
+                return norm(path) not in inside
+            path = up
+        return False
+
     def _enter(self, path: str, *, root: bool) -> _Frame:
         try:
             dirs, files = self.children(path)
@@ -403,7 +441,7 @@ class Walker:
         only skips reparse points it meets inside a tree, so the root is checked here, with
         metadata calls only and before anything is listed. For the key of what is left of a split
         folder (`_REST`) the folder is walked without the parts that are roots of their own."""
-        rest = os.path.basename(root) == _REST  # noqa: PTH119 -- str paths
+        rest = _is_rest(root)
         if rest:
             root = os.path.dirname(root)  # noqa: PTH120 -- str paths
         if (cached := self.memo.get(norm(root))) is not None:
@@ -490,65 +528,111 @@ def _plan_roots(env: Environment, walker: Walker) -> tuple[list[Root], list[Meas
 
 
 def _split_cut_off(
-    roots: list[Root], walker: Walker, cut_off: Mapping[str, int], known: Mapping[str, float]
-) -> tuple[list[Root], bool]:
-    """`roots` with every folder that was cut off `SPLIT_AFTER_CUT_OFFS` times in a row replaced by
-    its subfolders plus one key for the rest, and whether all of them could be measured now.
+    roots: list[Root], walker: Walker, cut_off: Mapping[str, int], known: Mapping[str, Root]
+) -> tuple[list[Root], list[Root], bool]:
+    """`(roots, new keys, all planned)`: `roots` with every folder that needs it replaced by its
+    subfolders plus one key for the rest. A subfolder that holds other roots is split at once: as
+    a whole it would count them twice.
 
-    A subfolder that holds other roots is split at once: as a whole it would count them twice.
-    What the parts are is decided once. The rest is first measured after every part has been; from
-    then on a new subfolder counts as rest, so that no byte changes keys and reads as growth."""
+    What the parts are is decided once, in the snapshot that stores the new keys, and read from
+    the store (`known`) ever after: a later new subfolder counts as rest. So no byte changes keys,
+    which would read as growth, and a split folder is not listed again to plan a snapshot."""
     out = {norm(r.path): r for r in roots}
-    all_now = True
+    new: list[Root] = []
+    stored: dict[str, dict[str, Root]] = {}  # split folder -> its parts by path; (rest: its own)
+    for r in known.values():
+        if r.kind == "part":
+            folder = norm(_folder_of(r))
+            if not _is_rest(r.path):
+                stored.setdefault(os.path.dirname(folder), {}).setdefault(folder, r)  # noqa: PTH120
+            elif os.path.dirname(folder) != folder:  # noqa: PTH120 -- str paths
+                stored.setdefault(os.path.dirname(folder), {})[folder] = r  # noqa: PTH120
 
-    def holds_a_root(path: str) -> bool:
-        p = norm(path)
-        return any(key != p and is_within(key, p) for key in out)
+    def rest_of(path: str) -> Root | None:
+        return known.get(norm(os.path.join(path, _REST)))  # noqa: PTH118 -- str paths
 
-    def split(root: Root) -> None:
-        nonlocal all_now
+    def enter(path: str) -> bool:
+        return not walker.is_link(path) and walker.begin(path)
+
+    def as_stored(path: str, rest: Root) -> None:
+        if norm(path) in walker.split or not enter(path):
+            return
+        out.pop(norm(path), None)
+        walker.split.add(norm(path))
+        out[norm(rest.path)] = rest
+        parts = stored.get(norm(path), {}).values()
+        # all checked before going deeper: `enter` makes the next folder the one matched against
+        for part in [p for p in parts if not walker.note_if_excluded(_folder_of(p))]:
+            if _is_rest(part.path):
+                as_stored(_folder_of(part), part)
+            else:
+                out.setdefault(norm(part.path), part)
+
+    def decide(root: Root, holders: set[str], *, nested: bool) -> None:
+        if not enter(root.path):
+            return
         try:
-            if walker.budget.exhausted:
-                all_now = False
-                return
-            if walker.is_link(root.path) or not walker.begin(root.path):
-                return
             dirs, _files = walker.children(root.path)
         except OSError:
-            return
-        rest = Root(os.path.join(root.path, _REST), "part", f"{root.label} (other files)")  # noqa: PTH118
-        decided = norm(rest.path) in known
+            if not nested:
+                return  # stays as it is, and is tried again
+            dirs = []  # its parent is being divided now: what is its own must not wait
         out.pop(norm(root.path), None)
         walker.split.add(norm(root.path))
-        waiting = False
-        if decided or len(dirs) <= _PARTS_MAX:
-            for name, full in dirs:
-                part = Root(full, "part", f"{root.label}\\{name}")
-                if norm(full) in out:
-                    continue
-                # one split earlier stays split, also when the roots inside it are gone
-                if holds_a_root(full) or norm(os.path.join(full, _REST)) in known:  # noqa: PTH118
-                    split(part)
-                elif not decided or norm(full) in known:
-                    out[norm(full)] = part
-                    waiting = waiting or norm(full) not in known
-        if waiting:
-            all_now = False
-        else:
-            out[norm(rest.path)] = rest
+        rest = Root(os.path.join(root.path, _REST), "part", f"{root.label} (other files)")  # noqa: PTH118
+        mine = [rest]
+        for name, full in dirs:
+            key, part = norm(full), Root(full, "part", f"{root.label}\\{name}")
+            if key in out or key in walker.split:
+                continue
+            if (rest_there := rest_of(full)) is not None:
+                as_stored(full, rest_there)
+            elif key in holders:
+                decide(part, holders, nested=True)
+            elif len(dirs) <= _PARTS_MAX:
+                mine.append(part)
+        for part in mine:
+            out[norm(part.path)] = part
+            new.append(part)
 
+    tried: set[str] = set()
     while True:
-        # one that cannot be listed stays as it is; the parts of a split one can be due themselves
         due = [
             r
             for key, r in out.items()
-            if cut_off.get(key, 0) >= SPLIT_AFTER_CUT_OFFS and os.path.basename(r.path) != _REST  # noqa: PTH119 -- str paths
+            if key not in tried
+            and not _is_rest(r.path)
+            and (rest_of(r.path) is not None or cut_off.get(key, 0) >= SPLIT)
         ]
+        if not due:
+            return list(out.values()), new, True
         for root in due:
-            if norm(root.path) in out:
-                split(root)
-        if all(norm(r.path) in out for r in due):
-            return list(out.values()), all_now
+            tried.add(norm(root.path))
+            if (rest := rest_of(root.path)) is not None:
+                as_stored(root.path, rest)
+            elif norm(root.path) in out:
+                if walker.budget.spent:
+                    return list(out.values()), new, False
+                decide(root, _ancestors(out), nested=False)
+
+
+def _is_rest(path: str) -> bool:
+    return os.path.basename(path) == _REST  # noqa: PTH119 -- str paths
+
+
+def _folder_of(root: Root) -> str:
+    """The folder a key stands for; for the rest of a split folder that folder itself."""
+    return os.path.dirname(root.path) if _is_rest(root.path) else root.path  # noqa: PTH120
+
+
+def _ancestors(keys: Iterable[str]) -> set[str]:
+    out: set[str] = set()
+    for key in keys:
+        up = os.path.dirname(key)  # noqa: PTH120 -- str paths
+        while up not in out and up != key:
+            out.add(up)
+            key, up = up, os.path.dirname(up)  # noqa: PTH120 -- str paths
+    return out
 
 
 def _index_aggregates(index: ScanIndex, env: Environment, walker: Walker) -> list[Measurement]:
@@ -578,6 +662,7 @@ def collect_snapshot(
     last_seen: Mapping[str, float] | None = None,
     cut_off: Mapping[str, int] | None = None,
     changes: Mapping[str, int] | None = None,
+    known: Mapping[str, Root] | None = None,
     index: ScanIndex | None = None,
     budget_s: float = 120.0,
     budget_entries: int = 3_000_000,
@@ -592,10 +677,11 @@ def collect_snapshot(
     """One bounded snapshot. Roots are sized stalest-first (never-seen first) under a single
     shared budget; a root cut off by the budget is stored `partial`, roots not reached are
     simply absent (they are first in line next time) and the snapshot is marked incomplete.
-    `cut_off` (how often in a row a root was cut off) and `changes` (its last change in bytes) come
-    from the store: a root cut off once goes first, so that it gets the whole budget; one cut off
-    again is measured in parts; and a third of the budget goes to the roots that changed most, each
-    in every second snapshot at most, so that one slow folder cannot hold up all the others.
+    `cut_off` (see `GrowthStore.cut_offs`), `changes` (a root's last change in bytes) and `known`
+    (every key) come from the store: a root cut off once goes first, so that it gets the whole
+    budget; one that is not finished then either is measured in parts; and at most a third of the
+    budget goes to the roots that changed most, each in every second snapshot at most, so that no
+    slow folder can hold up all the others.
 
     `save` is called with what has been measured so far, the drives' own figures first: a run
     that is killed on a busy machine then leaves an incomplete snapshot instead of none. The
@@ -642,9 +728,11 @@ def collect_snapshot(
     )
     walked, sysfiles = _plan_roots(env, walker)
     cut_off = cut_off or {}
-    walked, all_now = _split_cut_off(walked, walker, cut_off, last_seen)
+    walked, new_parts, planned = _split_cut_off(walked, walker, cut_off, known or {})
+    # Stored before they are measured: these keys are what the folder is divided into from now on.
+    snap.sizes.extend(Measurement(r, 0, True, _NO_TRY) for r in new_parts)
     # else some roots may not even have been found
-    snap.complete = all_now and not budget.exhausted
+    snap.complete = planned and not budget.spent
     walker.marked.update(norm(r.path) for r in walked)
     snap.sizes.extend(sysfiles)
     kind_rank = {"cache": 0, "scratch": 0, "toplevel": 1}
@@ -652,7 +740,7 @@ def collect_snapshot(
     hopeless = {
         r.path
         for r in walked
-        if cut_off.get(norm(r.path), 0) >= SPLIT_AFTER_CUT_OFFS
+        if cut_off.get(norm(r.path), 0) >= SPLIT
         and snap.taken_at - last_seen.get(norm(r.path), 0.0) < _HOPELESS_EVERY_S
     }
     if hopeless:
@@ -666,19 +754,26 @@ def collect_snapshot(
         and last_seen.get(norm(r.path), 0.0) < newest
     ]
     moving.sort(key=lambda r: -(changes or {})[norm(r.path)])
+    went_first = not new_parts  # dividing a folder has used some of the time
     for root in _in_turn(walked, moving, cut_off, budget):
-        if walker.budget.exhausted:
+        if budget.spent:
             snap.complete = False
             break
         try:
             size, complete = walker.total(root.path)
         except OSError as exc:
-            if root.kind == "part" and not isinstance(exc, SkippedRoot):
-                # Tried, no figure: without a row the rest of the split folder would wait for it.
-                snap.sizes.append(Measurement(root, 0, partial=True))
+            missing = root.kind == "part" and isinstance(exc, FileNotFoundError)
+            if missing and walker.gone(root.path):
+                snap.sizes.append(Measurement(root, 0))  # else its bytes would stay counted
             continue  # absent/unreadable root (e.g. a cache this machine does not have)
-        snap.sizes.append(Measurement(root, size, partial=not complete))
-        snap.complete = snap.complete and complete
+        had_it_all, went_first = went_first, False
+        if complete:
+            snap.sizes.append(Measurement(root, size))
+        elif budget.also_until is None:
+            snap.sizes.append(Measurement(root, size, True, budget_s if had_it_all else None))
+            snap.complete = False
+        else:
+            continue  # an extra turn, ended by its share: it still has its ordinary one
         if clock() - saved_at >= _SAVE_EVERY_S:
             save_so_far(STOPPED_WALK)
             saved_at = clock()
@@ -705,6 +800,7 @@ def collect_snapshot(
             stopped.append(_what_the_index_cost(exc))
             row = _excluded_measurement(walker, None, key)
         snap.sizes.append(row)
+    snap.sizes = list({m.root.path: m for m in snap.sizes}.values())  # measured beats announced
     snap.stopped = ", ".join(stopped)
     return drives_only() if must_stop is not None and must_stop() else snap
 
@@ -715,17 +811,27 @@ def _in_turn(
     cut_off: Mapping[str, int],
     budget: Budget,
 ) -> Iterator[Root]:
-    """The order of the walk. Lazy on purpose: how many moving folders fit depends on the clock."""
+    """The order of the walk. Lazy on purpose: how many moving folders fit depends on the clock.
+    While one of them is walked its share is a limit for the walk as well."""
     done: set[str] = set()
-    again = [r for r in stalest_first if cut_off.get(norm(r.path), 0) == 1]
-    for group in (again, moving, stalest_first):
-        enough = budget.share(_MOVING_SHARE) if group is moving and moving else None
-        for root in group:
-            if enough is not None and enough():
-                break
-            if root.path not in done:
-                done.add(root.path)
-                yield root
+    enough = budget.share(_MOVING_SHARE)  # what goes first uses up of it as well
+    first = [r for r in stalest_first if cut_off.get(norm(r.path), 0) >= GO_FIRST]
+    for root in first:
+        done.add(root.path)
+        yield root
+    for root in moving:
+        if enough():
+            break
+        if root.path in done:
+            continue
+        budget.also_until = enough
+        yield root
+        budget.also_until = None
+        if not enough():  # else it may be unfinished; a finished one costs nothing a second time
+            done.add(root.path)
+    for root in stalest_first:
+        if root.path not in done:
+            yield root
 
 
 def _what_the_index_cost(exc: sqlite3.Error) -> str:
@@ -968,20 +1074,38 @@ class GrowthStore:
         """norm path -> time of the latest measurement of any kind (drives stalest-first)."""
         rows = self._conn.execute(
             "SELECT k.path, MAX(s.taken_at) FROM sizes z JOIN keys k ON k.id = z.key_id "
-            "JOIN snapshots s ON s.id = z.snapshot_id GROUP BY k.id"
+            "JOIN snapshots s ON s.id = z.snapshot_id "
+            "WHERE z.partial = 0 OR z.observed_at IS NULL OR z.observed_at != ? GROUP BY k.id",
+            (_NO_TRY,),
         )
         return {norm(p): t for p, t in rows}
 
-    def cut_off_counts(self) -> dict[str, int]:
-        """norm path -> how many of its newest measurements in a row were cut off, if any."""
+    def known_keys(self) -> dict[str, Root]:
+        """norm path -> the key as stored, also one that was never measured."""
+        rows = self._conn.execute("SELECT path, kind, label, project, session FROM keys")
+        return {norm(row[0]): Root(*row) for row in rows if all(isinstance(x, str) for x in row)}
+
+    def cut_offs(self, usual_budget_s: float) -> dict[str, int]:
+        """norm path -> `GO_FIRST` or `SPLIT`, for every folder whose newest measurement was cut
+        off. It is split when it had a whole snapshot of the usual length to itself and was not
+        finished: once if it never was finished, twice if it was (the PC may have been busy)."""
         rows = self._conn.execute(
-            "SELECT k.path, COUNT(*) FROM sizes z JOIN keys k ON k.id = z.key_id "
-            "JOIN snapshots s ON s.id = z.snapshot_id WHERE z.partial = 1 AND s.taken_at > "
+            "SELECT k.path, COUNT(*), SUM(COALESCE(z.observed_at, 0) >= ?), "
+            "EXISTS(SELECT 1 FROM sizes f WHERE f.key_id = k.id AND f.partial = 0) "
+            "FROM sizes z JOIN keys k ON k.id = z.key_id "
+            "JOIN snapshots s ON s.id = z.snapshot_id WHERE z.partial = 1 "
+            "AND (z.observed_at IS NULL OR z.observed_at != ?) AND s.taken_at > "
             "COALESCE((SELECT MAX(s2.taken_at) FROM sizes z2 JOIN snapshots s2 "
             "ON s2.id = z2.snapshot_id WHERE z2.key_id = z.key_id AND z2.partial = 0), -1e18) "
-            "GROUP BY k.id"
+            "GROUP BY k.id",
+            (max(usual_budget_s, 1.0), _NO_TRY),
         )
-        return {norm(p): n for p, n in rows}
+        return {
+            norm(p): SPLIT
+            if whole >= (2 if finished else 1) or (not finished and n >= _NEVER_FINISHED)
+            else GO_FIRST
+            for p, n, whole, finished in rows
+        }
 
     def partial_latest_keys(self) -> set[str]:
         """Paths whose most recent stored measurement was cut off by the budget (a lower bound):
@@ -1132,6 +1256,34 @@ class GrowthReport:
     insufficient_history: int
 
 
+def _emptied_parts(series: Mapping[str, KeySeries]) -> dict[str, list[Point]]:
+    """Key of the rest of a split folder -> when a part of it went away, and how big it was."""
+    by_norm = {norm(p): p for p in series}
+    out: dict[str, list[Point]] = {}
+    for ks in series.values():
+        if ks.root.kind != "part" or len(ks.points) < 2 or ks.points[-1][1] != 0:
+            continue
+        i = len(ks.points) - 1
+        while i > 0 and ks.points[i - 1][1] == 0:
+            i -= 1
+        if i == 0:
+            continue
+        folder = _folder_of(ks.root)
+        while (up := os.path.dirname(folder)) != folder:  # noqa: PTH120 -- str paths
+            folder = up
+            rest = by_norm.get(norm(os.path.join(folder, _REST)))  # noqa: PTH118 -- str paths
+            if rest is not None and series[rest].points and series[rest].points[-1][1] != 0:
+                out.setdefault(rest, []).append((ks.points[i][0], ks.points[i - 1][1]))
+                break
+    return out
+
+
+def _net(growth: int, emptied: Sequence[Point], start: float, end: float) -> int:
+    """Growth of the rest of a split folder, less what its parts lost by going away meanwhile: a
+    part that was renamed comes back as rest, and nothing has grown."""
+    return growth - sum(size for t, size in emptied if start < t <= end)
+
+
 @dataclass(frozen=True)
 class OlderRow:
     """Growth of one folder over its own period, which is not the window's."""
@@ -1170,6 +1322,7 @@ def growth_report(
     volumes: dict[str, tuple[int, float]] = {}  # volume -> (growth, as_of)
     stale_volumes: list[tuple[str, float | None]] = []
     insufficient = 0
+    emptied = _emptied_parts(series)
     for ks in series.values():
         res = window_growth(ks.points, now, window_s, max_start_slack_s, max_end_age_s)
         if res is None:
@@ -1183,8 +1336,10 @@ def growth_report(
             volumes[ks.root.path] = (res[0], end[0] if end else now)
         elif _attributable(ks):
             r = ks.root
+            last = value_at_or_before(ks.points, now) or res[1]
+            grew = _net(res[0], emptied.get(r.path, ()), res[1][0], last[0])
             rows.append(
-                GrowthRow(r.path, r.kind, r.label, r.project, r.session, res[0], ks.points[-1][1])
+                GrowthRow(r.path, r.kind, r.label, r.project, r.session, grew, ks.points[-1][1])
             )
     rows.sort(key=lambda r: -r.growth)
     deltas: list[VolumeDelta] = []
@@ -1244,6 +1399,7 @@ def older_growth(
     two full measurements. For reading only: the periods differ, so these figures are never added
     up, never part of "attributed" and never raise an alert."""
     found: dict[str, OlderRow] = {}
+    emptied = _emptied_parts(series)
     for ks in series.values():
         if not _attributable(ks) or ks.root.kind in ("opaque", "sysfile"):
             continue  # as old as the last scan, or measured in every snapshot anyway
@@ -1256,7 +1412,8 @@ def older_growth(
         if start is None or end[0] - start[0] > window_s + OLDER_EXTRA_S:
             continue
         r = ks.root
-        row = GrowthRow(r.path, r.kind, r.label, r.project, r.session, end[1] - start[1], end[1])
+        grew = _net(end[1] - start[1], emptied.get(r.path, ()), start[0], end[0])
+        row = GrowthRow(r.path, r.kind, r.label, r.project, r.session, grew, end[1])
         found[r.path] = OlderRow(row, start[0], end[0])
     return [found[r.path] for r in contributors([o.row for o in found.values()], OLDER_MAX_ROWS)]
 

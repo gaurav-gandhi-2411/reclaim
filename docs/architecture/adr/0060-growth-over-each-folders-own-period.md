@@ -1,6 +1,7 @@
 # ADR-0060: The growth view compares each folder over the period it was measured
 
-Status: accepted (1 Jan 2027). Changes the view of ADR-0046; the alert and the forecast are untouched.
+Status: accepted (1 Jan 2027, points 3 and 4 reworked 2 Jan after a review). Changes the view of
+ADR-0046. The alert keeps its rules and its moments; its text can name parts. The forecast is untouched.
 
 ## Context
 
@@ -23,21 +24,32 @@ Measured on that PC (build 22, read-only):
    4 h), with both times shown. Limits: newest at most 48 h old, period at most 48 h longer than the
    window. Beyond that: no figure, as before.
 2. **The two kinds are never added up.** "Attributed" and "not attributed" keep counting only folders
-   measured inside the window. The others are listed below, under "Measured over a longer time".
+   measured inside the window. The others are listed below, under "Measured over another period".
+   A folder there can lie inside one that is counted above, so they are not added to it.
 3. **A folder that is never finished is measured in parts.** Cut off once, it goes first in the next
-   snapshot and has the whole budget. Cut off again, it is replaced by its subfolders and one key for
-   the rest, named `<folder>\*`. That name lies inside the folder, so every exclusion that covers the
-   folder covers the rest as well. Subfolders that hold other measured folders are split at once; every
-   byte has one key. What the parts are is decided once: a later new subfolder counts as rest, so that
-   no byte changes keys and reads as growth. A folder with more than 200 subfolders is not split into
-   them; only what is measured on its own is taken out of it. If that cannot be finished either, it is
+   snapshot and has the whole budget. Not finished then either, it is replaced by its subfolders and
+   one key for the rest, named `<folder>\*`. One that was finished earlier gets a second whole try,
+   because the PC may have been busy; a run by hand with a short budget is no whole try. That name
+   lies inside the folder, so every exclusion that covers the folder covers the rest as well.
+   Subfolders that hold other measured folders are split at once; every byte has one key.
+   *What the parts are is decided once*: the snapshot that divides the folder stores the new keys
+   before they are measured, and from then on the store says what the parts are. A later new
+   subfolder counts as rest. A part that is gone is stored as 0 (only when the folder above it could
+   be listed), and its last size is taken off the growth of the rest: a part that was renamed comes
+   back as rest and has not grown. A folder with more than 200 subfolders is not split into them;
+   only what is measured on its own is taken out of it. If the rest cannot be finished either, it is
    tried again a week later: in every round it would only cost a whole snapshot.
-4. **A third of the time goes to what moves:** the folders whose last two sizes differ most (100 MiB or
-   more), each in every second snapshot at most. The rest goes stalest-first as before. More than a
-   third would make the full round longer than the 48 h that point 1 allows.
+4. **At most a third of the time goes to what moves:** the folders whose last two sizes differ most
+   (100 MiB or more), each in every second snapshot at most. The third is a limit for the walk, not
+   only for when one may start; what went first because it was cut off counts towards it. A moving
+   folder stopped by it is not stored as cut off and still has its ordinary turn. The rest goes
+   stalest-first as before. With more than a third the full round would be longer than the 48 h that
+   point 1 allows.
 5. **The budget stays 120 s.** More would be paid by every user's disk, every 4 hours.
 
-On a PC whose folders all fit, nothing is split and nothing changes except point 4's order.
+On a PC whose folders all fit, nothing is split and nothing changes except point 4's order. In a
+history from before this change the tries with a whole budget are not marked: there a folder that
+was never finished in five turns is split at once (six on the PC above), all others get their try.
 Exclusions are unchanged: decided from the path before any listing, and no excluded folder is named.
 The alert keeps the strict window, because a figure over a longer period must not raise an alarm; it
 does see the parts, where it saw nothing before.
@@ -46,9 +58,24 @@ does see the parts, where it saw nothing before.
 
 - What grew gets a name a day or two after installation instead of never on a large PC.
 - A figure can be up to two days old; its dates say so.
-- Keys of split folders stop getting new values; their old ones were lower bounds, never used.
+- Keys of split folders stop getting new values.
 - A folder stays split even if it shrinks later.
 - The first two cut-offs of each very large folder still cost up to a whole snapshot each.
+- A folder slower than 40 s never gets the extra turn of point 4, only its ordinary one, and its tries
+  there are lost time: up to a third of every snapshot.
+- Something really deleted in a part while something else grew in the rest shows as the difference,
+  as it did when the folder was one.
+- An exclusion that is taken back makes that folder appear as growth of what it lies in, as before.
+- A deleted folder that was measured as a whole stays in the list for up to 48 h, with its dates.
+
+## What the review of 2 Jan found
+
+The first version asked the disk in every snapshot what the parts were, and let the rest wait until
+every subfolder had been measured. A folder that got a new subfolder every four hours never had its
+rest measured. Two folders of 100 s that kept changing took every snapshot, and the others were
+measured once in five days. A renamed part read as growth, and the alert repeated it. With 20,000
+subfolders planning alone took 18 s. All of it is covered by tests now, the second by a simulated
+fortnight with 876 s of folders.
 
 ## Alternatives
 

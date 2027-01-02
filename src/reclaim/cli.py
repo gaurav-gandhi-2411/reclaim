@@ -1631,7 +1631,7 @@ def _run_growth(args: argparse.Namespace) -> int:
     for row in report.rows[:15]:
         print(f"  {growth.fmt_gib(row.growth):>12}  {row.label}  ({row.path})")  # noqa: T201
     if older:
-        print("  measured over a longer time, each folder on its own (not part of the sums):")  # noqa: T201
+        print("  measured over another period, each folder on its own (not added to the sums):")  # noqa: T201
     for o in older:
         period = " to ".join(
             time.strftime("%d %b %H:%M", time.localtime(t)) for t in (o.start, o.end)
@@ -1741,8 +1741,9 @@ def _growth_snapshot(args: argparse.Namespace, config: Config, store: GrowthStor
         snap = growth.collect_snapshot(
             env,
             last_seen=store.last_seen(),
-            cut_off=store.cut_off_counts(),
+            cut_off=store.cut_offs(min(config.growth.budget_seconds, growth.MAX_WALK_S)),
             changes=growth.last_changes(store.load_series()),
+            known=store.known_keys(),
             index=index,
             budget_s=args.budget_seconds or config.growth.budget_seconds,
             budget_entries=config.growth.budget_entries,
