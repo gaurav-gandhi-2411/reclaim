@@ -185,6 +185,7 @@ def test_the_script_asks_twice_which_product_it_is_for() -> None:
         "RealExe": ("MyAppExeName", real.exe_name),
         "RealAppId": ('SetupSetting("AppId")', f"{{{{{real.app_id}}}"),
         "RealWindow": ("MyTrayWindowClass", real.tray_window_class),
+        "RealPort": ("MyDashboardPort", "8420"),
     }
     directives = [ln.strip() for ln in check.splitlines() if not ln.lstrip().startswith(";")]
     assert [d.split(" ")[0] if "#error" in d else d for d in directives] == [
@@ -193,10 +194,11 @@ def test_the_script_asks_twice_which_product_it_is_for() -> None:
             f'#define {key} GetSHA256OfString(Plain({asked})) == "{_sha256(value.lower())}"'
             for key, (asked, value) in values.items()
         ),
-        "#define OfTheRealApp RealName + RealTitle + RealSlug + RealExe + RealAppId + RealWindow",
+        "#define OfTheRealApp RealName + RealTitle + RealSlug + RealExe + RealAppId + RealWindow"
+        " + RealPort",
         '#if Plain(SetupSetting("AppId")) == ""',
         "#error",
-        "#elif OfTheRealApp == 6",
+        "#elif OfTheRealApp == 7",
         "#ifndef TheInstalledProduct",
         "#error",
         "#endif",
@@ -269,6 +271,126 @@ def test_the_release_script_stops_before_it_removes_or_builds_anything(
         assert done.stdout.strip() == f"went on: {name} {name.lower()}.exe {answer}", done.stderr
 
 
+@pytest.mark.parametrize("switch", ["$false", "$true"])
+def test_the_release_script_refuses_the_other_ones_port(tmp_path: Path, switch: str) -> None:
+    """A names file where somebody changed only the port."""
+    build = (_ROOT / "packaging" / "build_installer.ps1").read_text("utf-8")
+    block = build.split(_ASKED)[1]
+    name = "Codename" if switch == "$true" else "Reclaim"
+    own, other = Identity(name).dashboard_port, 8420 if name == "Codename" else 8430
+    for folder in ("packaging", "src/reclaim"):
+        (tmp_path / folder).mkdir(parents=True)
+    names = installer_defines(Identity(name))
+    assert names.count(f'#define MyDashboardPort "{own}"') == 1
+    (tmp_path / "packaging/identity.iss").write_text(
+        names.replace(f'Port "{own}"', f'Port "{other}"'), "utf-8"
+    )
+    (tmp_path / "src/reclaim/branding.py").write_text(f'PRODUCT_NAME = "{name}"\n', "utf-8")
+    script = tmp_path / "packaging" / "asked.ps1"
+    script.write_text(
+        f'$ErrorActionPreference = "Stop"\n$TestBuild = {switch}\n{_ASKED}{block}\n'
+        'Write-Output "went on"\n',
+        "utf-8",
+    )
+    done = subprocess.run(  # noqa: S603 -- a fixed command on a script written above
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode != 0 and "went on" not in done.stdout
+    assert "8420 belongs to the installed app" in " ".join(done.stderr.split())
+
+
+def test_a_test_build_has_a_port_of_its_own() -> None:
+    real = Identity("Reclaim")
+    assert real.dashboard_port == 8420 and real.may_listen_on(8420) and real.may_listen_on(9000)
+    ports = {name: Identity(name).dashboard_port for name in (*_TEST_NAMES, "Another", "Reclaim2")}
+    assert all(8430 <= port < 8530 for port in ports.values())
+    assert len(set(ports.values())) > 1  # from the name, not one for all of them
+    assert ports == {name: Identity(name.upper()).dashboard_port for name in ports}
+    assert not Identity("Codename").may_listen_on(8420)
+    assert Identity("Codename").may_listen_on(ports["Codename"])
+
+
+_LISTENING = """
+import socket, sys, threading, time
+import uvicorn
+from reclaim import cli, tray
+real_run = uvicorn.run
+def run(app, host, port):
+    def ask():
+        for _ in range(100):
+            try:
+                socket.create_connection((host, port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        print("LISTENS", port, "ITS TRAY FINDS", tray.DASHBOARD_PORT, flush=True)
+        server.should_exit = True
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="error"))
+    threading.Thread(target=ask, daemon=True).start()
+    server.run()
+uvicorn.run = run
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
+def _served(tmp_path: Path, name: str, *more: str) -> subprocess.CompletedProcess[str]:
+    _names_in_the_app(tmp_path, name)  # makes the copy of the program
+    here = tmp_path / name
+    (here / "src" / "reclaim" / "api" / "static").mkdir(parents=True, exist_ok=True)
+    arguments = ["serve", "--db", str(here / "i.sqlite3"), "--config", str(here / "config.toml")]
+    arguments += ["--vault-dir", str(here / "vault"), "--manifest", str(here / "m.jsonl")]
+    return subprocess.run(  # noqa: S603 -- this Python, our own text
+        [sys.executable, "-B", "-c", _LISTENING, *arguments, *more],
+        cwd=here,
+        env={**os.environ, "PYTHONPATH": str(here / "src")},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_a_running_test_build_is_not_where_the_installed_app_looks(tmp_path: Path) -> None:
+    """The program itself, started: where it listens, and where its tray would look."""
+    own = Identity("Codename").dashboard_port
+    done = _served(tmp_path, "Codename")
+    assert f"LISTENS {own} ITS TRAY FINDS {own}" in done.stdout, done.stderr[-2000:]
+    assert own != 8420
+
+
+def test_a_test_build_told_to_use_the_installed_apps_port_does_not_start(tmp_path: Path) -> None:
+    done = _served(tmp_path, "Codename", "--port", "8420")
+    assert done.returncode == 1 and "LISTENS" not in done.stdout
+    assert "port 8420 belongs to the installed app" in done.stderr
+
+
+def test_the_login_check_runs_only_in_the_test_account_and_on_a_free_port(tmp_path: Path) -> None:
+    """It cleans through port 8420. Here it stops at its first line; the rest is not started."""
+    source = _ROOT / "packaging" / "smoke" / "ac3_login_diagnostic.ps1"
+    text = source.read_text("utf-8-sig")
+    first = text.index("if ($env:USERNAME -ne 'ReclaimSmokeTest') { throw")
+    port = text.index("if (Get-NetTCPConnection -LocalPort 8420 -State Listen")
+    assert first < port < text.index("function Get-OwnApp") < text.index("Assert-NotExcluded $")
+    acts = re.compile(r"Stop-Process|Invoke-RestMethod|Start-Process|New-Item")
+    assert acts.search(re.sub(r"<#.*?#>", "", text[:port], flags=re.S)) is None
+    assert text.count("Get-Process -Name 'reclaim'") == 1  # in Get-OwnApp
+    script = tmp_path / "start.ps1"
+    script.write_text(text[: text.index("# Exclusions fail closed")] + "Write-Output 'went on'\n")
+    done = subprocess.run(  # noqa: S603 -- a fixed command on a script written above
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],  # noqa: S607
+        env={**os.environ, "USERNAME": "somebody"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode != 0 and "went on" not in done.stdout
+
+
 @pytest.mark.parametrize("name", ["reclaim", "RECLAIM", "Reclaim ", "Re claim", "", "A-b"])
 def test_a_name_windows_could_take_for_the_real_one_is_refused(name: str) -> None:
     with pytest.raises(ValueError, match="not a usable product name"):
@@ -317,7 +439,7 @@ def test_the_generated_file_holds_the_names_and_for_a_test_build_the_question() 
     line = re.compile(r'#define My\w+ "[^"]+"')
     real = installer_defines(CURRENT).splitlines()
     assert real[0].startswith("; Generated by")
-    assert len(real) == 6 and all(line.fullmatch(ln) for ln in real[1:])
+    assert len(real) == 7 and all(line.fullmatch(ln) for ln in real[1:])
     test = installer_defines(Identity("Codename"))
     names, question = test[: test.index("\n[Code]")], test[test.index("\n[Code]") :]
     assert all(line.fullmatch(ln) for ln in names.splitlines()[1:])
@@ -371,6 +493,8 @@ _TOGETHER, _RELEASE, _ACCOUNT = "do not belong together", "installer of the real
         ("real name defined later", _TOGETHER),
         ("real name with a space behind it", _TOGETHER),
         ("test build without its account", _ACCOUNT),
+        ("test build on the real port", _TOGETHER),
+        ("real app on another port", _TOGETHER),
     ],
 )
 def test_the_compiler_refuses_what_could_reach_the_installed_app(
@@ -397,6 +521,12 @@ def test_the_compiler_refuses_what_could_reach_the_installed_app(
         generated = generated.replace('MyAppName "Reclaim"', 'MyAppName "Codename"')
     elif case == "other window only":
         generated = generated.replace("DiskSpaceTrayWindow", "AnotherWindow")
+        switches = ["/DTheInstalledProduct"]
+    elif case == "test build on the real port":
+        generated = test.replace(f'Port "{codename.dashboard_port}"', 'Port "8420"')
+        assert generated != test
+    elif case == "real app on another port":
+        generated = generated.replace('Port "8420"', 'Port "8430"')
         switches = ["/DTheInstalledProduct"]
     elif case == "real id in quotes":
         generated = test

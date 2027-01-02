@@ -57,6 +57,18 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+
+# All accounts of a PC share 127.0.0.1, and this script cleans and changes settings through port 8420:
+# a dashboard of another account there would do all of it on that account's files.
+if ($env:USERNAME -ne 'ReclaimSmokeTest') { throw "This runs only in the Windows account ReclaimSmokeTest. Nothing was changed." }
+if (Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue) {
+    throw "Port 8420 is in use, perhaps by another account's Reclaim. Close its dashboard first. Nothing was changed."
+}
+function Get-OwnApp {
+    # Only this account's copy: Windows gives no path for another account's process.
+    Get-Process -Name 'reclaim' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith("$env:LOCALAPPDATA\", [StringComparison]::OrdinalIgnoreCase) }
+}
 # Exclusions fail closed (ADR-0054). Staged alone in C:\Users\Public it has no helper beside it, so
 # it only runs with -RepoPath pointing at a checkout that has one.
 . (Join-Path $RepoPath 'scripts\exclusion_guard.ps1')
@@ -115,7 +127,7 @@ function Wait-Port8420Free {
     param([int]$TimeoutSeconds = 15)
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
-        if ((Get-Port8420OwningProcessIds).Count -eq 0 -and -not (Get-Process -Name 'reclaim' -ErrorAction SilentlyContinue)) {
+        if ((Get-Port8420OwningProcessIds).Count -eq 0 -and -not (Get-OwnApp)) {
             return $true
         }
         Start-Sleep -Milliseconds 500
@@ -245,7 +257,7 @@ if ($SkipInstall) {
         # process, which is exactly what happens when this script runs more than once without an
         # intervening clean shutdown. Mirrors the same fix here, at the one remaining call site
         # that needed it.
-        $staleProcs = @(Get-Process -Name 'reclaim' -ErrorAction SilentlyContinue)
+        $staleProcs = @(Get-OwnApp)
         foreach ($p in $staleProcs) {
             Write-Log "[WARNING] A reclaim.exe process (PID $($p.Id)) was still running before this install -- stopping it first, same as reclaim.iss's own InitializeUninstall does for the paired uninstall path."
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
@@ -255,7 +267,7 @@ if ($SkipInstall) {
         # separate the two), not a fixed sleep-and-hope. A survivor here means every downstream
         # HTTP-based step would silently run against it, not the fresh install -- fail closed.
         if (-not (Wait-Port8420Free -TimeoutSeconds 15)) {
-            $stillAlive = @(Get-Process -Name 'reclaim' -ErrorAction SilentlyContinue)
+            $stillAlive = @(Get-OwnApp)
             $stillOwningPort = Get-Port8420OwningProcessIds
             Write-Log "[ABORT] Could not confirm a clean slate after 15s: reclaim.exe PID(s) still running: $(if ($stillAlive) { $stillAlive.Id -join ',' } else { '(none)' }); PID(s) still owning port 8420: $(if ($stillOwningPort) { $stillOwningPort -join ',' } else { '(none)' }). Refusing to install and run the trip on top of an unconfirmed-dead survivor -- this is the exact BH2 finding (2026-08-26 audit): a surviving server silently served an entire trip's HTTP-based steps once, undetected until traced after the fact. Investigate manually (a locked handle, a protected/elevated process, or a scan/apply worker that outlived its parent), then re-run."
             $SkipInstall = $true  # reuses every downstream skip, same posture as the freshness-check ABORT
@@ -371,8 +383,8 @@ if ($staleProcessKillFailed) {
         # work, rather than silently proceeding to serve the rest of the trip off a survivor.
         $owningPids = Get-Port8420OwningProcessIds
         Write-Log "[WARNING] A server is ALREADY responding on port 8420 before this script launched anything -- PID(s) owning the port: $(if ($owningPids) { $owningPids -join ',' } else { '(unknown -- Get-NetTCPConnection found none, but the HTTP probe above succeeded)' }). Attempting automatic remediation: killing and re-verifying."
-        foreach ($ownPid in $owningPids) { Stop-Process -Id $ownPid -Force -ErrorAction SilentlyContinue }
-        Get-Process -Name 'reclaim' -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+        foreach ($ownPid in $owningPids) { if ($ownPid -in (Get-OwnApp).Id) { Stop-Process -Id $ownPid -Force -ErrorAction SilentlyContinue } }
+        Get-OwnApp | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
         if (-not (Wait-Port8420Free -TimeoutSeconds 15)) {
             Write-Log "[ABORT] Automatic remediation failed -- port 8420 still owned after a 15s kill-and-wait. Refusing to launch a second dashboard on top of an unconfirmed-dead survivor (that is exactly how a prior trip's results got silently scoped to the wrong binary). Investigate manually: Get-NetTCPConnection -LocalPort 8420 | Select OwningProcess, kill it, confirm the port is free, then re-run from the top."
             Read-Host "Press Enter to acknowledge (the rest of this trip's HTTP-based steps will be SKIPPED below) and continue anyway"

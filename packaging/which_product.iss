@@ -10,10 +10,11 @@
 #define RealExe GetSHA256OfString(Plain(MyAppExeName)) == "96e2b0e21c709eba968c9e547226edcc058dcb93af1c8c7fc6c603fea7fe37ed"
 #define RealAppId GetSHA256OfString(Plain(SetupSetting("AppId"))) == "99a6c9d91cf445aeb9c32851862e247881c97a16cc5a0106b4eb767fdf92d4b9"
 #define RealWindow GetSHA256OfString(Plain(MyTrayWindowClass)) == "9dc4b406d7567d12296d40a38b4ab315d67194f374fc5184d33d22586eb26c91"
-#define OfTheRealApp RealName + RealTitle + RealSlug + RealExe + RealAppId + RealWindow
+#define RealPort GetSHA256OfString(Plain(MyDashboardPort)) == "33d9f4526b23543c77260989ff4439aca18cff76c61511b6987816f1e9fc6c32"
+#define OfTheRealApp RealName + RealTitle + RealSlug + RealExe + RealAppId + RealWindow + RealPort
 #if Plain(SetupSetting("AppId")) == ""
   #error There is no AppId: Setup would use the name instead
-#elif OfTheRealApp == 6
+#elif OfTheRealApp == 7
   ; Only build_installer.ps1 passes this. A test tool that was meant to change the names, and did not,
   ; stops here instead of making an installer that replaces the installed app.
   #ifndef TheInstalledProduct

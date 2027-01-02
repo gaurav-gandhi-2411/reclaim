@@ -753,6 +753,27 @@ begin
   Sleep(500);
 end;
 
+// Every account can start another account's unins000.exe where it can read the folder (an
+// administrator: everywhere). It would remove that account's program files, and end and unregister
+// things of its own. The record of an installed copy is in the account that installed it. Only looks:
+// this runs before the user is asked whether to uninstall.
+function InitializeUninstall(): Boolean;
+var
+  Here: String;
+begin
+  Here := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Result := (InstalledFolder() <> '') and SameFolder(InstalledFolder(), Here);
+  if Result then
+    exit;
+  Log('Stopped: this Windows account (' + GetUserNameString + ') has no record of a copy in ' + Here);
+  if not UninstallSilent then
+    MsgBox('{#MyAppName} in this folder was not installed by your Windows account:' + #13#10#13#10 +
+      Here + #13#10#13#10 + 'Sign in with the account that installed it and uninstall it there. ' +
+      'If it was this account and its entry in Windows Settings is gone, install {#MyAppName} once ' +
+      'more into the same folder, then uninstall it.' + #13#10#13#10 + 'Nothing was changed.',
+      mbCriticalError, MB_OK);
+end;
+
 // Directory enumeration helper for the leftover-file check in CurUninstallStepChanged below --
 // True if {app} contains anything other than `data\` (which the [Files] section never lists,
 // so Inno's own removal pass never touches it -- see the data-folder-preservation comment

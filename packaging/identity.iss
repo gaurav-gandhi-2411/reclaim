@@ -4,3 +4,4 @@
 #define MyAppExeName "reclaim.exe"
 #define MyAppId "{{B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21}"
 #define MyTrayWindowClass "DiskSpaceTrayWindow"
+#define MyDashboardPort "8420"

@@ -2148,6 +2148,13 @@ def _run_serve(args: argparse.Namespace, *, open_browser: bool = False, fragment
     # in-process caller) bypassing argparse entirely — re-validate here so there is no path to
     # `uvicorn.run` with a non-loopback host regardless of caller.
     _loopback_host(args.host)
+    if not CURRENT.may_listen_on(args.port):
+        print(  # noqa: T201
+            f"{COMMAND_NAME} serve: this is a test build, and port {args.port} belongs to the "
+            f"installed app. Its own port is {CURRENT.dashboard_port}.",
+            file=sys.stderr,
+        )
+        return 1
 
     config_path: Path = args.config
     # Raw config, deliberately — AppState.effective_config resolves the live mode (and, when

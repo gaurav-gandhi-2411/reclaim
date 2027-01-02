@@ -104,6 +104,10 @@ $makesTestBuild = (Get-Content "$PSScriptRoot\identity.iss" -Raw) -match '#defin
 if ($makesTestBuild -ne [bool]$TestBuild) {
     throw "PRODUCT_NAME '$productName' makes a test build: $makesTestBuild, asked for with -TestBuild: $TestBuild. A rename of the product also changes _REAL_NAME in src\reclaim\identity.py and keeps the AppId."
 }
+# All accounts of a PC share 127.0.0.1: a test build on this port would answer for the installed app.
+if (((Get-Content "$PSScriptRoot\identity.iss" -Raw) -match '#define MyDashboardPort "8420"') -eq [bool]$TestBuild) {
+    throw "packaging\identity.iss: port 8420 belongs to the installed app, and to no test build -- run: python -m reclaim.identity packaging/identity.iss"
+}
 # A test build never takes the place of the release installer in dist\.
 $setupName = if ($TestBuild) { "testbuild-setup" } else { "reclaim-setup" }
 # --- Which product: end ---------------------------------------------------------------------------

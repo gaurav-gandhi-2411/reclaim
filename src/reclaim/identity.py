@@ -19,6 +19,9 @@ _REAL_NAME = "Reclaim"
 _REAL_APP_ID = "B6C1B6C7-6B6A-4E3B-9B7B-2B7E1E7C6A21"
 # A test build is installed in this Windows account and refuses every other one.
 TEST_ACCOUNT = "ReclaimSmokeTest"
+# All accounts of a PC share 127.0.0.1, so another account does not keep two copies apart.
+REAL_PORT = 8420
+_TEST_PORTS = range(8430, 8530)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,10 +95,20 @@ class Identity:
     def tray_mutex(self) -> str:
         return "Local\\DiskSpaceTraySingleton" if self.is_real else f"Local\\{self.name}TestTray"
 
-    # All accounts of a PC share 127.0.0.1.
     @property
     def dashboard_port(self) -> int:
-        return 8420 if self.is_real else 8430
+        """A test build's own one: from its name, so that two of them seldom share it either."""
+        if self.is_real:
+            return REAL_PORT
+        import hashlib
+
+        digest = hashlib.sha256(self.slug.encode()).digest()
+        return _TEST_PORTS[int.from_bytes(digest[:4], "big") % len(_TEST_PORTS)]
+
+    def may_listen_on(self, port: int) -> bool:
+        """Not a test build on the port of the installed app: that one's tray and links would open
+        it, and an installed app that starts later would find its port taken."""
+        return self.is_real or port != REAL_PORT
 
 
 CURRENT = Identity(PRODUCT_NAME)
@@ -130,6 +143,7 @@ def installer_defines(current: Identity = CURRENT) -> str:
         f'#define MyAppExeName "{current.exe_name}"\n'
         f'#define MyAppId "{{{{{current.app_id}}}"\n'
         f'#define MyTrayWindowClass "{current.tray_window_class}"\n'
+        f'#define MyDashboardPort "{current.dashboard_port}"\n'
         + ("" if current.is_real else _TEST_BUILD_CODE)
     )
 
