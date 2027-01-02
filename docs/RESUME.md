@@ -862,6 +862,14 @@ Authority: `docs/specs/autonomous-run-2026-10.md` (below CLAUDE.md safety rules,
   - The ADR's table of who removes files covers three functions only. It leaves out the weekly clean's own removal, parts of relocation and the Recycle Bin call; the reviewer checks each.
   - Trial merge: the worktree-restore branch conflicts in four files (`executor.py`, `schemas.py`, `service.py`, `app.js`), the growth branch in two (`growth.py`, the ADR list). To be resolved on the release branch, then reviewed and tested there.
 
+- **2 Jan 06:19.** Third review of the exclusions in Settings, with the data-safety pass (`1ace4df`): **NOT SAFE**, for one defect, which I confirmed in the code. Being fixed by me (no helper running).
+  - High: adding a link (junction) that lies inside an already excluded folder answered "already excluded". Where the link leads was not looked at, so those files stayed open to a scan and a clean. In the reviewer's run on made-up files a permanent delete removed all three. Removing a link whose parent stays excluded hid the same thing.
+  - Medium, nothing lost: a stopped copy to another drive that could not be taken away was not reported.
+  - Low: a crash between two lines of the vault record made a part-purged copy look whole; a wrong "no permission" message in a rare case; a growth snapshot did not stop when the settings file vanished at one moment.
+  - 53 new planted faults: 28 caught, 25 missed, none proven harmless. Tests are being added.
+  - Held up: no deadlock in 45 s of mixed load; nothing that is protected can be purged; no slowdown; an older build still honours every exclusion, except where a link with `%` in its name leads.
+  - Repeats of earlier finding: this is the second time that "already excluded" was wrong because of a link.
+
 <!-- AUTONOMOUS-RUN-END -->
 
 ## CHECKPOINT 2026-10-20 (PAUSED BY THE OWNER; RESUME AFTER 2026-10-23) -- superseded for open work by the AUTONOMOUS RUN section above
